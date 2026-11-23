@@ -35,7 +35,7 @@ enum Config {
 	// rest of the slots are for the cars missions and people are using, which
 	// can't be unloaded: with 12 the mission car of All Hands On Deck never
 	// found a free slot and the mission failed)
-	MAXVEHICLESLOADED = 24,
+	MAXVEHICLESLOADED = 14,
 #else
     MAXVEHICLESLOADED = 50, // 70 on mobile
 #endif
