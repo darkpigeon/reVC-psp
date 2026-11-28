@@ -294,6 +294,9 @@ CCutsceneMgr::SetupCutsceneToStart(void)
 			if (ms_pCutsceneObjects[i]->m_pAttachTo != nil) {
 				pAnimBlendAssoc->flags &= (~ASSOC_HAS_TRANSLATION);
 			} else {
+#ifdef ANIM_DELTA_COMPRESSION
+				ms_pCutsceneObjects[i]->SetPosition(ms_cutsceneOffset + pAnimBlendAssoc->hierarchy->sequences[0].GetStartTranslation());
+#else
 				if (pAnimBlendAssoc->hierarchy->IsCompressed()){
 					KeyFrameTransCompressed *keyFrames = ((KeyFrameTransCompressed*)pAnimBlendAssoc->hierarchy->sequences[0].GetKeyFrameCompressed(0));
 					CVector trans;
@@ -303,6 +306,7 @@ CCutsceneMgr::SetupCutsceneToStart(void)
 					KeyFrameTrans *keyFrames = ((KeyFrameTrans*)pAnimBlendAssoc->hierarchy->sequences[0].GetKeyFrame(0));
 					ms_pCutsceneObjects[i]->SetPosition(ms_cutsceneOffset + keyFrames->translation);
 				}
+#endif
 			}
 			pAnimBlendAssoc->SetRun();
 		} else {
@@ -336,8 +340,10 @@ CCutsceneMgr::SetCutsceneAnim(const char *animName, CObject *pObject)
 		return;
 	}
 
+#ifndef ANIM_DELTA_COMPRESSION
 	if (pNewAnim->hierarchy->IsCompressed())
 		pNewAnim->hierarchy->keepCompressed = true;
+#endif
 
 	CStreaming::ImGonnaUseStreamingMemory();
 	pNewAnim = ms_cutsceneAssociations.CopyAnimation(animName);
@@ -350,8 +356,10 @@ CCutsceneMgr::SetCutsceneAnim(const char *animName, CObject *pObject)
 	pAnimBlendClumpData = *RPANIMBLENDCLUMPDATA(pObject->m_rwObject);
 	pAnimBlendClumpData->link.Prepend(&pNewAnim->link);
 
+#ifndef ANIM_DELTA_COMPRESSION
 	if (pNewAnim->hierarchy->keepCompressed)
 		pAnimBlendClumpData->frames->flag |= AnimBlendFrameData::COMPRESSED;
+#endif
 }
 
 void

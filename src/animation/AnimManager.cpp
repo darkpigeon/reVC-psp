@@ -11,13 +11,16 @@
 #include "AnimBlendAssocGroup.h"
 #include "AnimManager.h"
 #include "Streaming.h"
+#include "MemoryHeap.h"
 
 CAnimBlock CAnimManager::ms_aAnimBlocks[NUMANIMBLOCKS];
 CAnimBlendHierarchy CAnimManager::ms_aAnimations[NUMANIMATIONS];
 int32 CAnimManager::ms_numAnimBlocks;
 int32 CAnimManager::ms_numAnimations;
 CAnimBlendAssocGroup *CAnimManager::ms_aAnimAssocGroups;
+#ifndef ANIM_DELTA_COMPRESSION
 CLinkList<CAnimBlendHierarchy*> CAnimManager::ms_animCache;
+#endif
 
 AnimAssocDesc aStdAnimDescs[] = {
 	{ ANIM_STD_WALK, ASSOC_REPEAT | ASSOC_MOVEMENT | ASSOC_HAS_TRANSLATION | ASSOC_WALK },
@@ -972,7 +975,9 @@ CAnimManager::Initialise(void)
 {
 	ms_numAnimations = 0;
 	ms_numAnimBlocks = 0;
+#ifndef ANIM_DELTA_COMPRESSION
 	ms_animCache.Init(25);
+#endif
 }
 
 void
@@ -986,11 +991,16 @@ CAnimManager::Shutdown(void)
 	for(i = 0; i < ms_numAnimations; i++)
 		ms_aAnimations[i].Shutdown();
 
+#ifdef ANIM_DELTA_COMPRESSION
+	CAnimBlendPlayer::ShutdownPool();
+#else
 	ms_animCache.Shutdown();
+#endif
 
 	delete[] ms_aAnimAssocGroups;
 }
 
+#ifndef ANIM_DELTA_COMPRESSION
 void
 CAnimManager::UncompressAnimation(CAnimBlendHierarchy *hier)
 {
@@ -1026,6 +1036,7 @@ CAnimManager::RemoveFromUncompressedCache(CAnimBlendHierarchy *hier)
 		hier->linkPtr = nil;
 	}
 }
+#endif
 
 CAnimBlock*
 CAnimManager::GetAnimationBlock(const char *name)
@@ -1238,7 +1249,9 @@ CAnimManager::BlendAnimation(RpClump *clump, AssocGroupId groupId, AnimationId a
 		found->blendAmount = 0.0f;
 		found->blendDelta = delta;
 	}
+#ifndef ANIM_DELTA_COMPRESSION
 	UncompressAnimation(found->hierarchy);
+#endif
 	return found;
 }
 
@@ -1295,6 +1308,220 @@ CAnimManager::LoadAnimFile(RwStream *stream, bool compress, char (*uncompressedA
 		char ident[4];
 		uint32 size;
 	};
+#ifdef ANIM_DELTA_COMPRESSION
+	IfpHeader hdr;
+	char buf[256];
+	int j, k, l;
+	float *fbuf = (float*)buf;
+
+	RwStreamRead(stream, &hdr, sizeof(IfpHeader));
+
+	if(memcmp(hdr.ident, "ANPV", 4) == 0){
+		// Pre-compressed dca3-game ANPV format (produced by tools/animtool.cpp)
+		RwStreamRead(stream, buf, hdr.size);
+		int32 numAnims = 0;
+		RwStreamRead(stream, &numAnims, sizeof(numAnims));
+		CAnimBlock *animBlock = GetAnimationBlock(buf);
+		if(animBlock){
+			if(animBlock->numAnims == 0){
+				animBlock->numAnims = numAnims;
+				animBlock->firstIndex = ms_numAnimations;
+			}
+		}else{
+			animBlock = &ms_aAnimBlocks[ms_numAnimBlocks++];
+			strncpy(animBlock->name, buf, MAX_ANIMBLOCK_NAME);
+			animBlock->numAnims = numAnims;
+			animBlock->firstIndex = ms_numAnimations;
+		}
+
+		debug("Loading ANPV %s (%d anims)\n", animBlock->name, animBlock->numAnims);
+		animBlock->isLoaded = true;
+
+		int animIndex = animBlock->firstIndex;
+		uint32 totalBytes = 0;
+		for(j = 0; j < animBlock->numAnims; j++){
+			assert(animIndex < ARRAY_SIZE(ms_aAnimations));
+			CAnimBlendHierarchy *hier = &ms_aAnimations[animIndex++];
+
+			int32 animNameLength = 0;
+			RwStreamRead(stream, &animNameLength, sizeof(animNameLength));
+			RwStreamRead(stream, buf, animNameLength);
+			hier->SetName(buf);
+
+			int32 numSeqs = 0;
+			RwStreamRead(stream, &numSeqs, sizeof(numSeqs));
+			hier->numSequences = numSeqs;
+			hier->sequences = new CAnimBlendSequence[hier->numSequences];
+
+			CAnimBlendSequence *seq = hier->sequences;
+			for(k = 0; k < hier->numSequences; k++, seq++){
+				int32 seqNameLength = 0;
+				RwStreamRead(stream, &seqNameLength, sizeof(seqNameLength));
+				RwStreamRead(stream, buf, seqNameLength);
+				seq->SetName(buf);
+
+				int32 numFrames = 0;
+				RwStreamRead(stream, &numFrames, sizeof(numFrames));
+				seq->numFrames = numFrames;
+				int32 boneTag = -1;
+				RwStreamRead(stream, &boneTag, sizeof(boneTag));
+				seq->SetBoneTag(boneTag);
+
+				if(numFrames == 0)
+					continue;
+
+				uint32 dataSize = 0;
+				RwStreamRead(stream, &dataSize, sizeof(dataSize));
+				uint16 flags = 0;
+				RwStreamRead(stream, &flags, sizeof(flags));
+
+				uint32 payloadSize = dataSize > sizeof(flags) ? dataSize - sizeof(flags) : 0;
+				PUSH_MEMID(MEMID_ANIMATION);
+				seq->keyFrames = payloadSize ? RwMalloc(payloadSize) : nil;
+				POP_MEMID();
+				if(seq->keyFrames && payloadSize)
+					RwStreamRead(stream, seq->keyFrames, payloadSize);
+				seq->type = flags;
+				totalBytes += payloadSize;
+			}
+			hier->CalcTotalTime();
+		}
+		if(animIndex > ms_numAnimations)
+			ms_numAnimations = animIndex;
+		debug("Loaded ANPV %s: %u KB\n", animBlock->name, totalBytes / 1024);
+		return;
+	}
+
+	// Standard ANPK .IFP format: encode each sequence on-the-fly into delta-compressed format
+	IfpHeader info, name, dgan, cpan, anim;
+	ROUNDSIZE(hdr.size);
+	RwStreamRead(stream, &info, sizeof(IfpHeader));
+	ROUNDSIZE(info.size);
+	RwStreamRead(stream, buf, info.size);
+	CAnimBlock *animBlock = GetAnimationBlock(buf+4);
+	if(animBlock){
+		if(animBlock->numAnims == 0){
+			animBlock->numAnims = *(int*)buf;
+			animBlock->firstIndex = ms_numAnimations;
+		}
+	}else{
+		animBlock = &ms_aAnimBlocks[ms_numAnimBlocks++];
+		strncpy(animBlock->name, buf+4, MAX_ANIMBLOCK_NAME);
+		animBlock->numAnims = *(int*)buf;
+		animBlock->firstIndex = ms_numAnimations;
+	}
+
+	debug("Loading ANIMS %s (on-the-fly delta compression)\n", animBlock->name);
+	animBlock->isLoaded = true;
+
+	// Reusable per-sequence scratch buffers (freed on exit)
+	int scratchCap = 0;
+	CQuaternion *rotsBuf = nil;
+	CVector *transBuf = nil;
+	float *timesBuf = nil;
+	uint32 rawBytes = 0, deltaBytes = 0;
+
+	int animIndex = animBlock->firstIndex;
+	for(j = 0; j < animBlock->numAnims; j++){
+		assert(animIndex < ARRAY_SIZE(ms_aAnimations));
+		CAnimBlendHierarchy *hier = &ms_aAnimations[animIndex++];
+
+		RwStreamRead(stream, &name, sizeof(IfpHeader));
+		ROUNDSIZE(name.size);
+		RwStreamRead(stream, buf, name.size);
+		hier->SetName(buf);
+
+		RwStreamRead(stream, (char*)&dgan, sizeof(IfpHeader));
+		ROUNDSIZE(dgan.size);
+		RwStreamRead(stream, (char*)&info, sizeof(IfpHeader));
+		ROUNDSIZE(info.size);
+		RwStreamRead(stream, buf, info.size);
+		hier->numSequences = *(int*)buf;
+		hier->sequences = new CAnimBlendSequence[hier->numSequences];
+
+		CAnimBlendSequence *seq = hier->sequences;
+		for(k = 0; k < hier->numSequences; k++, seq++){
+			RwStreamRead(stream, &cpan, sizeof(IfpHeader));
+			ROUNDSIZE(cpan.size);
+			RwStreamRead(stream, &anim, sizeof(IfpHeader));
+			ROUNDSIZE(anim.size);
+			RwStreamRead(stream, buf, anim.size);
+			int numFrames = *(int*)(buf+28);
+			seq->SetName(buf);
+			if(anim.size == 44)
+				seq->SetBoneTag(*(int*)(buf+40));
+			if(numFrames == 0)
+				continue;
+
+			bool hasScale = false;
+			bool hasTranslation = false;
+			RwStreamRead(stream, &info, sizeof(info));
+			if(strncmp(info.ident, "KRTS", 4) == 0){
+				hasScale = true;
+			}else if(strncmp(info.ident, "KRT0", 4) == 0){
+				hasTranslation = true;
+			}
+			bool hasTrans = hasScale || hasTranslation;
+
+			if(numFrames > scratchCap){
+				if(rotsBuf) RwFree(rotsBuf);
+				if(transBuf) RwFree(transBuf);
+				if(timesBuf) RwFree(timesBuf);
+				scratchCap = numFrames < 128 ? 128 : numFrames;
+				rotsBuf = (CQuaternion*)RwMalloc(sizeof(CQuaternion) * scratchCap);
+				transBuf = (CVector*)RwMalloc(sizeof(CVector) * scratchCap);
+				timesBuf = (float*)RwMalloc(sizeof(float) * scratchCap);
+			}
+
+			for(l = 0; l < numFrames; l++){
+				if(hasScale){
+					RwStreamRead(stream, buf, 0x2C);
+					CQuaternion rot(fbuf[0], fbuf[1], fbuf[2], fbuf[3]);
+					rot.Invert();
+					rotsBuf[l] = rot;
+					transBuf[l] = CVector(fbuf[4], fbuf[5], fbuf[6]);
+					timesBuf[l] = fbuf[10];
+				}else if(hasTranslation){
+					RwStreamRead(stream, buf, 0x20);
+					CQuaternion rot(fbuf[0], fbuf[1], fbuf[2], fbuf[3]);
+					rot.Invert();
+					rotsBuf[l] = rot;
+					transBuf[l] = CVector(fbuf[4], fbuf[5], fbuf[6]);
+					timesBuf[l] = fbuf[7];
+				}else{
+					RwStreamRead(stream, buf, 0x14);
+					CQuaternion rot(fbuf[0], fbuf[1], fbuf[2], fbuf[3]);
+					rot.Invert();
+					rotsBuf[l] = rot;
+					timesBuf[l] = fbuf[4];
+				}
+			}
+
+			// Remove quaternion flips for shortest-path slerp continuity
+			if(numFrames >= 2){
+				CQuaternion last = rotsBuf[0];
+				for(l = 1; l < numFrames; l++){
+					if(DotProduct(last, rotsBuf[l]) < 0.0f)
+						rotsBuf[l] = -rotsBuf[l];
+					last = rotsBuf[l];
+				}
+			}
+
+			rawBytes += (uint32)numFrames * (hasTrans ? 32u : 20u);
+			deltaBytes += seq->EncodeDeltaKeyframes(rotsBuf, transBuf, timesBuf, numFrames, hasTrans);
+		}
+		hier->CalcTotalTime();
+	}
+
+	if(rotsBuf) RwFree(rotsBuf);
+	if(transBuf) RwFree(transBuf);
+	if(timesBuf) RwFree(timesBuf);
+
+	if(animIndex > ms_numAnimations)
+		ms_numAnimations = animIndex;
+	debug("ANIMS %s: %d anims, float %u KB -> delta %u KB\n",
+		animBlock->name, animBlock->numAnims, rawBytes / 1024, deltaBytes / 1024);
+#else
 	IfpHeader anpk, info, name, dgan, cpan, anim;
 	char buf[256];
 	int j, k, l;
@@ -1451,6 +1678,7 @@ CAnimManager::LoadAnimFile(RwStream *stream, bool compress, char (*uncompressedA
 	}
 	if(animIndex > ms_numAnimations)
 		ms_numAnimations = animIndex;
+#endif
 }
 
 void

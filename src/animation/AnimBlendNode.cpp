@@ -3,6 +3,209 @@
 #include "AnimBlendAssociation.h"
 #include "AnimBlendNode.h"
 
+#ifdef ANIM_DELTA_COMPRESSION
+
+void
+CAnimBlendNode::Init(void)
+{
+	frameA = -1;
+	remainingTime = 0.0f;
+	sequence = nil;
+	association = nil;
+	player = nil;
+}
+
+void
+CAnimBlendNode::Destroy(void)
+{
+	if(player){
+		CAnimBlendPlayer::Free(player);
+		player = nil;
+	}
+}
+
+bool
+CAnimBlendNode::Update(CVector &trans, CQuaternion &rot, float weight)
+{
+	bool looped = false;
+
+	trans = CVector(0.0f, 0.0f, 0.0f);
+	rot = CQuaternion(0.0f, 0.0f, 0.0f, 0.0f);
+
+	if(player == nil || player->keyFrames != sequence->keyFrames){
+		if(!FindKeyFrame(association->currentTime))
+			return false;
+	}
+
+	if(association->IsRunning()){
+		remainingTime -= association->timeStep;
+		if(remainingTime <= 0.0f)
+			looped = NextKeyFrame();
+	}
+
+	float blend = association->GetBlendAmount(weight);
+	if(blend > 0.0f){
+		float kfAdt = player->GetNextTimeDelta();
+		float t = kfAdt == 0.0f ? 0.0f : (kfAdt - remainingTime) / kfAdt;
+		if(player->type & CAnimBlendSequence::KF_TRANS){
+			CVector kfdAt = player->GetNextTranslationDelta();
+			CVector kfBt = player->GetPrevTranslation();
+			trans = kfBt + t * kfdAt;
+			trans *= blend;
+		}
+		if(player->type & CAnimBlendSequence::KF_ROT){
+			CQuaternion kfAr = player->GetNextRotation();
+			CQuaternion kfBr = player->GetPrevRotation();
+			rot.Slerp(kfBr, kfAr, theta, invSin, t);
+			rot.Scale(blend);
+		}
+	}
+
+	return looped;
+}
+
+bool
+CAnimBlendNode::NextKeyFrame(void)
+{
+	if(player == nil || player->numFrames <= 1)
+		return false;
+
+	bool looped = false;
+	int guard = player->numFrames * 2 + 4;
+
+	while(remainingTime <= 0.0f && --guard > 0){
+		frameA++;
+
+		if(frameA >= player->numFrames){
+			// reached end of animation
+			if(!association->IsRepeating()){
+				frameA--;
+				remainingTime = 0.0f;
+				CalcDeltas();
+				return false;
+			}
+			looped = true;
+			frameA = 0;
+		}
+		player->AdvanceFrame();
+		remainingTime += player->GetNextTimeDelta();
+	}
+
+	CalcDeltas();
+	return looped;
+}
+
+// Set animation to time t
+bool
+CAnimBlendNode::FindKeyFrame(float t)
+{
+	if(sequence == nil || sequence->numFrames < 1 || sequence->keyFrames == nil)
+		return false;
+
+	if(player == nil){
+		player = CAnimBlendPlayer::Alloc();
+		if(player == nil)
+			return false;
+		player->Init(sequence->keyFrames, sequence->type, sequence->numFrames);
+	}else if(player->keyFrames != sequence->keyFrames){
+		player->Init(sequence->keyFrames, sequence->type, sequence->numFrames);
+	}
+
+	if(t < 0.0f)
+		t = 0.0f;
+
+	frameA = 0;
+	player->SeekToStart();
+
+	if(player->numFrames == 1){
+		player->currentRotation = player->nextRotation;
+		player->currentTranslation = player->nextTranslation;
+		remainingTime = 0.0f;
+	}else{
+		// advance until t is between frameB and frameA
+		frameA++;
+		player->AdvanceFrame();
+		int guard = player->numFrames * 2 + 4;
+		while(t > player->GetNextTimeDelta() && --guard > 0){
+			t -= player->GetNextTimeDelta();
+			if(frameA + 1 >= player->numFrames){
+				// reached end of animation
+				if(!association->IsRepeating()){
+					CalcDeltas();
+					remainingTime = 0.0f;
+					return false;
+				}
+				frameA = 0;
+				player->SeekToStart();
+			}
+			frameA++;
+			player->AdvanceFrame();
+		}
+
+		remainingTime = player->GetNextTimeDelta() - t;
+		if(remainingTime < 0.0f)
+			remainingTime = 0.0f;
+	}
+
+	CalcDeltas();
+	return true;
+}
+
+void
+CAnimBlendNode::CalcDeltas(void)
+{
+	if(player == nil || (player->type & CAnimBlendSequence::KF_ROT) == 0)
+		return;
+	CQuaternion kfAr = player->GetNextRotation();
+	CQuaternion kfBr = player->GetPrevRotation();
+	float cos = DotProduct(kfAr, kfBr);
+	if(cos > 1.0f)
+		cos = 1.0f;
+	else if(cos < -1.0f)
+		cos = -1.0f;
+	theta = Acos(cos);
+	invSin = theta == 0.0f ? 0.0f : 1.0f / Sin(theta);
+}
+
+void
+CAnimBlendNode::GetCurrentTranslation(CVector &trans, float weight)
+{
+	trans = CVector(0.0f, 0.0f, 0.0f);
+
+	if(player == nil || player->keyFrames != sequence->keyFrames){
+		if(!FindKeyFrame(association->currentTime))
+			return;
+	}
+
+	float blend = association->GetBlendAmount(weight);
+	if(blend > 0.0f){
+		float kfAdt = player->GetNextTimeDelta();
+		float t = kfAdt == 0.0f ? 0.0f : (kfAdt - remainingTime) / kfAdt;
+		if(player->type & CAnimBlendSequence::KF_TRANS){
+			CVector kfdAt = player->GetNextTranslationDelta();
+			CVector kfBt = player->GetPrevTranslation();
+			trans = kfBt + t * kfdAt;
+			trans *= blend;
+		}
+	}
+}
+
+void
+CAnimBlendNode::GetEndTranslation(CVector &trans, float weight)
+{
+	trans = CVector(0.0f, 0.0f, 0.0f);
+
+	float blend = association->GetBlendAmount(weight);
+	if(blend > 0.0f){
+		if(sequence && (sequence->type & CAnimBlendSequence::KF_TRANS)){
+			CVector pos = sequence->GetEndTranslation();
+			trans = pos * blend;
+		}
+	}
+}
+
+#else
+
 void 
 CAnimBlendNode::Init(void)
 {
@@ -312,3 +515,5 @@ CAnimBlendNode::GetEndTranslationCompressed(CVector &trans, float weight)
 		}
 	}
 }
+
+#endif // ANIM_DELTA_COMPRESSION
