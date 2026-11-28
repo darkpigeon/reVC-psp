@@ -67,7 +67,9 @@ CAnimBlendAssocGroup::CopyAnimation(uint32 id)
 	CAnimBlendAssociation *anim = GetAnimation(id);
 	if(anim == nil)
 		return nil;
+#ifndef ANIM_DELTA_COMPRESSION
 	CAnimManager::UncompressAnimation(anim->hierarchy);
+#endif
 	return new CAnimBlendAssociation(*anim);
 }
 
@@ -77,7 +79,9 @@ CAnimBlendAssocGroup::CopyAnimation(const char *name)
 	CAnimBlendAssociation *anim = GetAnimation(name);
 	if(anim == nil)
 		return nil;
+#ifndef ANIM_DELTA_COMPRESSION
 	CAnimManager::UncompressAnimation(anim->hierarchy);
+#endif
 	return new CAnimBlendAssociation(*anim);
 }
 
