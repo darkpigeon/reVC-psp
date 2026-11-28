@@ -810,11 +810,29 @@ memFailed(size_t size, int attempt)
 		int n = 0;
 		while(n < 24 && CStreaming::RemoveLeastUsedModel(0))
 			n++;
+		if(n == 0){
+			// dca3-game re3EmergencyRemoveModel: when no unreferenced models remain,
+			// drop RW objects behind the camera and retry LRU eviction before touching reserve
+			size_t before = CStreaming::ms_memoryUsed;
+			CStreaming::DeleteRwObjectsBehindCamera(before > 0 ? before - 1 : 0);
+			while(n < 24 && CStreaming::RemoveLeastUsedModel(0))
+				n++;
+			if(n == 0 && CStreaming::ms_memoryUsed < before)
+				n = 1;
+		}
+#ifndef N3DS
+		// flush deferred GE frees immediately so evicted vertex/texture buffers
+		// return to the C heap on this very retry
+		bool flushed = rw::psp::geFlushFreesNow() != 0;
+#else
+		bool flushed = false;
+#endif
 		inRelease = false;
-		if(n > 0){
+		if(n > 0 || flushed){
 			batches++;
-			char b[96];
-			snprintf(b, sizeof(b), "memory: %u bytes failed, unloaded %d models, trying again\n", (unsigned)size, n);
+			char b[112];
+			snprintf(b, sizeof(b), "memory: %u bytes failed, unloaded %d models%s, trying again\n",
+				(unsigned)size, n, flushed ? " (+GE flush)" : "");
 			pspLog(b);
 			return true;
 		}
@@ -1858,10 +1876,14 @@ psCameraShowRaster(RwCamera *camera)
 		// (pspCheckParticleTextures: debugging, it summed every particle texture each frame)
 		{
 			namespace rp = rw::psp;
-			static uint32 lastT4 = ~0u;
-			if(rp::t4Expanded != lastT4){
+			static uint32 lastT4 = ~0u, lastDedup = ~0u;
+			if(rp::t4Expanded != lastT4 || rp::texDedupHits != lastDedup){
 				lastT4 = rp::t4Expanded;
-				debug("TEX 4 bit textures made 8 bit: %d, kept (opaque or mipmapped): %d\n", (int)rp::t4Expanded, (int)rp::t4Kept);
+				lastDedup = rp::texDedupHits;
+				debug("TEX 4bit->8bit: %d, kept: %d, dedup hits: %u (%u KB saved), shrunk: %u (%u KB saved)\n",
+					(int)rp::t4Expanded, (int)rp::t4Kept,
+					(unsigned)rp::texDedupHits, (unsigned)(rp::texDedupSavedBytes / 1024),
+					(unsigned)rp::texShrunkCount, (unsigned)(rp::texShrunkSavedBytes / 1024));
 			}
 		}
 		{

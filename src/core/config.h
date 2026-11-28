@@ -575,6 +575,7 @@ static_assert(false, "SUPPORT_XBOX_SCRIPT and SUPPORT_MOBILE_SCRIPT are mutually
 	#define AUDIO_PSP		// audio/sampman_psp.cpp: software mixer + ME mp3 decoding
 	#ifdef PSP_LITE
 	#define ANIM_DELTA_COMPRESSION	// PSP-1000: dca3-game spherical-quaternion delta-compressed animations (in-game + cutscenes, zero uncompressed cache)
+	#define COMPRESSED_COL_VECTORS	// PSP-1000: dca3-game fixed-point int16 collision vertices (50% collision vertex RAM reduction, stock .col compatible)
 	#endif
 	#undef EXTERNAL_3D_SOUND	// the game computes volume/pan itself, like the PS2
 	#undef AUDIO_REVERB

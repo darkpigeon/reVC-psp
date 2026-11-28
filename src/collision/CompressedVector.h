@@ -6,7 +6,14 @@ struct CompressedVector
 #ifdef COMPRESSED_COL_VECTORS
 	int16 x, y, z;
 	CVector Get(void) const { return CVector(x, y, z)/128.0f; };
-	void Set(float x, float y, float z) { this->x = x*128.0f; this->y = y*128.0f; this->z = z*128.0f; };
+	static inline int16 PackCoord(float v) {
+		float s = v * 128.0f;
+		int32 iv = (int32)(s >= 0.0f ? s + 0.5f : s - 0.5f);
+		if(iv < -32768) iv = -32768;
+		else if(iv > 32767) iv = 32767;
+		return (int16)iv;
+	}
+	void Set(float x, float y, float z) { this->x = PackCoord(x); this->y = PackCoord(y); this->z = PackCoord(z); };
 #ifdef GTA_PS2
 	void Unpack(uint128 &qword) const {
 		__asm__ volatile (

@@ -14,6 +14,9 @@ struct EngineOpenParams
 
 namespace psp {
 extern uint32 t4Expanded, t4Kept;
+extern uint32 texDedupHits, texDedupSavedBytes;
+extern uint32 texShrunkCount, texShrunkSavedBytes;
+extern bool32 pspShrinkTextures;	// PSP-1000: halve streamed world/ped/car textures >= 128px
 extern int32 fxTest;
 extern int32 im2DThrough;
 // baked models
@@ -47,10 +50,13 @@ enum {
 	MAXLEVELS = 8
 };
 
+struct SharedTexData;
+
 struct PspRaster
 {
 	uint8 *data;		// one allocation for all levels, 16 byte aligned
 	uint32 *palette;	// CLUT, 8888, 16 byte aligned (16 or 256 entries)
+	SharedTexData *shared;	// refcounted deduplicated pixel+palette block (nil if unshared)
 	uint32 levelOffset[MAXLEVELS];
 	uint16 levelWidth[MAXLEVELS];	// power of two, as given to the GE
 	uint16 levelHeight[MAXLEVELS];
