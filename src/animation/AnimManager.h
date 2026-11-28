@@ -112,13 +112,17 @@ class CAnimManager
 	static int32 ms_numAnimBlocks;
 	static int32 ms_numAnimations;
 	static CAnimBlendAssocGroup *ms_aAnimAssocGroups;
+#ifndef ANIM_DELTA_COMPRESSION
 	static CLinkList<CAnimBlendHierarchy*> ms_animCache;
+#endif
 public:
 
 	static void Initialise(void);
 	static void Shutdown(void);
+#ifndef ANIM_DELTA_COMPRESSION
 	static void UncompressAnimation(CAnimBlendHierarchy *anim);
 	static void RemoveFromUncompressedCache(CAnimBlendHierarchy *hier);
+#endif
 	static CAnimBlock *GetAnimationBlock(int32 block) { return &ms_aAnimBlocks[block]; }
 	static CAnimBlock *GetAnimationBlock(const char *name);
 	static int32 GetAnimationBlockIndex(const char *name);

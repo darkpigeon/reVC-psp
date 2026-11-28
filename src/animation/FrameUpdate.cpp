@@ -17,8 +17,10 @@ void FrameUpdateCallBackSkinned(AnimBlendFrameData *frame, void *arg);
 void FrameUpdateCallBackWithVelocityExtractionSkinned(AnimBlendFrameData *frame, void *arg);
 void FrameUpdateCallBackWith3dVelocityExtractionSkinned(AnimBlendFrameData *frame, void *arg);
 
+#ifndef ANIM_DELTA_COMPRESSION
 void FrameUpdateCallBackNonSkinnedCompressed(AnimBlendFrameData *frame, void *arg);
 void FrameUpdateCallBackSkinnedCompressed(AnimBlendFrameData *frame, void *arg);
+#endif
 
 void
 FrameUpdateCallBackNonSkinned(AnimBlendFrameData *frame, void *arg)
@@ -449,6 +451,7 @@ FrameUpdateCallBackOffscreen(AnimBlendFrameData *frame, void *arg)
 }
 
 
+#ifndef ANIM_DELTA_COMPRESSION
 void
 FrameUpdateCallBackNonSkinnedCompressed(AnimBlendFrameData *frame, void *arg)
 {
@@ -666,3 +669,4 @@ FrameUpdateCallBackSkinnedCompressed(AnimBlendFrameData *frame, void *arg)
 		}
 	}
 }
+#endif // !ANIM_DELTA_COMPRESSION

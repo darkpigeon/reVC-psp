@@ -55,8 +55,14 @@ CAnimBlendAssociation::AllocateAnimBlendNodeArray(int n)
 void
 CAnimBlendAssociation::FreeAnimBlendNodeArray(void)
 {
-	if(nodes)
+	if(nodes){
+#ifdef ANIM_DELTA_COMPRESSION
+		for(int i = 0; i < numNodes; i++)
+			nodes[i].Destroy();
+#endif
 		RwFreeAlign(nodes);
+		nodes = nil;
+	}
 }
 
 void
@@ -98,6 +104,9 @@ CAnimBlendAssociation::Init(CAnimBlendAssociation &assoc)
 	AllocateAnimBlendNodeArray(numNodes);
 	for(i = 0; i < numNodes; i++){
 		nodes[i] = assoc.nodes[i];
+#ifdef ANIM_DELTA_COMPRESSION
+		nodes[i].player = nil;
+#endif
 		nodes[i].association = this;
 	}
 }
@@ -136,7 +145,9 @@ CAnimBlendAssociation::SetCurrentTime(float time)
 			break;
 		}
 
+#ifndef ANIM_DELTA_COMPRESSION
 	CAnimManager::UncompressAnimation(hierarchy);
+#endif
 #ifdef ANIM_COMPRESSION
 	// strangely PC has this but android doesn't
 	if(hierarchy->keepCompressed){

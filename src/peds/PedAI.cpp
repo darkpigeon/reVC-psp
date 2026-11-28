@@ -4930,62 +4930,92 @@ CPed::SetAnimOffsetForEnterOrExitVehicle(void)
 
 	CAnimBlendHierarchy *enterAssoc = EnterExitAnim(ASSOCGRP_STD, ANIM_STD_JACKEDCAR_LHS);
 	CAnimBlendSequence *seq = enterAssoc ? enterAssoc->sequences : nil;
+#ifndef ANIM_DELTA_COMPRESSION
 	if(enterAssoc) CAnimManager::UncompressAnimation(enterAssoc);
+#endif
 	if (seq && seq->numFrames > 0) {
 		if (!seq->HasTranslation())
 			vecPedDraggedOutCarAnimOffset = CVector(0.0f, 0.0f, 0.0f);
 		else {
+#ifdef ANIM_DELTA_COMPRESSION
+			vecPedDraggedOutCarAnimOffset = seq->GetEndTranslation();
+#else
 			KeyFrameTrans *lastFrame = (KeyFrameTrans*)seq->GetKeyFrame(seq->numFrames - 1);
 			vecPedDraggedOutCarAnimOffset = lastFrame->translation;
+#endif
 		}
 	}
 
 	enterAssoc = EnterExitAnim(ASSOCGRP_STD, ANIM_STD_CAR_GET_IN_LHS);
 	seq = enterAssoc ? enterAssoc->sequences : nil;
+#ifndef ANIM_DELTA_COMPRESSION
 	if(enterAssoc) CAnimManager::UncompressAnimation(enterAssoc);
+#endif
 	if (seq && seq->numFrames > 0) {
 		if (!seq->HasTranslation())
 			vecPedCarDoorAnimOffset = CVector(0.0f, 0.0f, 0.0f);
 		else {
+#ifdef ANIM_DELTA_COMPRESSION
+			vecPedCarDoorAnimOffset = seq->GetEndTranslation();
+#else
 			KeyFrameTrans *lastFrame = (KeyFrameTrans*)seq->GetKeyFrame(seq->numFrames - 1);
 			vecPedCarDoorAnimOffset = lastFrame->translation;
+#endif
 		}
 	}
 
 	enterAssoc = EnterExitAnim(ASSOCGRP_STD, ANIM_STD_CAR_GET_IN_LO_LHS);
 	seq = enterAssoc ? enterAssoc->sequences : nil;
+#ifndef ANIM_DELTA_COMPRESSION
 	if(enterAssoc) CAnimManager::UncompressAnimation(enterAssoc);
+#endif
 	if (seq && seq->numFrames > 0) {
 		if (!seq->HasTranslation())
 			vecPedCarDoorLoAnimOffset = CVector(0.0f, 0.0f, 0.0f);
 		else {
+#ifdef ANIM_DELTA_COMPRESSION
+			vecPedCarDoorLoAnimOffset = seq->GetEndTranslation();
+#else
 			KeyFrameTrans *lastFrame = (KeyFrameTrans*)seq->GetKeyFrame(seq->numFrames - 1);
 			vecPedCarDoorLoAnimOffset = lastFrame->translation;
+#endif
 		}
 	}
 
 	enterAssoc = EnterExitAnim(ASSOCGRP_STD, ANIM_STD_QUICKJACKED);
 	seq = enterAssoc ? enterAssoc->sequences : nil;
+#ifndef ANIM_DELTA_COMPRESSION
 	if(enterAssoc) CAnimManager::UncompressAnimation(enterAssoc);
+#endif
 	if (seq && seq->numFrames > 0) {
 		if (!seq->HasTranslation())
 			vecPedQuickDraggedOutCarAnimOffset = CVector(0.0f, 0.0f, 0.0f);
 		else {
+#ifdef ANIM_DELTA_COMPRESSION
+			vecPedQuickDraggedOutCarAnimOffset = seq->GetEndTranslation();
+#else
 			KeyFrameTrans *lastFrame = (KeyFrameTrans*)seq->GetKeyFrame(seq->numFrames - 1);
 			vecPedQuickDraggedOutCarAnimOffset = lastFrame->translation;
+#endif
 		}
 	}
 
 	if(blocksLoaded){
 	enterAssoc = EnterExitAnim(ASSOCGRP_VAN, ANIM_STD_VAN_GET_IN_REAR_LHS);
 	seq = enterAssoc ? enterAssoc->sequences : nil;
+#ifndef ANIM_DELTA_COMPRESSION
 	if(enterAssoc) CAnimManager::UncompressAnimation(enterAssoc);
+#endif
 	if (seq && seq->numFrames > 0) {
 		if (!seq->HasTranslation())
 			vecPedVanRearDoorAnimOffset = CVector(0.0f, 0.0f, 0.0f);
 		else {
+#ifdef ANIM_DELTA_COMPRESSION
+			vecPedVanRearDoorAnimOffset = seq->GetEndTranslation();
+#else
 			KeyFrameTrans *lastFrame = (KeyFrameTrans*)seq->GetKeyFrame(seq->numFrames - 1);
 			vecPedVanRearDoorAnimOffset = lastFrame->translation;
+#endif
 		}
 	}
 
@@ -4993,74 +5023,110 @@ CPed::SetAnimOffsetForEnterOrExitVehicle(void)
 
 	enterAssoc = EnterExitAnim(ASSOCGRP_STD, ANIM_STD_TRAIN_GETOUT);
 	seq = enterAssoc ? enterAssoc->sequences : nil;
+#ifndef ANIM_DELTA_COMPRESSION
 	if(enterAssoc) CAnimManager::UncompressAnimation(enterAssoc);
+#endif
 	if (seq && seq->numFrames > 0) {
 		if (!seq->HasTranslation())
 			vecPedTrainDoorAnimOffset = CVector(0.0f, 0.0f, 0.0f);
 		else {
+#ifdef ANIM_DELTA_COMPRESSION
+			vecPedTrainDoorAnimOffset = seq->GetEndTranslation();
+#else
 			KeyFrameTrans *lastFrame = (KeyFrameTrans*)seq->GetKeyFrame(seq->numFrames - 1);
 			vecPedTrainDoorAnimOffset = lastFrame->translation;
+#endif
 		}
 	}
 
 	if(blocksLoaded){
 	enterAssoc = EnterExitAnim(ASSOCGRP_BIKE_STANDARD, ANIM_BIKE_JUMPON_LHS);
 	seq = enterAssoc ? enterAssoc->sequences : nil;
+#ifndef ANIM_DELTA_COMPRESSION
 	if(enterAssoc) CAnimManager::UncompressAnimation(enterAssoc);
+#endif
 	if (seq && seq->numFrames > 0) {
 		if (!seq->HasTranslation())
 			vecPedStdBikeJumpRhsAnimOffset = CVector(0.0f, 0.0f, 0.0f);
 		else {
+#ifdef ANIM_DELTA_COMPRESSION
+			vecPedStdBikeJumpRhsAnimOffset = seq->GetEndTranslation();
+#else
 			KeyFrameTrans* lastFrame = (KeyFrameTrans*)seq->GetKeyFrame(seq->numFrames - 1);
 			vecPedStdBikeJumpRhsAnimOffset = lastFrame->translation;
+#endif
 		}
 	}
 
 	enterAssoc = EnterExitAnim(ASSOCGRP_BIKE_VESPA, ANIM_BIKE_JUMPON_LHS);
 	seq = enterAssoc ? enterAssoc->sequences : nil;
+#ifndef ANIM_DELTA_COMPRESSION
 	if(enterAssoc) CAnimManager::UncompressAnimation(enterAssoc);
+#endif
 	if (seq && seq->numFrames > 0) {
 		if (!seq->HasTranslation())
 			vecPedVespaBikeJumpRhsAnimOffset = CVector(0.0f, 0.0f, 0.0f);
 		else {
+#ifdef ANIM_DELTA_COMPRESSION
+			vecPedVespaBikeJumpRhsAnimOffset = seq->GetEndTranslation();
+#else
 			KeyFrameTrans* lastFrame = (KeyFrameTrans*)seq->GetKeyFrame(seq->numFrames - 1);
 			vecPedVespaBikeJumpRhsAnimOffset = lastFrame->translation;
+#endif
 		}
 	}
 
 	enterAssoc = EnterExitAnim(ASSOCGRP_BIKE_HARLEY, ANIM_BIKE_JUMPON_LHS);
 	seq = enterAssoc ? enterAssoc->sequences : nil;
+#ifndef ANIM_DELTA_COMPRESSION
 	if(enterAssoc) CAnimManager::UncompressAnimation(enterAssoc);
+#endif
 	if (seq && seq->numFrames > 0) {
 		if (!seq->HasTranslation())
 			vecPedHarleyBikeJumpRhsAnimOffset = CVector(0.0f, 0.0f, 0.0f);
 		else {
+#ifdef ANIM_DELTA_COMPRESSION
+			vecPedHarleyBikeJumpRhsAnimOffset = seq->GetEndTranslation();
+#else
 			KeyFrameTrans* lastFrame = (KeyFrameTrans*)seq->GetKeyFrame(seq->numFrames - 1);
 			vecPedHarleyBikeJumpRhsAnimOffset = lastFrame->translation;
+#endif
 		}
 	}
 
 	enterAssoc = EnterExitAnim(ASSOCGRP_BIKE_DIRT, ANIM_BIKE_JUMPON_LHS);
 	seq = enterAssoc ? enterAssoc->sequences : nil;
+#ifndef ANIM_DELTA_COMPRESSION
 	if(enterAssoc) CAnimManager::UncompressAnimation(enterAssoc);
+#endif
 	if (seq && seq->numFrames > 0) {
 		if (!seq->HasTranslation())
 			vecPedDirtBikeJumpRhsAnimOffset = CVector(0.0f, 0.0f, 0.0f);
 		else {
+#ifdef ANIM_DELTA_COMPRESSION
+			vecPedDirtBikeJumpRhsAnimOffset = seq->GetEndTranslation();
+#else
 			KeyFrameTrans* lastFrame = (KeyFrameTrans*)seq->GetKeyFrame(seq->numFrames - 1);
 			vecPedDirtBikeJumpRhsAnimOffset = lastFrame->translation;
+#endif
 		}
 	}
 
 	enterAssoc = EnterExitAnim(ASSOCGRP_BIKE_HARLEY, ANIM_BIKE_KICK);
 	seq = enterAssoc ? enterAssoc->sequences : nil;
+#ifndef ANIM_DELTA_COMPRESSION
 	if(enterAssoc) CAnimManager::UncompressAnimation(enterAssoc);
+#endif
 	if (seq && seq->numFrames > 0) {
 		if (!seq->HasTranslation())
 			vecPedBikeKickAnimOffset = CVector(0.0f, 0.0f, 0.0f);
 		else {
+#ifdef ANIM_DELTA_COMPRESSION
+			vecPedBikeKickAnimOffset = seq->GetEndTranslation();
+#else
 			KeyFrameTrans* lastFrame = (KeyFrameTrans*)seq->GetKeyFrame(seq->numFrames - 1);
 			vecPedBikeKickAnimOffset = lastFrame->translation;
+#endif
 		}
 	}
 
