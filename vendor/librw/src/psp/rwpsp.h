@@ -169,6 +169,13 @@ struct InstanceDataHeader : rw::InstanceDataHeader
 	// skin
 	SkinBatch  *batches;
 	uint32      numBatches;
+	// quantized vertex transform parameters (GU_VERTEX_16BIT / GU_TEXTURE_16BIT / GU_INDEX_8BIT)
+	float32     posCenter[3];
+	float32     posScale;	// 0 = GU_VERTEX_32BITF; >0 = v_model = (s16/32768)*posScale + posCenter
+	float32     uvScale[2];	// (1,1) for GU_TEXTURE_32BITF
+	float32     uvOffset[2];	// (0,0) for GU_TEXTURE_32BITF
+	uint16      posOffset;	// byte offset of position inside vertex stride
+	uint8       indexBytes;	// 1 (GU_INDEX_8BIT) or 2 (GU_INDEX_16BIT)
 	// recorded GE commands (pspdevice.cpp, baked models): a few versions
 	// (one model drawn with different colours, lights on/off...)
 	uint32     *bake[4];
@@ -265,6 +272,7 @@ struct Im2DVertex
 
 // device internals shared between files
 void setWorldMatrix(Matrix *mat);
+void setTexTransform(float32 su, float32 sv, float32 ou, float32 ov);
 void setTexture(Texture *tex);
 void setRasterForDraw(Raster *raster);
 void flushRenderState(void);

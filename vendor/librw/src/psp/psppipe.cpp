@@ -131,6 +131,10 @@ instanceMesh(rw::ObjPipeline *rwpipe, Geometry *geo, bool setGeo = true)
 	header->primType = meshh->flags == MeshHeader::TRISTRIP ? GU_TRIANGLE_STRIP : GU_TRIANGLES;
 	header->totalNumVertex = geo->numVertices;
 	header->totalNumIndex = meshh->totalIndices;
+	header->uvScale[0] = header->uvScale[1] = 1.0f;
+	header->uvOffset[0] = header->uvOffset[1] = 0.0f;
+	header->posScale = 0.0f;
+	header->indexBytes = 2;
 	header->inst = rwNewT(InstanceData, header->numMeshes, MEMDUR_EVENT | ID_GEOMETRY);
 	memset(header->inst, 0, header->numMeshes*sizeof(InstanceData));
 
@@ -154,12 +158,14 @@ instanceMesh(rw::ObjPipeline *rwpipe, Geometry *geo, bool setGeo = true)
 	return header;
 }
 
-// Drop the PC vertex arrays once the GE copy exists (saves about half
-// the memory of every model). Bounding spheres are kept.
+// Drop the PC vertex, index, and per-vertex skin source arrays once the GE copy
+// exists (saves more than half the memory of every model). Bounding spheres and
+// bone inverse matrices are kept.
 static void
 freeSourceData(Geometry *geo)
 {
-	rwFree(geo->triangles);
+	rwFree(geo->attrData);
+	geo->attrData = nil;
 	geo->triangles = nil;
 	geo->colors = nil;
 	for(int32 i = 0; i < 8; i++)
@@ -172,6 +178,42 @@ freeSourceData(Geometry *geo)
 	}
 	rwFree(geo->morphTargets);
 	geo->morphTargets = mt;
+	rwFree(geo->meshHeader);
+	geo->meshHeader = nil;
+	Skin *skin = Skin::get(geo);
+	if(skin && (skin->indices || skin->weights || skin->remapIndices)){
+		rwFree(skin->remapIndices);
+		skin->remapIndices = nil;
+		skin->rleCount = nil;
+		skin->rle = nil;
+		skin->numMeshes = 0;
+		skin->rleSize = 0;
+		if(skin->indices || skin->weights){
+			uint32 keepSize = skin->numUsedBones + skin->numBones*64 + 0xF;
+			uint8 *compact = keepSize ? rwNewT(uint8, keepSize, MEMDUR_EVENT | ID_SKIN) : nil;
+			if(compact || keepSize == 0){
+				uint8 *p = compact;
+				uint8 *newUsed = nil;
+				if(skin->numUsedBones && skin->usedBones){
+					newUsed = p;
+					memcpy(newUsed, skin->usedBones, skin->numUsedBones);
+					p += skin->numUsedBones;
+				}
+				p = (uint8*)(((uintptr)p + 0xF) & ~0xF);
+				float *newInv = nil;
+				if(skin->numBones && skin->inverseMatrices){
+					newInv = (float*)p;
+					memcpy(newInv, skin->inverseMatrices, skin->numBones*64);
+				}
+				rwFree(skin->data);
+				skin->data = compact;
+				skin->usedBones = newUsed;
+				skin->inverseMatrices = newInv;
+				skin->indices = nil;
+				skin->weights = nil;
+			}
+		}
+	}
 }
 
 static InstanceDataHeader *instanceTessellated(rw::ObjPipeline *rwpipe, Geometry *geo, float32 maxEdge);
@@ -353,7 +395,7 @@ instance(rw::ObjPipeline *rwpipe, Atomic *atomic)
 		return;
 	InstanceDataHeader *header = (InstanceDataHeader*)geo->instData;
 	if(geo->instData){
-		if(header->platform != PLATFORM_PSP || header->serialNumber != geo->meshHeader->serialNum)
+		if(header->platform != PLATFORM_PSP || (geo->meshHeader && header->serialNumber != geo->meshHeader->serialNum))
 			freeInstanceData(geo);
 	}
 	if(geo->instData == nil){
@@ -444,11 +486,29 @@ ObjPipeline::create(void)
 // Vertex layout helpers
 //
 
+static inline bool
+isFiniteF(float32 f)
+{
+	union { float32 f; uint32 i; } u;
+	u.f = f;
+	return (u.i & 0x7F800000u) != 0x7F800000u;
+}
+
 struct VertLayout
 {
 	uint32 stride;
 	int32 offWeights, offUV, offColor, offNormal, offPos;
 	uint32 vtype;
+	uint32 uvFmt;		// 0, GU_TEXTURE_16BIT, GU_TEXTURE_32BITF
+	uint32 colFmt;		// 0, GU_COLOR_5650, GU_COLOR_4444, GU_COLOR_8888
+	uint32 posFmt;		// GU_VERTEX_16BIT, GU_VERTEX_32BITF
+	float32 posCenter[3];
+	float32 posScale;	// 0 for 32BITF; r * (32768/32767) for 16BIT
+	float32 posInvRange;	// 32767 / r
+	float32 uvMin[2];
+	float32 uvInvRange[2];	// 65535 / range
+	float32 uvScale[2];	// (1,1) for 32BITF; range * (32768/65535) for 16BIT
+	float32 uvOffset[2];	// (0,0) for 32BITF; shifted minU/minV for 16BIT
 };
 
 static uint32
@@ -457,38 +517,209 @@ alignUp(uint32 x, uint32 a)
 	return (x + a-1) & ~(a-1);
 }
 
-static void
-makeLayout(VertLayout *l, Geometry *geo, int32 numWeights)
+static bool
+geoHasClampWrap(Geometry *geo)
 {
-	uint32 off = 0;
-	l->vtype = GU_VERTEX_32BITF | GU_TRANSFORM_3D;
+	for(int32 i = 0; i < geo->matList.numMaterials; i++){
+		Material *m = geo->matList.materials[i];
+		if(m && m->texture){
+			uint32 u = m->texture->getAddressU();
+			uint32 v = m->texture->getAddressV();
+			if(u == Texture::CLAMP || u == Texture::BORDER ||
+			   v == Texture::CLAMP || v == Texture::BORDER)
+				return true;
+		}
+	}
+	return false;
+}
+
+static void
+finalizeLayout(VertLayout *l, int32 numWeights, bool hasNormals)
+{
+	uint32 off = 0, maxAlign = 1;
+	l->vtype = GU_TRANSFORM_3D;
 	l->offWeights = l->offUV = l->offColor = l->offNormal = -1;
-	if(numWeights){
+	if(numWeights > 0){
 		l->offWeights = off;
 		off += numWeights;
 		l->vtype |= GU_WEIGHTS(numWeights) | GU_WEIGHT_8BIT;
 	}
-	if(geo->numTexCoordSets > 0){
+	if(l->uvFmt == GU_TEXTURE_16BIT){
+		off = alignUp(off, 2);
+		l->offUV = off;
+		off += 4;
+		if(maxAlign < 2) maxAlign = 2;
+		l->vtype |= GU_TEXTURE_16BIT;
+	}else if(l->uvFmt == GU_TEXTURE_32BITF){
 		off = alignUp(off, 4);
 		l->offUV = off;
 		off += 8;
+		maxAlign = 4;
 		l->vtype |= GU_TEXTURE_32BITF;
 	}
-	if(geo->flags & Geometry::PRELIT){
+	if(l->colFmt == GU_COLOR_5650 || l->colFmt == GU_COLOR_4444){
+		off = alignUp(off, 2);
+		l->offColor = off;
+		off += 2;
+		if(maxAlign < 2) maxAlign = 2;
+		l->vtype |= l->colFmt;
+	}else if(l->colFmt == GU_COLOR_8888){
 		off = alignUp(off, 4);
 		l->offColor = off;
 		off += 4;
+		maxAlign = 4;
 		l->vtype |= GU_COLOR_8888;
 	}
-	if(geo->flags & Geometry::NORMALS){
+	if(hasNormals){
 		l->offNormal = off;
 		off += 3;
 		l->vtype |= GU_NORMAL_8BIT;
 	}
-	off = alignUp(off, 4);
-	l->offPos = off;
-	off += 12;
-	l->stride = alignUp(off, 4);
+	if(l->posFmt == GU_VERTEX_16BIT){
+		off = alignUp(off, 2);
+		l->offPos = off;
+		off += 6;
+		if(maxAlign < 2) maxAlign = 2;
+		l->vtype |= GU_VERTEX_16BIT;
+	}else{
+		off = alignUp(off, 4);
+		l->offPos = off;
+		off += 12;
+		maxAlign = 4;
+		l->vtype |= GU_VERTEX_32BITF;
+	}
+	l->stride = alignUp(off, maxAlign);
+}
+
+static void
+applyLayoutToHeader(InstanceDataHeader *header, const VertLayout *l)
+{
+	header->stride = l->stride;
+	header->posOffset = (uint16)l->offPos;
+	header->posCenter[0] = l->posCenter[0];
+	header->posCenter[1] = l->posCenter[1];
+	header->posCenter[2] = l->posCenter[2];
+	header->posScale = l->posScale;
+	header->uvScale[0] = l->uvScale[0];
+	header->uvScale[1] = l->uvScale[1];
+	header->uvOffset[0] = l->uvOffset[0];
+	header->uvOffset[1] = l->uvOffset[1];
+}
+
+static void
+makeLayout(VertLayout *l, Geometry *geo, int32 numWeights, bool compact)
+{
+	memset(l, 0, sizeof(*l));
+	l->uvScale[0] = l->uvScale[1] = 1.0f;
+	l->posFmt = GU_VERTEX_32BITF;
+
+	int32 nv = geo->numVertices;
+	bool hasUV = geo->numTexCoordSets > 0 && geo->texCoords[0] != nil;
+	bool hasCol = !!(geo->flags & Geometry::PRELIT) && geo->colors != nil;
+	bool hasNrm = !!(geo->flags & Geometry::NORMALS) && geo->morphTargets[0].normals != nil;
+	V3d *verts = geo->morphTargets[0].vertices;
+
+	if(hasUV)
+		l->uvFmt = GU_TEXTURE_32BITF;
+	if(hasCol)
+		l->colFmt = GU_COLOR_8888;
+
+	if(compact && nv > 0 && verts){
+		// Position bounds -> GU_VERTEX_16BIT when extent fits cleanly (like dca3-game's 127m threshold)
+		float32 minX = 1e30f, minY = 1e30f, minZ = 1e30f;
+		float32 maxX = -1e30f, maxY = -1e30f, maxZ = -1e30f;
+		bool posOk = true;
+		for(int32 i = 0; i < nv; i++){
+			float32 x = verts[i].x, y = verts[i].y, z = verts[i].z;
+			if(!isFiniteF(x) || !isFiniteF(y) || !isFiniteF(z)){
+				posOk = false;
+				break;
+			}
+			if(x < minX) minX = x; if(x > maxX) maxX = x;
+			if(y < minY) minY = y; if(y > maxY) maxY = y;
+			if(z < minZ) minZ = z; if(z > maxZ) maxZ = z;
+		}
+		if(posOk){
+			float32 cx = (minX + maxX)*0.5f;
+			float32 cy = (minY + maxY)*0.5f;
+			float32 cz = (minZ + maxZ)*0.5f;
+			float32 hx = (maxX - minX)*0.5f;
+			float32 hy = (maxY - minY)*0.5f;
+			float32 hz = (maxZ - minZ)*0.5f;
+			float32 r = hx > hy ? hx : hy;
+			if(hz > r) r = hz;
+			if(r >= 0.05f && r <= 128.0f){
+				l->posFmt = GU_VERTEX_16BIT;
+				l->posCenter[0] = cx;
+				l->posCenter[1] = cy;
+				l->posCenter[2] = cz;
+				l->posScale = r*(32768.0f/32767.0f);
+				l->posInvRange = 32767.0f/r;
+			}
+		}
+
+		// UV bounds -> GU_TEXTURE_16BIT packed strictly into [0..32767] (bit 15 = 0)
+		// so signed and unsigned 16-bit hardware decoding agree identically:
+		// (q / 32768) * (range * 32768 / 32767) + offset = (q / 32767) * range + offset
+		if(hasUV){
+			TexCoords *tc = geo->texCoords[0];
+			float32 minU = 1e30f, maxU = -1e30f, minV = 1e30f, maxV = -1e30f;
+			bool uvOk = true;
+			for(int32 i = 0; i < nv; i++){
+				float32 u = tc[i].u, v = tc[i].v;
+				if(!isFiniteF(u) || !isFiniteF(v)){
+					uvOk = false;
+					break;
+				}
+				if(u < minU) minU = u; if(u > maxU) maxU = u;
+				if(v < minV) minV = v; if(v > maxV) maxV = v;
+			}
+			if(uvOk){
+				float32 rU = maxU - minU;
+				float32 rV = maxV - minV;
+				if(rU <= 256.0f && rV <= 256.0f){
+					float32 shiftU = 0.0f, shiftV = 0.0f;
+					if(!geoHasClampWrap(geo)){
+						if(minU > 4.0f || minU < -4.0f) shiftU = floorf(minU);
+						if(minV > 4.0f || minV < -4.0f) shiftV = floorf(minV);
+					}
+					l->uvFmt = GU_TEXTURE_16BIT;
+					l->uvMin[0] = minU;
+					l->uvMin[1] = minV;
+					l->uvOffset[0] = minU - shiftU;
+					l->uvOffset[1] = minV - shiftV;
+					if(rU > 1e-6f){
+						l->uvScale[0] = rU*(32768.0f/32767.0f);
+						l->uvInvRange[0] = 32767.0f/rU;
+					}else{
+						l->uvScale[0] = 1.0f;
+						l->uvInvRange[0] = 0.0f;
+					}
+					if(rV > 1e-6f){
+						l->uvScale[1] = rV*(32768.0f/32767.0f);
+						l->uvInvRange[1] = 32767.0f/rV;
+					}else{
+						l->uvScale[1] = 1.0f;
+						l->uvInvRange[1] = 0.0f;
+					}
+				}
+			}
+		}
+
+		// Vertex color -> GU_COLOR_5650 (opaque) or GU_COLOR_4444 (alpha)
+		if(hasCol){
+			bool anyAlpha = false;
+			for(int32 i = 0; i < nv; i++){
+				if(geo->colors[i].alpha != 0xFF){
+					anyAlpha = true;
+					break;
+				}
+			}
+			l->colFmt = anyAlpha ? GU_COLOR_4444 : GU_COLOR_5650;
+		}
+	}
+
+	finalizeLayout(l, numWeights, hasNrm);
 }
 
 static inline int8
@@ -500,18 +731,71 @@ packNormal(float f)
 	return (int8)i;
 }
 
+static inline int16
+packPos16(float32 v, float32 center, float32 invRange)
+{
+	float32 f = (v - center)*invRange;
+	int32 q = (int32)(f >= 0.0f ? f + 0.5f : f - 0.5f);
+	if(q > 32767) q = 32767;
+	if(q < -32767) q = -32767;
+	return (int16)q;
+}
+
+static inline uint16
+packUV16(float32 v, float32 minV, float32 invRange)
+{
+	if(invRange == 0.0f)
+		return 0;
+	float32 f = (v - minV)*invRange;
+	int32 q = (int32)(f + 0.5f);
+	if(q < 0) q = 0;
+	if(q > 32767) q = 32767;
+	return (uint16)q;
+}
+
+static inline uint16
+packColor5650(const RGBA &c)
+{
+	uint32 r = (c.red*31 + 127)/255;
+	uint32 g = (c.green*63 + 127)/255;
+	uint32 b = (c.blue*31 + 127)/255;
+	return (uint16)(r | (g << 5) | (b << 11));
+}
+
+static inline uint16
+packColor4444(const RGBA &c)
+{
+	uint32 r = (c.red*15 + 127)/255;
+	uint32 g = (c.green*15 + 127)/255;
+	uint32 b = (c.blue*15 + 127)/255;
+	uint32 a = (c.alpha*15 + 127)/255;
+	if(c.alpha > 0 && a == 0) a = 1;
+	return (uint16)(r | (g << 4) | (b << 8) | (a << 12));
+}
+
 static void
-writeVertex(uint8 *dst, VertLayout *l, Geometry *geo, int32 i)
+writeVertex(uint8 *dst, const VertLayout *l, Geometry *geo, int32 i)
 {
 	if(l->offUV >= 0){
 		TexCoords *tc = &geo->texCoords[0][i];
-		float *uv = (float*)(dst + l->offUV);
-		uv[0] = tc->u;
-		uv[1] = tc->v;
+		if(l->uvFmt == GU_TEXTURE_16BIT){
+			uint16 *uv = (uint16*)(dst + l->offUV);
+			uv[0] = packUV16(tc->u, l->uvMin[0], l->uvInvRange[0]);
+			uv[1] = packUV16(tc->v, l->uvMin[1], l->uvInvRange[1]);
+		}else{
+			float *uv = (float*)(dst + l->offUV);
+			uv[0] = tc->u;
+			uv[1] = tc->v;
+		}
 	}
 	if(l->offColor >= 0){
 		RGBA *c = &geo->colors[i];
-		*(uint32*)(dst + l->offColor) = c->red | c->green<<8 | c->blue<<16 | (uint32)c->alpha<<24;
+		if(l->colFmt == GU_COLOR_5650)
+			*(uint16*)(dst + l->offColor) = packColor5650(*c);
+		else if(l->colFmt == GU_COLOR_4444)
+			*(uint16*)(dst + l->offColor) = packColor4444(*c);
+		else
+			*(uint32*)(dst + l->offColor) = c->red | c->green<<8 | c->blue<<16 | (uint32)c->alpha<<24;
 	}
 	if(l->offNormal >= 0){
 		V3d *n = &geo->morphTargets[0].normals[i];
@@ -521,10 +805,17 @@ writeVertex(uint8 *dst, VertLayout *l, Geometry *geo, int32 i)
 		pn[2] = packNormal(n->z);
 	}
 	V3d *v = &geo->morphTargets[0].vertices[i];
-	float *p = (float*)(dst + l->offPos);
-	p[0] = v->x;
-	p[1] = v->y;
-	p[2] = v->z;
+	if(l->posFmt == GU_VERTEX_16BIT){
+		int16 *p = (int16*)(dst + l->offPos);
+		p[0] = packPos16(v->x, l->posCenter[0], l->posInvRange);
+		p[1] = packPos16(v->y, l->posCenter[1], l->posInvRange);
+		p[2] = packPos16(v->z, l->posCenter[2], l->posInvRange);
+	}else{
+		float *p = (float*)(dst + l->offPos);
+		p[0] = v->x;
+		p[1] = v->y;
+		p[2] = v->z;
+	}
 }
 
 //
@@ -540,25 +831,44 @@ struct TessVert
 };
 
 static void
-writeTessVertex(uint8 *dst, VertLayout *l, TessVert *v)
+writeTessVertex(uint8 *dst, const VertLayout *l, TessVert *v)
 {
 	if(l->offUV >= 0){
-		float *uv = (float*)(dst + l->offUV);
-		uv[0] = v->uv.u;
-		uv[1] = v->uv.v;
+		if(l->uvFmt == GU_TEXTURE_16BIT){
+			uint16 *uv = (uint16*)(dst + l->offUV);
+			uv[0] = packUV16(v->uv.u, l->uvMin[0], l->uvInvRange[0]);
+			uv[1] = packUV16(v->uv.v, l->uvMin[1], l->uvInvRange[1]);
+		}else{
+			float *uv = (float*)(dst + l->offUV);
+			uv[0] = v->uv.u;
+			uv[1] = v->uv.v;
+		}
 	}
-	if(l->offColor >= 0)
-		*(uint32*)(dst + l->offColor) = v->col.red | v->col.green<<8 | v->col.blue<<16 | (uint32)v->col.alpha<<24;
+	if(l->offColor >= 0){
+		if(l->colFmt == GU_COLOR_5650)
+			*(uint16*)(dst + l->offColor) = packColor5650(v->col);
+		else if(l->colFmt == GU_COLOR_4444)
+			*(uint16*)(dst + l->offColor) = packColor4444(v->col);
+		else
+			*(uint32*)(dst + l->offColor) = v->col.red | v->col.green<<8 | v->col.blue<<16 | (uint32)v->col.alpha<<24;
+	}
 	if(l->offNormal >= 0){
 		int8 *pn = (int8*)(dst + l->offNormal);
 		pn[0] = packNormal(v->nrm.x);
 		pn[1] = packNormal(v->nrm.y);
 		pn[2] = packNormal(v->nrm.z);
 	}
-	float *p = (float*)(dst + l->offPos);
-	p[0] = v->pos.x;
-	p[1] = v->pos.y;
-	p[2] = v->pos.z;
+	if(l->posFmt == GU_VERTEX_16BIT){
+		int16 *p = (int16*)(dst + l->offPos);
+		p[0] = packPos16(v->pos.x, l->posCenter[0], l->posInvRange);
+		p[1] = packPos16(v->pos.y, l->posCenter[1], l->posInvRange);
+		p[2] = packPos16(v->pos.z, l->posCenter[2], l->posInvRange);
+	}else{
+		float *p = (float*)(dst + l->offPos);
+		p[0] = v->pos.x;
+		p[1] = v->pos.y;
+		p[2] = v->pos.z;
+	}
 }
 
 struct TessBuilder
@@ -796,7 +1106,7 @@ tessTry(rw::ObjPipeline *rwpipe, Geometry *geo, float32 maxEdge, bool *tooBig)
 
 	InstanceDataHeader *header = nil;
 	VertLayout l;
-	makeLayout(&l, geo, 0);
+	makeLayout(&l, geo, 0, true);
 	uint16 *tessIdx = nil;
 	uint8 *tessVerts = nil;
 	if(!b.overflow && b.numIdx > 0){
@@ -818,8 +1128,9 @@ tessTry(rw::ObjPipeline *rwpipe, Geometry *geo, float32 maxEdge, bool *tooBig)
 		header->tessIndexBuffer = tessIdx;
 		memcpy(header->tessIndexBuffer, b.idx, b.numIdx*2);
 
-		header->stride = l.stride;
+		applyLayoutToHeader(header, &l);
 		header->vertexType = l.vtype | GU_INDEX_16BIT;
+		header->indexBytes = 2;
 		header->vertexBuffer = tessVerts;
 		for(uint32 i = 0; i < b.numVerts; i++)
 			writeTessVertex(header->vertexBuffer + i*l.stride, &l, &b.verts[i]);
@@ -849,6 +1160,31 @@ tessTry(rw::ObjPipeline *rwpipe, Geometry *geo, float32 maxEdge, bool *tooBig)
 	return header;
 }
 
+static inline void
+readVertPos(const InstanceDataHeader *header, uint32 i, float32 out[3])
+{
+	const uint8 *ptr = header->vertexBuffer + i*header->stride + header->posOffset;
+	if(header->posScale > 0.0f){
+		const int16 *p = (const int16*)ptr;
+		out[0] = (float32)p[0];
+		out[1] = (float32)p[1];
+		out[2] = (float32)p[2];
+	}else{
+		const float32 *p = (const float32*)ptr;
+		out[0] = p[0];
+		out[1] = p[1];
+		out[2] = p[2];
+	}
+}
+
+static inline uint16
+readHeaderIndex(const InstanceDataHeader *header, uint32 pos)
+{
+	if(header->indexBytes == 1)
+		return ((const uint8*)header->indexBuffer)[pos];
+	return header->indexBuffer[pos];
+}
+
 // CPU clipping by area: the triangles of big models (ground, roads) are
 // sorted into the cells of a grid of at most 8x8 over the model's x/y
 // extent, so the clipping only has to look at the cells next to the camera.
@@ -859,13 +1195,12 @@ buildChunks(InstanceDataHeader *header)
 {
 	if(header->chunks || header->numMeshes == 0)
 		return;
-	if((header->vertexType & (GU_VERTEX_BITS|GU_WEIGHTS_BITS)) != GU_VERTEX_32BITF)
+	uint32 posFmt = header->vertexType & GU_VERTEX_BITS;
+	if((header->vertexType & GU_WEIGHTS_BITS) != 0 ||
+	   (posFmt != GU_VERTEX_32BITF && posFmt != GU_VERTEX_16BIT))
 		return;
 	bool haveList = header->tessIndexBuffer != nil;
 	bool strip = header->primType == GU_TRIANGLE_STRIP;
-	uint32 stride = header->stride;
-	const uint8 *vb = header->vertexBuffer + stride - 12;
-#define POS(i) ((const float32*)(vb + (i)*stride))
 	// triangles per mesh
 	uint32 totalTris = 0;
 	InstanceData *inst = header->inst;
@@ -873,10 +1208,13 @@ buildChunks(InstanceDataHeader *header)
 		if(haveList)
 			totalTris += inst->tessNumIndex/3;
 		else if(strip){
-			const uint16 *ind = header->indexBuffer + inst->indexOffset;
-			for(uint32 t = 0; t+2 < inst->numIndex; t++)
-				if(ind[t] != ind[t+1] && ind[t+1] != ind[t+2] && ind[t] != ind[t+2])
+			for(uint32 t = 0; t+2 < inst->numIndex; t++){
+				uint16 a = readHeaderIndex(header, inst->indexOffset + t);
+				uint16 b = readHeaderIndex(header, inst->indexOffset + t + 1);
+				uint16 c = readHeaderIndex(header, inst->indexOffset + t + 2);
+				if(a != b && b != c && a != c)
 					totalTris++;
+			}
 		}else
 			totalTris += inst->numIndex/3;
 	}
@@ -884,15 +1222,18 @@ buildChunks(InstanceDataHeader *header)
 		return;
 	float32 minx = 1e30f, miny = 1e30f, maxx = -1e30f, maxy = -1e30f;
 	for(uint32 i = 0; i < header->totalNumVertex; i++){
-		const float32 *p = POS(i);
+		float32 p[3];
+		readVertPos(header, i, p);
 		if(p[0] < minx) minx = p[0]; if(p[0] > maxx) maxx = p[0];
 		if(p[1] < miny) miny = p[1]; if(p[1] > maxy) maxy = p[1];
 	}
 	float32 ext = maxx - minx > maxy - miny ? maxx - minx : maxy - miny;
-	if(ext < 10.0f)
+	float32 worldExt = header->posScale > 0.0f ? ext*(header->posScale*(1.0f/32768.0f)) : ext;
+	if(worldExt < 10.0f)
 		return;	// small: checking it whole is cheap enough
 	float32 cell = ext/8.0f;
-	if(cell < 5.0f) cell = 5.0f;
+	float32 minCell = header->posScale > 0.0f ? (5.0f*32768.0f/header->posScale) : 5.0f;
+	if(cell < minCell) cell = minCell;
 	int32 w = (int32)((maxx - minx)/cell) + 1, h = (int32)((maxy - miny)/cell) + 1;
 	if(w > 8) w = 8;
 	if(h > 8) h = 8;
@@ -911,18 +1252,20 @@ buildChunks(InstanceDataHeader *header)
 		uint32 pos = 0;
 		inst = header->inst;
 		for(uint32 m = 0; m < header->numMeshes; m++, inst++){
-			const uint16 *ind = header->indexBuffer + inst->indexOffset;
 			inst->tessIndexOffset = pos;
 			if(strip){
 				for(uint32 t = 0; t+2 < inst->numIndex; t++){
-					uint16 a = ind[t], b = ind[t+1], c = ind[t+2];
+					uint16 a = readHeaderIndex(header, inst->indexOffset + t);
+					uint16 b = readHeaderIndex(header, inst->indexOffset + t + 1);
+					uint16 c = readHeaderIndex(header, inst->indexOffset + t + 2);
 					if(a == b || b == c || a == c) continue;
 					if(t & 1){ uint16 x = a; a = b; b = x; }
 					list[pos++] = a; list[pos++] = b; list[pos++] = c;
 				}
 			}else{
-				memcpy(list + pos, ind, (inst->numIndex/3*3)*2);
-				pos += inst->numIndex/3*3;
+				uint32 ni = inst->numIndex/3*3;
+				for(uint32 t = 0; t < ni; t++)
+					list[pos++] = readHeaderIndex(header, inst->indexOffset + t);
 			}
 			inst->tessNumIndex = pos - inst->tessIndexOffset;
 		}
@@ -943,7 +1286,10 @@ buildChunks(InstanceDataHeader *header)
 		memset(count, 0, sizeof(count));
 		for(uint32 t = 0; t < nt; t++){
 			const uint16 *tri = &list[i0 + t*3];
-			const float32 *a = POS(tri[0]), *b = POS(tri[1]), *c = POS(tri[2]);
+			float32 a[3], b[3], c[3];
+			readVertPos(header, tri[0], a);
+			readVertPos(header, tri[1], b);
+			readVertPos(header, tri[2], c);
 			float32 cx = (a[0] + b[0] + c[0])*(1.0f/3.0f), cy = (a[1] + b[1] + c[1])*(1.0f/3.0f);
 			int32 gx = (int32)((cx - minx)/cell), gy = (int32)((cy - miny)/cell);
 			if(gx < 0) gx = 0; if(gx >= w) gx = w-1;
@@ -951,8 +1297,9 @@ buildChunks(InstanceDataHeader *header)
 			uint32 k = gy*8 + gx;
 			cellOf[t] = k;
 			count[k]++;
+			const float32 *pts[3] = { a, b, c };
 			for(int v = 0; v < 3; v++){
-				const float32 *p = POS(tri[v]);
+				const float32 *p = pts[v];
 				for(int j = 0; j < 3; j++){
 					if(p[j] < lo[k][j]) lo[k][j] = p[j];
 					if(p[j] > hi[k][j]) hi[k][j] = p[j];
@@ -1016,7 +1363,6 @@ buildChunks(InstanceDataHeader *header)
 			inst->numChunks = 0;
 	}
 	free16(sorted); free16(cellOf); free16(tmpChunks);
-#undef POS
 }
 
 static InstanceDataHeader*
@@ -1041,30 +1387,146 @@ instanceTessellated(rw::ObjPipeline *rwpipe, Geometry *geo, float32 maxEdge)
 // Default pipeline
 //
 
+static inline uint32
+hashVertBytes(const uint8 *p, uint32 len)
+{
+	uint32 h = 2166136261u;
+	for(uint32 i = 0; i < len; i++)
+		h = (h ^ p[i]) * 16777619u;
+	return h;
+}
+
 void
 defaultInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 {
+	bool compact = !reinstance && !!(geo->flags & 0x40000000);
 	VertLayout l;
-	makeLayout(&l, geo, 0);
-	if(!reinstance){
-		header->stride = l.stride;
-		header->vertexType = l.vtype | GU_INDEX_16BIT;
-		header->vertexBuffer = (uint8*)malloc16(header->totalNumVertex*l.stride);
-	}
-	uint8 *verts = header->vertexBuffer;
-	for(uint32 i = 0; i < header->totalNumVertex; i++)
-		writeVertex(verts + i*l.stride, &l, geo, i);
+	makeLayout(&l, geo, 0, compact);
 
-	// vertex alpha per mesh
+	// vertex alpha per mesh (checked against original geometry colors before deduplication)
 	InstanceData *inst = header->inst;
 	for(uint32 n = 0; n < header->numMeshes; n++, inst++){
 		inst->vertexAlpha = 0;
-		if(geo->flags & Geometry::PRELIT)
-			for(int32 j = 0; j < inst->numVertices; j++)
-				if(geo->colors[inst->minVert + j].alpha != 0xFF){
-					inst->vertexAlpha = 1;
-					break;
+		if(geo->flags & Geometry::PRELIT && geo->colors){
+			if(!reinstance && header->indexBuffer && header->indexBytes == 2){
+				const uint16 *ind = header->indexBuffer + inst->indexOffset;
+				for(uint32 j = 0; j < inst->numIndex; j++){
+					uint16 v = ind[j];
+					if(v < (uint32)geo->numVertices && geo->colors[v].alpha != 0xFF){
+						inst->vertexAlpha = 1;
+						break;
+					}
 				}
+			}else{
+				for(int32 j = 0; j < inst->numVertices; j++)
+					if(geo->colors[inst->minVert + j].alpha != 0xFF){
+						inst->vertexAlpha = 1;
+						break;
+					}
+			}
+		}
+	}
+
+	if(!reinstance){
+		applyLayoutToHeader(header, &l);
+		header->vertexType = l.vtype | GU_INDEX_16BIT;
+		header->indexBytes = 2;
+
+		// O(N + I) vertex deduplication, orphan stripping & first-use reordering
+		// (like dca3-game's processGeom deduplication, plus 8-bit index packing when <=256 verts)
+		uint32 numVerts = header->totalNumVertex;
+		uint32 numIdx = header->totalNumIndex;
+		if(compact && numVerts > 0 && numIdx > 0 && numVerts <= 32768){
+			uint32 hashSize = 16;
+			while(hashSize < numVerts*2) hashSize <<= 1;
+			uint32 hashMask = hashSize - 1;
+			uint8 *packed = (uint8*)rwMalloc(numVerts*l.stride, MEMDUR_FUNCTION | ID_GEOMETRY);
+			int32 *remap = (int32*)rwMalloc(numVerts*sizeof(int32), MEMDUR_FUNCTION | ID_GEOMETRY);
+			uint16 *ht = (uint16*)rwMalloc(hashSize*sizeof(uint16), MEMDUR_FUNCTION | ID_GEOMETRY);
+			if(packed && remap && ht){
+				for(uint32 i = 0; i < numVerts; i++) remap[i] = -1;
+				memset(ht, 0xFF, hashSize*sizeof(uint16));
+				uint32 numUnique = 0;
+				uint8 tmp[64];
+				for(uint32 k = 0; k < numIdx; k++){
+					uint16 orig = header->indexBuffer[k];
+					if(orig >= numVerts){
+						header->indexBuffer[k] = 0;
+						continue;
+					}
+					if(remap[orig] >= 0){
+						header->indexBuffer[k] = (uint16)remap[orig];
+						continue;
+					}
+					memset(tmp, 0, l.stride);
+					writeVertex(tmp, &l, geo, orig);
+					uint32 h = hashVertBytes(tmp, l.stride) & hashMask;
+					int32 found = -1;
+					while(ht[h] != 0xFFFF){
+						uint16 cand = ht[h];
+						if(memcmp(packed + cand*l.stride, tmp, l.stride) == 0){
+							found = cand;
+							break;
+						}
+						h = (h + 1) & hashMask;
+					}
+					if(found < 0){
+						found = (int32)numUnique++;
+						memcpy(packed + found*l.stride, tmp, l.stride);
+						ht[h] = (uint16)found;
+					}
+					remap[orig] = found;
+					header->indexBuffer[k] = (uint16)found;
+				}
+				if(numUnique == 0){
+					memset(packed, 0, l.stride);
+					numUnique = 1;
+				}
+				header->totalNumVertex = numUnique;
+				header->vertexBuffer = (uint8*)malloc16(numUnique*l.stride);
+				memcpy(header->vertexBuffer, packed, numUnique*l.stride);
+				rwFree(packed);
+				rwFree(remap);
+				rwFree(ht);
+
+				if(numUnique <= 256){
+					uint8 *idx8 = (uint8*)malloc16(numIdx + 4);
+					if(idx8){
+						for(uint32 k = 0; k < numIdx; k++)
+							idx8[k] = (uint8)header->indexBuffer[k];
+						free16(header->indexBuffer);
+						header->indexBuffer = (uint16*)idx8;
+						header->indexBytes = 1;
+						header->vertexType = l.vtype | GU_INDEX_8BIT;
+					}
+				}
+				sceKernelDcacheWritebackRange(header->vertexBuffer, numUnique*l.stride);
+				sceKernelDcacheWritebackRange(header->indexBuffer, numIdx*header->indexBytes);
+				return;
+			}
+			rwFree(packed);
+			rwFree(remap);
+			rwFree(ht);
+		}
+
+		header->vertexBuffer = (uint8*)malloc16(header->totalNumVertex*l.stride);
+		if(compact && header->totalNumVertex <= 256 && header->totalNumIndex > 0){
+			uint8 *idx8 = (uint8*)malloc16(header->totalNumIndex + 4);
+			if(idx8){
+				for(uint32 k = 0; k < header->totalNumIndex; k++)
+					idx8[k] = (uint8)header->indexBuffer[k];
+				free16(header->indexBuffer);
+				header->indexBuffer = (uint16*)idx8;
+				header->indexBytes = 1;
+				header->vertexType = l.vtype | GU_INDEX_8BIT;
+				sceKernelDcacheWritebackRange(header->indexBuffer, header->totalNumIndex);
+			}
+		}
+	}
+	uint8 *verts = header->vertexBuffer;
+	for(uint32 i = 0; i < header->totalNumVertex; i++){
+		memset(verts + i*l.stride, 0, l.stride);
+		writeVertex(verts + i*l.stride, &l, geo, i);
 	}
 	sceKernelDcacheWritebackRange(header->vertexBuffer, header->totalNumVertex*l.stride);
 }
@@ -1186,8 +1648,10 @@ clipSetup(Atomic *atomic)
 		return;
 	Geometry *geo = atomic->geometry;
 	InstanceDataHeader *header = (InstanceDataHeader*)geo->instData;
+	uint32 posFmt = header ? (header->vertexType & GU_VERTEX_BITS) : 0;
 	if(header == nil || header->totalNumVertex > CLIP_MAX_VERTS ||
-	   (header->vertexType & (GU_VERTEX_BITS|GU_WEIGHTS_BITS)) != GU_VERTEX_32BITF)
+	   (header->vertexType & GU_WEIGHTS_BITS) != 0 ||
+	   (posFmt != GU_VERTEX_32BITF && posFmt != GU_VERTEX_16BIT))
 		return;
 	if(clipCacheSize < header->totalNumVertex){
 		// (grows in steps of 2048 vertices up to the biggest model seen)
@@ -1202,12 +1666,23 @@ clipSetup(Atomic *atomic)
 	}
 	// model -> camera relative world -> view
 	Matrix *ltm = atomic->getFrame()->getLTM();
-	float32 rx = ltm->pos.x - camWorldPos.x, ry = ltm->pos.y - camWorldPos.y, rz = ltm->pos.z - camWorldPos.z;
+	float32 rx, ry, rz, sraw = 1.0f;
+	if(header->posScale > 0.0f){
+		sraw = header->posScale*(1.0f/32768.0f);
+		float32 cx = header->posCenter[0], cy = header->posCenter[1], cz = header->posCenter[2];
+		rx = (cx*ltm->right.x + cy*ltm->up.x + cz*ltm->at.x + ltm->pos.x) - camWorldPos.x;
+		ry = (cx*ltm->right.y + cy*ltm->up.y + cz*ltm->at.y + ltm->pos.y) - camWorldPos.y;
+		rz = (cx*ltm->right.z + cy*ltm->up.z + cz*ltm->at.z + ltm->pos.z) - camWorldPos.z;
+	}else{
+		rx = ltm->pos.x - camWorldPos.x;
+		ry = ltm->pos.y - camWorldPos.y;
+		rz = ltm->pos.z - camWorldPos.z;
+	}
 	const V3d *row[3] = { &ltm->right, &ltm->up, &ltm->at };
 	for(int i = 0; i < 3; i++){
-		clip.m[i*3+0] = row[i]->x*v[0] + row[i]->y*v[4] + row[i]->z*v[8];
-		clip.m[i*3+1] = row[i]->x*v[1] + row[i]->y*v[5] + row[i]->z*v[9];
-		clip.m[i*3+2] = row[i]->x*v[2] + row[i]->y*v[6] + row[i]->z*v[10];
+		clip.m[i*3+0] = (row[i]->x*v[0] + row[i]->y*v[4] + row[i]->z*v[8])*sraw;
+		clip.m[i*3+1] = (row[i]->x*v[1] + row[i]->y*v[5] + row[i]->z*v[9])*sraw;
+		clip.m[i*3+2] = (row[i]->x*v[2] + row[i]->y*v[6] + row[i]->z*v[10])*sraw;
 	}
 	clip.m[9] = rx*v[0] + ry*v[4] + rz*v[8];
 	clip.m[10] = rx*v[1] + ry*v[5] + rz*v[9];
@@ -1228,11 +1703,19 @@ clipVertex(InstanceDataHeader *header, uint32 i)
 {
 	ClipVert *c = &clipCache[i];
 	if(c->stamp != clip.stamp){
-		const float32 *p = (const float32*)(header->vertexBuffer + i*header->stride + header->stride - 12);
+		const uint8 *ptr = header->vertexBuffer + i*header->stride + header->posOffset;
 		const float32 *m = clip.m;
-		c->x = p[0]*m[0] + p[1]*m[3] + p[2]*m[6] + m[9];
-		c->y = p[0]*m[1] + p[1]*m[4] + p[2]*m[7] + m[10];
-		c->z = p[0]*m[2] + p[1]*m[5] + p[2]*m[8] + m[11];
+		if(header->posScale > 0.0f){
+			const int16 *p = (const int16*)ptr;
+			c->x = p[0]*m[0] + p[1]*m[3] + p[2]*m[6] + m[9];
+			c->y = p[0]*m[1] + p[1]*m[4] + p[2]*m[7] + m[10];
+			c->z = p[0]*m[2] + p[1]*m[5] + p[2]*m[8] + m[11];
+		}else{
+			const float32 *p = (const float32*)ptr;
+			c->x = p[0]*m[0] + p[1]*m[3] + p[2]*m[6] + m[9];
+			c->y = p[0]*m[1] + p[1]*m[4] + p[2]*m[7] + m[10];
+			c->z = p[0]*m[2] + p[1]*m[5] + p[2]*m[8] + m[11];
+		}
 		c->code = clipCode(c->x, c->y, c->z);
 		c->stamp = clip.stamp;
 		clipStats[4]++;
@@ -1257,20 +1740,52 @@ clipDist(const ClipPoly *p, int plane)
 
 // vertex data in between a and b (layout: see makeLayout)
 static void
-clipLerp(ClipPoly *out, const ClipPoly *a, const ClipPoly *b, float32 t, uint32 vtype, uint32 stride)
+clipLerp(ClipPoly *out, const ClipPoly *a, const ClipPoly *b, float32 t, uint32 vtype, uint32 posOffset)
 {
 	out->x = a->x + (b->x - a->x)*t;
 	out->y = a->y + (b->y - a->y)*t;
 	out->z = a->z + (b->z - a->z)*t;
 	uint32 off = 0;
-	if(vtype & GU_TEXTURE_BITS){
+	uint32 uvFmt = vtype & GU_TEXTURE_BITS;
+	if(uvFmt == GU_TEXTURE_16BIT){
+		off = alignUp(off, 2);
+		const uint16 *ua = (const uint16*)(a->data + off), *ub = (const uint16*)(b->data + off);
+		uint16 *uo = (uint16*)(out->data + off);
+		uo[0] = (uint16)(ua[0] + ((int32)ub[0] - (int32)ua[0])*t + 0.5f);
+		uo[1] = (uint16)(ua[1] + ((int32)ub[1] - (int32)ua[1])*t + 0.5f);
+		off += 4;
+	}else if(uvFmt == GU_TEXTURE_32BITF){
+		off = alignUp(off, 4);
 		const float32 *ua = (const float32*)(a->data + off), *ub = (const float32*)(b->data + off);
 		float32 *uo = (float32*)(out->data + off);
 		uo[0] = ua[0] + (ub[0] - ua[0])*t;
 		uo[1] = ua[1] + (ub[1] - ua[1])*t;
 		off += 8;
 	}
-	if(vtype & GU_COLOR_BITS){
+	uint32 colFmt = vtype & GU_COLOR_BITS;
+	if(colFmt == GU_COLOR_5650){
+		off = alignUp(off, 2);
+		uint16 ca = *(const uint16*)(a->data + off), cb = *(const uint16*)(b->data + off);
+		int32 ra = ca & 31, ga = (ca >> 5) & 63, ba = (ca >> 11) & 31;
+		int32 rb = cb & 31, gb = (cb >> 5) & 63, bb = (cb >> 11) & 31;
+		uint32 r = (uint32)(ra + (rb - ra)*t + 0.5f);
+		uint32 g = (uint32)(ga + (gb - ga)*t + 0.5f);
+		uint32 bl = (uint32)(ba + (bb - ba)*t + 0.5f);
+		*(uint16*)(out->data + off) = (uint16)(r | (g << 5) | (bl << 11));
+		off += 2;
+	}else if(colFmt == GU_COLOR_4444){
+		off = alignUp(off, 2);
+		uint16 ca = *(const uint16*)(a->data + off), cb = *(const uint16*)(b->data + off);
+		int32 ra = ca & 15, ga = (ca >> 4) & 15, ba = (ca >> 8) & 15, aa = (ca >> 12) & 15;
+		int32 rb = cb & 15, gb = (cb >> 4) & 15, bb = (cb >> 8) & 15, ab = (cb >> 12) & 15;
+		uint32 r = (uint32)(ra + (rb - ra)*t + 0.5f);
+		uint32 g = (uint32)(ga + (gb - ga)*t + 0.5f);
+		uint32 bl = (uint32)(ba + (bb - ba)*t + 0.5f);
+		uint32 al = (uint32)(aa + (ab - aa)*t + 0.5f);
+		*(uint16*)(out->data + off) = (uint16)(r | (g << 4) | (bl << 8) | (al << 12));
+		off += 2;
+	}else if(colFmt == GU_COLOR_8888){
+		off = alignUp(off, 4);
 		for(int k = 0; k < 4; k++)
 			out->data[off+k] = (uint8)(a->data[off+k] + ((int32)b->data[off+k] - (int32)a->data[off+k])*t + 0.5f);
 		off += 4;
@@ -1280,12 +1795,24 @@ clipLerp(ClipPoly *out, const ClipPoly *a, const ClipPoly *b, float32 t, uint32 
 			((int8*)out->data)[off+k] = (int8)(((int8*)a->data)[off+k] + (((int8*)b->data)[off+k] - ((int8*)a->data)[off+k])*t);
 		off += 3;
 	}
-	off = stride - 12;
-	const float32 *pa = (const float32*)(a->data + off), *pb = (const float32*)(b->data + off);
-	float32 *po = (float32*)(out->data + off);
-	po[0] = pa[0] + (pb[0] - pa[0])*t;
-	po[1] = pa[1] + (pb[1] - pa[1])*t;
-	po[2] = pa[2] + (pb[2] - pa[2])*t;
+	off = posOffset;
+	if((vtype & GU_VERTEX_BITS) == GU_VERTEX_16BIT){
+		const int16 *pa = (const int16*)(a->data + off), *pb = (const int16*)(b->data + off);
+		int16 *po = (int16*)(out->data + off);
+		for(int k = 0; k < 3; k++){
+			float32 f = pa[k] + (pb[k] - pa[k])*t;
+			int32 q = (int32)(f >= 0.0f ? f + 0.5f : f - 0.5f);
+			if(q > 32767) q = 32767;
+			if(q < -32768) q = -32768;
+			po[k] = (int16)q;
+		}
+	}else{
+		const float32 *pa = (const float32*)(a->data + off), *pb = (const float32*)(b->data + off);
+		float32 *po = (float32*)(out->data + off);
+		po[0] = pa[0] + (pb[0] - pa[0])*t;
+		po[1] = pa[1] + (pb[1] - pa[1])*t;
+		po[2] = pa[2] + (pb[2] - pa[2])*t;
+	}
 }
 
 // clip a triangle, write the result as a fan of triangles; returns the vertex count
@@ -1295,7 +1822,7 @@ clipTriangle(InstanceDataHeader *header, uint16 i0, uint16 i1, uint16 i2, uint32
 	static ClipPoly pool[24];	// the 3 corners + the new ones
 	ClipPoly *bufA[10], *bufB[10];
 	ClipPoly **in = bufA, **res = bufB;
-	uint32 stride = header->stride, vtype = header->vertexType;
+	uint32 stride = header->stride, vtype = header->vertexType, posOffset = header->posOffset;
 	uint16 idx[3] = { i0, i1, i2 };
 	for(int k = 0; k < 3; k++){
 		ClipVert *c = &clipCache[idx[k]];
@@ -1318,7 +1845,7 @@ clipTriangle(InstanceDataHeader *header, uint16 i0, uint16 i1, uint16 i2, uint32
 				res[m++] = a;
 			if((da >= 0.0f) != (db >= 0.0f) && np < 24 && m < 10){
 				ClipPoly *o = &pool[np++];
-				clipLerp(o, a, b, da/(da - db), vtype, stride);
+				clipLerp(o, a, b, da/(da - db), vtype, posOffset);
 				res[m++] = o;
 			}
 			if(m >= 10) break;
@@ -1340,18 +1867,27 @@ clipTriangle(InstanceDataHeader *header, uint16 i0, uint16 i1, uint16 i2, uint32
 
 // check and draw a range of triangles (strip or list)
 static void
-drawClippedRange(InstanceDataHeader *header, const uint16 *ind, uint32 ni, bool strip, int32 vtype)
+drawClippedRange(InstanceDataHeader *header, const void *ind, uint32 ni, bool strip, int32 vtype)
 {
 	uint32 numTris = strip ? (ni >= 3 ? ni-2 : 0) : ni/3;
 	if(numTris == 0)
 		return;
+	bool idx8 = (vtype & GU_INDEX_BITS) == GU_INDEX_8BIT;
+	const uint8 *ind8 = (const uint8*)ind;
+	const uint16 *ind16 = (const uint16*)ind;
 	clipStats[strip ? 7 : 8] += numTris;
 	// first pass: classify, count
 	uint32 keep = 0, cut = 0;
 	for(uint32 t = 0; t < numTris; t++){
 		uint16 a, b, c;
-		if(strip){ a = ind[t]; b = ind[t+1]; c = ind[t+2]; if(a == b || b == c || a == c) continue; }
-		else{ a = ind[t*3]; b = ind[t*3+1]; c = ind[t*3+2]; }
+		if(strip){
+			if(idx8){ a = ind8[t]; b = ind8[t+1]; c = ind8[t+2]; }
+			else{ a = ind16[t]; b = ind16[t+1]; c = ind16[t+2]; }
+			if(a == b || b == c || a == c) continue;
+		}else{
+			if(idx8){ a = ind8[t*3]; b = ind8[t*3+1]; c = ind8[t*3+2]; }
+			else{ a = ind16[t*3]; b = ind16[t*3+1]; c = ind16[t*3+2]; }
+		}
 		uint32 ca = clipVertex(header, a)->code, cb = clipVertex(header, b)->code, cc = clipVertex(header, c)->code;
 		if((ca & cb & cc) & CL_INVISIBLE) continue;
 		if(((ca | cb | cc) & CL_GUARD) == 0) keep++;
@@ -1363,23 +1899,30 @@ drawClippedRange(InstanceDataHeader *header, const uint16 *ind, uint32 ni, bool 
 		return;
 	}
 	uint32 stride = header->stride;
-	uint16 *outIdx = keep ? (uint16*)allocFrameMemory(keep*3*2) : nil;
+	void *outIdx = keep ? allocFrameMemory(keep*3*(idx8 ? 1 : 2)) : nil;
 	uint8 *outVert = (uint8*)allocFrameMemory(cut*24*stride);	// at most 8 corners -> 6 triangles
 	if(outVert == nil || keep && outIdx == nil)
 		return;
+	uint8 *outIdx8 = (uint8*)outIdx;
+	uint16 *outIdx16 = (uint16*)outIdx;
 	uint32 nk = 0, nv = 0;
 	for(uint32 t = 0; t < numTris; t++){
 		uint16 a, b, c;
 		if(strip){
-			a = ind[t]; b = ind[t+1]; c = ind[t+2];
+			if(idx8){ a = ind8[t]; b = ind8[t+1]; c = ind8[t+2]; }
+			else{ a = ind16[t]; b = ind16[t+1]; c = ind16[t+2]; }
 			if(a == b || b == c || a == c) continue;
 			if(t & 1){ uint16 x = a; a = b; b = x; }	// keep the winding
-		}else{ a = ind[t*3]; b = ind[t*3+1]; c = ind[t*3+2]; }
+		}else{
+			if(idx8){ a = ind8[t*3]; b = ind8[t*3+1]; c = ind8[t*3+2]; }
+			else{ a = ind16[t*3]; b = ind16[t*3+1]; c = ind16[t*3+2]; }
+		}
 		uint32 ca = clipCache[a].code, cb = clipCache[b].code, cc = clipCache[c].code;
 		if((ca & cb & cc) & CL_INVISIBLE){
 			clipStats[3]++;
 		}else if(((ca | cb | cc) & CL_GUARD) == 0){
-			outIdx[nk++] = a; outIdx[nk++] = b; outIdx[nk++] = c;
+			if(idx8){ outIdx8[nk++] = (uint8)a; outIdx8[nk++] = (uint8)b; outIdx8[nk++] = (uint8)c; }
+			else{ outIdx16[nk++] = a; outIdx16[nk++] = b; outIdx16[nk++] = c; }
 		}else{
 			nv += clipTriangle(header, a, b, c, (ca | cb | cc) & CL_GUARD, outVert + nv*stride);
 			clipStats[2]++;
@@ -1420,7 +1963,8 @@ static void
 drawClipped(InstanceDataHeader *header, InstanceData *inst, int32 vtype)
 {
 	if(inst->numChunks == 0 || header->chunks == nil){
-		drawClippedRange(header, header->indexBuffer + inst->indexOffset, inst->numIndex,
+		const uint8 *ind = (const uint8*)header->indexBuffer + inst->indexOffset*header->indexBytes;
+		drawClippedRange(header, ind, inst->numIndex,
 			header->primType == GU_TRIANGLE_STRIP, vtype);
 		return;
 	}
@@ -1431,6 +1975,7 @@ drawClipped(InstanceDataHeader *header, InstanceData *inst, int32 vtype)
 		clip.cellsOf = header;
 		memset(clip.cellDone, 0, sizeof(clip.cellDone));
 	}
+	int32 tvtype = (vtype & ~GU_INDEX_BITS) | GU_INDEX_16BIT;
 	const uint16 *ind = header->tessIndexBuffer;
 	const TessChunk *ch = header->chunks + inst->firstChunk;
 	uint32 runFirst = 0, runCount = 0;
@@ -1448,16 +1993,16 @@ drawClipped(InstanceDataHeader *header, InstanceData *inst, int32 vtype)
 			continue;
 		}
 		if(runCount)
-			drawArray(GU_TRIANGLES, vtype, runCount, ind + runFirst, header->vertexBuffer);
+			drawArray(GU_TRIANGLES, tvtype, runCount, ind + runFirst, header->vertexBuffer);
 		runCount = 0;
 		if(r == 0){
 			runFirst = ch->first;
 			runCount = ch->count;
 		}else if(r == 1)
-			drawClippedRange(header, ind + ch->first, ch->count, false, vtype);
+			drawClippedRange(header, ind + ch->first, ch->count, false, tvtype);
 	}
 	if(runCount)
-		drawArray(GU_TRIANGLES, vtype, runCount, ind + runFirst, header->vertexBuffer);
+		drawArray(GU_TRIANGLES, tvtype, runCount, ind + runFirst, header->vertexBuffer);
 }
 
 static void
@@ -1468,11 +2013,11 @@ drawIndexed(InstanceDataHeader *header, InstanceData *inst, int32 vtype)
 		return;
 	}
 	if(drawTess && !clipEnabled)
-		drawArray(GU_TRIANGLES, vtype, inst->tessNumIndex,
+		drawArray(GU_TRIANGLES, (vtype & ~GU_INDEX_BITS) | GU_INDEX_16BIT, inst->tessNumIndex,
 			header->tessIndexBuffer + inst->tessIndexOffset, header->vertexBuffer);
 	else
 		drawArray(header->primType, vtype, inst->numIndex,
-			header->indexBuffer + inst->indexOffset, header->vertexBuffer);
+			(const uint8*)header->indexBuffer + inst->indexOffset*header->indexBytes, header->vertexBuffer);
 }
 
 static void
@@ -1564,11 +2109,31 @@ bakeStore(InstanceDataHeader *header, uint32 key, unsigned int *rec)
 	header->bakeRecords++;
 }
 
+static void
+setWorldMatrixForHeader(Matrix *ltm, const InstanceDataHeader *header)
+{
+	if(header->posScale <= 0.0f){
+		setWorldMatrix(ltm);
+		return;
+	}
+	float32 s = header->posScale;
+	float32 cx = header->posCenter[0], cy = header->posCenter[1], cz = header->posCenter[2];
+	Matrix m;
+	m.right.x = ltm->right.x * s; m.right.y = ltm->right.y * s; m.right.z = ltm->right.z * s;
+	m.up.x    = ltm->up.x    * s; m.up.y    = ltm->up.y    * s; m.up.z    = ltm->up.z    * s;
+	m.at.x    = ltm->at.x    * s; m.at.y    = ltm->at.y    * s; m.at.z    = ltm->at.z    * s;
+	m.pos.x   = (cx*ltm->right.x + cy*ltm->up.x + cz*ltm->at.x + ltm->pos.x) - camWorldPos.x;
+	m.pos.y   = (cx*ltm->right.y + cy*ltm->up.y + cz*ltm->at.y + ltm->pos.y) - camWorldPos.y;
+	m.pos.z   = (cx*ltm->right.z + cy*ltm->up.z + cz*ltm->at.z + ltm->pos.z) - camWorldPos.z;
+	setWorldMatrixCameraSpace(&m);
+}
+
 void
 defaultRenderCB(Atomic *atomic, InstanceDataHeader *header)
 {
 	uint32 flags = atomic->geometry->flags;
-	setWorldMatrix(atomic->getFrame()->getLTM());
+	setWorldMatrixForHeader(atomic->getFrame()->getLTM(), header);
+	setTexTransform(header->uvScale[0], header->uvScale[1], header->uvOffset[0], header->uvOffset[1]);
 	int32 lit = setupLights(atomic);
 	chooseTess(atomic, header);
 	clipSetup(atomic);
@@ -1671,7 +2236,8 @@ static void
 matfxRenderCB(Atomic *atomic, InstanceDataHeader *header)
 {
 	uint32 flags = atomic->geometry->flags;
-	setWorldMatrix(atomic->getFrame()->getLTM());
+	setWorldMatrixForHeader(atomic->getFrame()->getLTM(), header);
+	setTexTransform(header->uvScale[0], header->uvScale[1], header->uvOffset[0], header->uvOffset[1]);
 	int32 lit = setupLights(atomic);
 	chooseTess(atomic, header);
 	clipSetup(atomic);
@@ -1766,8 +2332,13 @@ void
 skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 {
 	Skin *skin = Skin::get(geo);
+	bool compact = !!(geo->flags & 0x40000000);
+	int32 maxWeights = skin ? skin->numBones : 8;
+	if(maxWeights < 2) maxWeights = 2;
+	if(maxWeights & 1) maxWeights++;
+	if(maxWeights > 8) maxWeights = 8;
 	VertLayout l;
-	makeLayout(&l, geo, 8);
+	makeLayout(&l, geo, maxWeights, compact);
 	MeshHeader *meshh = geo->meshHeader;
 	bool strip = meshh->flags == MeshHeader::TRISTRIP;
 
@@ -1821,7 +2392,7 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 					if(m == ntb) tb[ntb++] = vb[j];
 				}
 			}
-			if(ntb > 8) ntb = 8;	// pathological, extra influences get dropped below
+			if(ntb > maxWeights) ntb = maxWeights;	// pathological, extra influences get dropped below
 
 			// does it fit the current batch?
 			// Bones keep the GE slot they had in the previous batch where
@@ -1831,12 +2402,12 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 			if(b){
 				int32 need = 0;
 				for(int32 j = 0; j < ntb; j++){
-					uint32 m;
-					for(m = 0; m < 8; m++)
+					int32 m;
+					for(m = 0; m < maxWeights; m++)
 						if(b->bones[m] == tb[j]) break;
-					if(m == 8) need++;
+					if(m == maxWeights) need++;
 				}
-				fits = batchUsed + need <= 8;
+				fits = batchUsed + need <= maxWeights;
 			}
 			if(!fits){
 				if(b)
@@ -1855,21 +2426,21 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 					remap[v] = -1;
 			}
 			for(int32 j = 0; j < ntb; j++){
-				uint32 m;
-				for(m = 0; m < 8; m++)
+				int32 m;
+				for(m = 0; m < maxWeights; m++)
 					if(b->bones[m] == tb[j]) break;
-				if(m < 8 || batchUsed >= 8)
+				if(m < maxWeights || batchUsed >= maxWeights)
 					continue;
 				// the slot it had before, else a free slot whose old bone
 				// isn't wanted here, else any free slot
 				int32 slot = -1;
-				for(int32 q = 0; q < 8; q++)
+				for(int32 q = 0; q < maxWeights; q++)
 					if(prevBones[q] == tb[j] && b->bones[q] == 0xFF){ slot = q; break; }
 				if(slot < 0)
-					for(int32 q = 0; q < 8; q++)
+					for(int32 q = 0; q < maxWeights; q++)
 						if(b->bones[q] == 0xFF && prevBones[q] == 0xFF){ slot = q; break; }
 				if(slot < 0)
-					for(int32 q = 0; q < 8; q++){
+					for(int32 q = 0; q < maxWeights; q++){
 						if(b->bones[q] != 0xFF) continue;
 						bool wanted = false;
 						for(int32 r = 0; r < ntb; r++)
@@ -1877,7 +2448,7 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 						if(!wanted){ slot = q; break; }
 					}
 				if(slot < 0)
-					for(int32 q = 0; q < 8; q++)
+					for(int32 q = 0; q < maxWeights; q++)
 						if(b->bones[q] == 0xFF){ slot = q; break; }
 				b->bones[slot] = tb[j];
 				batchUsed++;
@@ -1908,11 +2479,11 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 					if(wsum <= 0.0f){
 						// no influence in this batch: all on the first used slot
 						int32 q0 = 0;
-						while(q0 < 7 && b->bones[q0] == 0xFF) q0++;
+						while(q0 < maxWeights-1 && b->bones[q0] == 0xFF) q0++;
 						w8[q0] = 1.0f; wsum = 1.0f;
 					}
 					int32 total = 0;
-					for(int32 q = 0; q < 8; q++){
+					for(int32 q = 0; q < maxWeights; q++){
 						int32 iw = (int32)(w8[q]/wsum*128.0f + 0.5f);
 						dst[l.offWeights+q] = iw;
 						total += iw;
@@ -1920,7 +2491,7 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 					// fix rounding so the weights add up to exactly 1
 					if(total != 128){
 						int32 best = 0;
-						for(int32 q = 1; q < 8; q++)
+						for(int32 q = 1; q < maxWeights; q++)
 							if(dst[l.offWeights+q] > dst[l.offWeights+best]) best = q;
 						dst[l.offWeights+best] += 128 - total;
 					}
@@ -1938,13 +2509,35 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 			memcpy(prevBones, b->bones, 8);
 	}
 
+	uint32 maxBatchVerts = 0;
+	for(uint32 i = 0; i < numBatches; i++)
+		if(batches[i].numVertices > maxBatchVerts)
+			maxBatchVerts = batches[i].numVertices;
+
 	// final buffers
-	header->stride = l.stride;
-	header->vertexType = l.vtype | GU_INDEX_16BIT;
+	applyLayoutToHeader(header, &l);
 	header->primType = GU_TRIANGLES;
 	free16(header->indexBuffer);
-	header->indexBuffer = (uint16*)malloc16(numOutIdx*2 + 2);
-	memcpy(header->indexBuffer, outIdx, numOutIdx*2);
+	if(compact && maxBatchVerts <= 256 && numOutIdx > 0){
+		uint8 *idx8 = (uint8*)malloc16(numOutIdx + 4);
+		if(idx8){
+			for(uint32 k = 0; k < numOutIdx; k++)
+				idx8[k] = (uint8)outIdx[k];
+			header->indexBuffer = (uint16*)idx8;
+			header->indexBytes = 1;
+			header->vertexType = l.vtype | GU_INDEX_8BIT;
+		}else{
+			header->indexBuffer = (uint16*)malloc16(numOutIdx*2 + 2);
+			memcpy(header->indexBuffer, outIdx, numOutIdx*2);
+			header->indexBytes = 2;
+			header->vertexType = l.vtype | GU_INDEX_16BIT;
+		}
+	}else{
+		header->indexBuffer = (uint16*)malloc16(numOutIdx*2 + 2);
+		memcpy(header->indexBuffer, outIdx, numOutIdx*2);
+		header->indexBytes = 2;
+		header->vertexType = l.vtype | GU_INDEX_16BIT;
+	}
 	header->vertexBuffer = (uint8*)malloc16(numOutVerts*l.stride + 16);
 	memcpy(header->vertexBuffer, outVerts, numOutVerts*l.stride);
 	header->batches = rwNewT(SkinBatch, numBatches ? numBatches : 1, MEMDUR_EVENT | ID_GEOMETRY);
@@ -1966,7 +2559,7 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 	header->totalNumIndex = numOutIdx;
 	header->totalNumVertex = numOutVerts;
 	sceKernelDcacheWritebackRange(header->vertexBuffer, numOutVerts*l.stride);
-	sceKernelDcacheWritebackRange(header->indexBuffer, numOutIdx*2);
+	sceKernelDcacheWritebackRange(header->indexBuffer, numOutIdx*header->indexBytes);
 
 	rwFree(tris);
 	rwFree(outIdx);
@@ -1981,11 +2574,12 @@ static Matrix skinMatrices[256];
 
 // returns true when the matrices are in world space
 static bool
-computeSkinMatrices(Atomic *a, Skin *skin)
+computeSkinMatrices(Atomic *a, Skin *skin, const InstanceDataHeader *header)
 {
 	HAnimHierarchy *hier = Skin::getHierarchy(a);
 	int32 n = skin->numBones;
 	if(n > 256) n = 256;
+	bool worldSpace = false;
 	if(hier){
 		Matrix *invMats = (Matrix*)skin->inverseMatrices;
 		if(hier->flags & HAnimHierarchy::LOCALSPACEMATRICES){
@@ -2005,13 +2599,26 @@ computeSkinMatrices(Atomic *a, Skin *skin)
 				skinMatrices[i].pos.y -= camWorldPos.y;
 				skinMatrices[i].pos.z -= camWorldPos.z;
 			}
-			return true;
+			worldSpace = true;
 		}
 	}else{
 		for(int32 i = 0; i < n; i++)
 			skinMatrices[i].setIdentity();
 	}
-	return false;
+	if(header->posScale > 0.0f){
+		float32 s = header->posScale;
+		float32 cx = header->posCenter[0], cy = header->posCenter[1], cz = header->posCenter[2];
+		for(int32 i = 0; i < n; i++){
+			Matrix &m = skinMatrices[i];
+			m.pos.x += cx*m.right.x + cy*m.up.x + cz*m.at.x;
+			m.pos.y += cx*m.right.y + cy*m.up.y + cz*m.at.y;
+			m.pos.z += cx*m.right.z + cy*m.up.z + cz*m.at.z;
+			m.right.x *= s; m.right.y *= s; m.right.z *= s;
+			m.up.x    *= s; m.up.y    *= s; m.up.z    *= s;
+			m.at.x    *= s; m.at.y    *= s; m.at.z    *= s;
+		}
+	}
+	return worldSpace;
 }
 
 static inline void
@@ -2030,13 +2637,14 @@ skinRenderCB(Atomic *atomic, InstanceDataHeader *header)
 	uint32 flags = geo->flags;
 	Skin *skin = Skin::get(geo);
 	int32 lit = setupLights(atomic);
-	if(computeSkinMatrices(atomic, skin)){
+	if(computeSkinMatrices(atomic, skin, header)){
 		static Matrix ident;
 		static bool identInit;
 		if(!identInit){ ident.setIdentity(); identInit = true; }
 		setWorldMatrixCameraSpace(&ident);
 	}else
 		setWorldMatrix(atomic->getFrame()->getLTM());
+	setTexTransform(header->uvScale[0], header->uvScale[1], header->uvOffset[0], header->uvOffset[1]);
 
 	// which bone is loaded in each GE bone slot; unused slots don't matter
 	// (their weights are 0) so they are never cleared
@@ -2065,7 +2673,8 @@ skinRenderCB(Atomic *atomic, InstanceDataHeader *header)
 				slotBone[s] = bone;
 			}
 			drawArray(GU_TRIANGLES, header->vertexType, b->numVertices,
-				header->indexBuffer + idxOff, header->vertexBuffer + b->vertexOffset);
+				(const uint8*)header->indexBuffer + idxOff*header->indexBytes,
+				header->vertexBuffer + b->vertexOffset);
 			drawCalls++;
 			idxOff += b->numVertices;
 		}

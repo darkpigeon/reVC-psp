@@ -42,22 +42,26 @@ Geometry::create(int32 numVerts, int32 numTris, uint32 flags)
 	geo->numTriangles = numTris;
 	geo->numVertices = numVerts;
 
+	geo->attrData = nil;
 	geo->colors = nil;
 	for(int32 i = 0; i < 8; i++)
 		geo->texCoords[i] = nil;
 	geo->triangles = nil;
-	// Allocate all attributes at once. The triangle pointer
-	// will hold the first address (even when there are no triangles)
-	// so we can free easily.
+	// Allocate all attributes at once. attrData holds the base address
+	// so we can free easily even when triangles are skipped.
 	if(!(geo->flags & NATIVE)){
-		int32 sz = geo->numTriangles*sizeof(Triangle);
+		bool allocTris = !(flags & SKIP_TRIANGLES);
+		int32 sz = allocTris ? geo->numTriangles*sizeof(Triangle) : 0;
 		if(geo->flags & PRELIT)
 			sz += geo->numVertices*sizeof(RGBA);
 		sz += geo->numTexCoordSets*geo->numVertices*sizeof(TexCoords);
 
-		uint8 *data = (uint8*)rwNew(sz, MEMDUR_EVENT | ID_GEOMETRY);
-		geo->triangles = (Triangle*)data;
-		data += geo->numTriangles*sizeof(Triangle);
+		uint8 *data = sz ? (uint8*)rwNew(sz, MEMDUR_EVENT | ID_GEOMETRY) : nil;
+		geo->attrData = data;
+		if(allocTris){
+			geo->triangles = (Triangle*)data;
+			data += geo->numTriangles*sizeof(Triangle);
+		}
 		if(geo->flags & PRELIT && geo->numVertices){
 			geo->colors = (RGBA*)data;
 			data += geo->numVertices*sizeof(RGBA);
@@ -69,8 +73,9 @@ Geometry::create(int32 numVerts, int32 numTris, uint32 flags)
 			}
 
 		// init triangles
-		for(int32 i = 0; i < geo->numTriangles; i++)
-			geo->triangles[i].matId = 0xFFFF;
+		if(allocTris)
+			for(int32 i = 0; i < geo->numTriangles; i++)
+				geo->triangles[i].matId = 0xFFFF;
 	}
 	geo->numMorphTargets = 0;
 	geo->morphTargets = nil;
@@ -92,8 +97,8 @@ Geometry::destroy(void)
 	this->refCount--;
 	if(this->refCount <= 0){
 		s_plglist.destruct(this);
-		// Also frees colors and tex coords
-		rwFree(this->triangles);
+		// Also frees triangles, colors and tex coords
+		rwFree(this->attrData);
 		// Also frees their data
 		rwFree(this->morphTargets);
 		// Also frees indices
@@ -144,8 +149,13 @@ Geometry::streamRead(Stream *stream)
 		return nil;
 	}
 	stream->read32(&buf, sizeof(buf));
+#ifdef RW_PSP
+	Geometry *geo = Geometry::create(buf.numVertices,
+	                                 buf.numTriangles, buf.flags | SKIP_TRIANGLES);
+#else
 	Geometry *geo = Geometry::create(buf.numVertices,
 	                                 buf.numTriangles, buf.flags);
+#endif
 	if(geo == nil)
 		return nil;
 	geo->addMorphTargets(buf.numMorphTargets-1);
@@ -162,13 +172,17 @@ Geometry::streamRead(Stream *stream)
 		for(int32 i = 0; i < geo->numTexCoordSets; i++)
 			stream->read32(geo->texCoords[i],
 				    2*geo->numVertices*4);
-		for(int32 i = 0; i < geo->numTriangles; i++){
-			uint32 tribuf[2];
-			stream->read32(tribuf, 8);
-			geo->triangles[i].v[0]  = tribuf[0] >> 16;
-			geo->triangles[i].v[1]  = tribuf[0];
-			geo->triangles[i].v[2]  = tribuf[1] >> 16;
-			geo->triangles[i].matId = tribuf[1];
+		if(geo->triangles){
+			for(int32 i = 0; i < geo->numTriangles; i++){
+				uint32 tribuf[2];
+				stream->read32(tribuf, 8);
+				geo->triangles[i].v[0]  = tribuf[0] >> 16;
+				geo->triangles[i].v[1]  = tribuf[0];
+				geo->triangles[i].v[2]  = tribuf[1] >> 16;
+				geo->triangles[i].matId = tribuf[1];
+			}
+		}else if(geo->numTriangles > 0){
+			stream->seek(8*geo->numTriangles);
 		}
 	}
 
@@ -386,6 +400,7 @@ Geometry::allocateData(void)
 	sz += this->numTexCoordSets*this->numVertices*sizeof(TexCoords);
 
 	uint8 *data = (uint8*)rwNew(sz, MEMDUR_EVENT | ID_GEOMETRY);
+	this->attrData = data;
 	this->triangles = (Triangle*)data;
 	data += this->numTriangles*sizeof(Triangle);
 	for(int32 i = 0; i < this->numTriangles; i++)
