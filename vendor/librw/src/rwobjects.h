@@ -521,6 +521,7 @@ struct Geometry
 	int32 numMorphTargets;
 	int32 numTexCoordSets;
 
+	uint8 *attrData;
 	Triangle *triangles;
 	RGBA *colors;
 	TexCoords *texCoords[8];
@@ -573,7 +574,10 @@ struct Geometry
 		// to prevent rendering when executing a pipeline,
 		// so only instancing will occur.
 		// librw's pipelines are different so it's unused here.
-		NATIVEINSTANCE = 0x02000000
+		NATIVEINSTANCE = 0x02000000,
+		// Internal flag (PSP): streamed DFFs use binMesh PLG indices,
+		// so skip allocating/reading the redundant PC triangle array.
+		SKIP_TRIANGLES = 0x20000000
 	};
 
 	enum LockFlags

@@ -168,6 +168,8 @@ struct GeState {
 	float32 fogStart, fogEnd;
 	uint32 fogColor;
 	int32 lighting;
+	float32 texScaleU, texScaleV;
+	float32 texOffU, texOffV;
 };
 static GeState ge;
 static bool geStateValid;
@@ -184,6 +186,8 @@ invalidateGeState(void)
 	memset(&ge, 0xFF, sizeof(ge));
 	// (not NaN for the floats: built with -ffast-math, NaN compares can't be trusted)
 	ge.fogStart = ge.fogEnd = -1.0e30f;
+	ge.texScaleU = ge.texScaleV = -1.0e30f;
+	ge.texOffU = ge.texOffV = -1.0e30f;
 }
 
 
@@ -498,6 +502,20 @@ setWorldMatrix(Matrix *mat)
 	m.pos.y = mat->pos.y - camWorldPos.y;
 	m.pos.z = mat->pos.z - camWorldPos.z;
 	setWorldMatrixCameraSpace(&m);
+}
+
+void
+setTexTransform(float32 su, float32 sv, float32 ou, float32 ov)
+{
+	ensureFrame();
+	if(ge.texScaleU == su && ge.texScaleV == sv && ge.texOffU == ou && ge.texOffV == ov)
+		return;
+	sceGuTexScale(su, sv);
+	sceGuTexOffset(ou, ov);
+	ge.texScaleU = su;
+	ge.texScaleV = sv;
+	ge.texOffU = ou;
+	ge.texOffV = ov;
 }
 
 void
@@ -1028,8 +1046,12 @@ bakeForgetState(void)
 {
 	float32 fs = ge.fogStart, fe = ge.fogEnd;
 	uint32 fc = ge.fogColor;
+	float32 tsu = ge.texScaleU, tsv = ge.texScaleV;
+	float32 tou = ge.texOffU, tov = ge.texOffV;
 	memset(&ge, 0xFF, sizeof(ge));
 	ge.fogStart = fs; ge.fogEnd = fe; ge.fogColor = fc;
+	ge.texScaleU = tsu; ge.texScaleV = tsv;
+	ge.texOffU = tou; ge.texOffV = tov;
 	rsDirty = true;
 	rsStateDirty = true;
 	matCacheValid = false;
@@ -1695,6 +1717,7 @@ prepare2D(void)
 	flushRenderState();
 	applyDepthBias(0);
 	set2DMatrices();
+	setTexTransform(1.0f, 1.0f, 0.0f, 0.0f);
 	setLighting(0);
 	setFogState(0);
 }
@@ -1820,6 +1843,7 @@ prepare3DIm(void)
 	flushRenderState();
 	applyDepthBias(1);
 	set3DMatrices();
+	setTexTransform(1.0f, 1.0f, 0.0f, 0.0f);
 	setLighting(0);
 	setFogState(1);
 }
