@@ -38,6 +38,36 @@
 #include "CdStream.h"
 #include "MemoryMgr.h"
 
+#ifdef PSP
+// Provided by sampman_psp.cpp (weak so non-AUDIO_PSP builds still link cleanly).
+extern bool pspAudioNeedsIo(void) __attribute__((weak));
+
+// Slice large gta3.img reads into 64 KB chunks and yield between slices when
+// audio needs Memory Stick bandwidth (ported from dca3-game's CdStreamDC read_loop).
+static ssize_t
+pspCdReadChunked(int fd, void *buf, ssize_t want)
+{
+	ssize_t total = 0;
+	char *dst = (char*)buf;
+	while (total < want) {
+		if (pspAudioNeedsIo && pspAudioNeedsIo()) {
+			for (int waitMs = 0; waitMs < 40 && pspAudioNeedsIo(); waitMs++)
+				sceKernelDelayThread(1000);
+		}
+		ssize_t chunk = want - total;
+		if (chunk > 64 * 1024)
+			chunk = 64 * 1024;
+		ssize_t n = read(fd, dst + total, chunk);
+		if (n <= 0)
+			return total > 0 ? total : n;
+		total += n;
+		if (n < chunk)
+			break;
+	}
+	return total;
+}
+#endif
+
 #define CDDEBUG(f, ...)   debug ("%s: " f "\n", "cdvd_stream", ## __VA_ARGS__)
 #define CDTRACE(f, ...)   debug ("%s: " f "\n", "cdvd_stream trace", ## __VA_ARGS__)
 
@@ -578,7 +608,7 @@ void *CdStreamThread(void *param)
 			lseek(pChannel->hFile, (size_t)pChannel->nSectorOffset * (size_t)CDSTREAM_SECTOR_SIZE, SEEK_SET);
 #ifdef PSP
 			ssize_t want = pChannel->nSectorsToRead * CDSTREAM_SECTOR_SIZE;
-			ssize_t got = read(pChannel->hFile, pChannel->pBuffer, want);
+			ssize_t got = pspCdReadChunked(pChannel->hFile, pChannel->pBuffer, want);
 			if (got != want && want > 0) {
 				// after sleep mode the PSP's open files are dead: open the image again
 				for (int i = 0; i < gNumImages; i++)
@@ -589,7 +619,7 @@ void *CdStreamThread(void *param)
 						pChannel->hFile = fd;
 						if (fd >= 0) {
 							lseek(fd, (size_t)pChannel->nSectorOffset * (size_t)CDSTREAM_SECTOR_SIZE, SEEK_SET);
-							got = read(fd, pChannel->pBuffer, want);
+							got = pspCdReadChunked(fd, pChannel->pBuffer, want);
 						}
 						break;
 					}

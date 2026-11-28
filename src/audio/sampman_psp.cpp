@@ -92,28 +92,40 @@ static CachedSample *sampleCache;	// TOTAL_AUDIO_SAMPLES entries
 static uint32 cacheUsed, cacheBudget;
 static uint32 cacheClock;
 
-static uint8 *pedSlotData;		// MAX_PEDSFX * PED_BLOCKSIZE
-static int32 nPedSlotSfx[MAX_PEDSFX];
+#ifdef PSP_LITE
+// _GetPedCommentSlot only inspects the 3 most recent slots + 1 slot currently loading
+#define PSP_PED_SLOTS	4
+#else
+#define PSP_PED_SLOTS	MAX_PEDSFX
+#endif
+
+static uint8 *pedSlotData;		// PSP_PED_SLOTS * pedBlockSize
+static uint32 pedBlockSize = PED_BLOCKSIZE;
+static int32 nPedSlotSfx[PSP_PED_SLOTS];
 static uint8 nCurrentPedSlot;
 static uint32 gPlayerTalkSfx = UINT32_MAX;
 static uint8 *gPlayerTalkData;
 static uint32 gPlayerTalkDataSize;
+static volatile int32 audioIoActive;
 
 static bool
 readSfx(uint32 offset, void *dst, uint32 size)
 {
 	if(sfxFile < 0)
 		return false;
-	if(sceIoLseek32(sfxFile, offset, PSP_SEEK_SET) == (int)offset &&
-	   sceIoRead(sfxFile, dst, size) == (int)size)
-		return true;
-	// after sleep mode the PSP's open files are dead: open it again
-	sceIoClose(sfxFile);
-	sfxFile = sceIoOpen("AUDIO/SFX.RAW", PSP_O_RDONLY, 0);
-	if(sfxFile < 0)
-		return false;
-	return sceIoLseek32(sfxFile, offset, PSP_SEEK_SET) == (int)offset &&
-		sceIoRead(sfxFile, dst, size) == (int)size;
+	__sync_fetch_and_add(&audioIoActive, 1);
+	bool ok = sceIoLseek32(sfxFile, offset, PSP_SEEK_SET) == (int)offset &&
+	          sceIoRead(sfxFile, dst, size) == (int)size;
+	if(!ok){
+		// after sleep mode the PSP's open files are dead: open it again
+		sceIoClose(sfxFile);
+		sfxFile = sceIoOpen("AUDIO/SFX.RAW", PSP_O_RDONLY, 0);
+		if(sfxFile >= 0)
+			ok = sceIoLseek32(sfxFile, offset, PSP_SEEK_SET) == (int)offset &&
+			     sceIoRead(sfxFile, dst, size) == (int)size;
+	}
+	__sync_fetch_and_sub(&audioIoActive, 1);
+	return ok;
 }
 
 //
@@ -152,8 +164,17 @@ updateChannelVolume(cSampleManager *sm, MixChannel *c, uint8 effectsVol, uint8 f
 // Streams
 //
 
-#define STREAM_RING	(64*1024)	// stereo frames: 1.5 s of 44.1 kHz, room for a slow memory stick read
-#define STREAM_READBUF	(16*1024)
+#ifdef PSP_LITE
+// Compact ring buffers (matches dca3-game's 32K sample ring: ~0.74 s at 44.1 kHz,
+// ~0.74 s at 22 kHz for mission/police speech) with audio-priority I/O preemption.
+#define STREAM_RING_MAIN	(32*1024)
+#define STREAM_RING_AUX		(16*1024)
+#define STREAM_READBUF		(8*1024)
+#else
+#define STREAM_RING_MAIN	(64*1024)	// stereo frames: ~1.5 s of 44.1 kHz
+#define STREAM_RING_AUX		(32*1024)	// stereo frames: mission/police speech
+#define STREAM_READBUF		(16*1024)
+#endif
 #define MP3_MAX_FRAME	2881
 
 enum { STREAM_MP3, STREAM_WAV_PCM, STREAM_WAV_IMA };
@@ -184,10 +205,10 @@ struct MixStream
 	bool codecReady;
 	uint8 *inBuf;		// compressed data window
 	uint32 inLen, inOff;
-	int16 *pcmFrame;	// one decoded frame, stereo
-	// decoded ring (stereo frames at sampleRate)
+	// decoded ring (stereo frames at sampleRate, power of two)
 	int16 *ring;
-	volatile uint32 ringWrite, ringRead;	// in frames, wrap at STREAM_RING
+	uint32 ringSize;
+	volatile uint32 ringWrite, ringRead;	// in frames, wrap at ringSize
 	uint32 frac;
 	int32 volL, volR;
 	uint32 volume, pan;
@@ -203,7 +224,9 @@ struct MixStream
 };
 enum { REQ_OPEN = 1, REQ_CLOSE = 2 };
 static MixStream streams[MAX_STREAMS];
+static int16 *streamPcmFrame;	// shared MP3 decode output buffer (decoder thread only)
 static uint32 nStreamLength[TOTAL_STREAMED_SOUNDS];
+static bool streamLengthsComplete;
 static bool8 nStreamLoopedFlag[MAX_STREAMS];
 static bool codecModuleLoaded;
 
@@ -219,6 +242,10 @@ static inline void unlockStreams(void) { if(streamLock >= 0) sceKernelSignalSema
 static SceUID reqLock = -1;
 static inline void lockReq(void) { if(reqLock >= 0) sceKernelWaitSema(reqLock, 1, NULL); }
 static inline void unlockReq(void) { if(reqLock >= 0) sceKernelSignalSema(reqLock, 1); }
+
+// Wakeup semaphore for the decoder thread (signaled on new stream/SFX requests)
+static SceUID decodeWake = -1;
+static inline void wakeDecoder(void) { if(decodeWake >= 0) sceKernelSignalSema(decodeWake, 1); }
 
 // Effect samples, ped comments and player speech the game asked for, read
 // by the decoder thread from SFX.RAW (game thread puts, decoder takes)
@@ -238,6 +265,7 @@ ioPut(int type, uint32 sfx, int32 slot)
 	ioQueue[h].slot = slot;
 	__sync_synchronize();
 	ioHead = (h + 1) & (IOQ_SIZE-1);
+	wakeDecoder();
 	return true;
 }
 static volatile int32 pendingPedComment = -1, pendingPlayerTalk = -1;
@@ -284,6 +312,7 @@ streamRead(MixStream *s, uint8 *dst, int size)
 		size = s->dataEnd > s->filePos ? s->dataEnd - s->filePos : 0;
 	if(size <= 0)
 		return 0;
+	__sync_fetch_and_add(&audioIoActive, 1);
 	int n = sceIoRead(s->fd, dst, size);
 	if(n < 0){
 		// after sleep mode the PSP's open files are dead: open it again
@@ -291,11 +320,14 @@ streamRead(MixStream *s, uint8 *dst, int size)
 		fixPath(path, StreamedNameTable[s->track], sizeof(path));
 		sceIoClose(s->fd);
 		s->fd = sceIoOpen(path, PSP_O_RDONLY, 0);
-		if(s->fd < 0)
+		if(s->fd < 0){
+			__sync_fetch_and_sub(&audioIoActive, 1);
 			return 0;
+		}
 		sceIoLseek32(s->fd, s->filePos, PSP_SEEK_SET);
 		n = sceIoRead(s->fd, dst, size);
 	}
+	__sync_fetch_and_sub(&audioIoActive, 1);
 	if(n <= 0)
 		return 0;
 	if(s->xorAdf)
@@ -572,6 +604,8 @@ seekStreamMS(MixStream *s, uint32 ms)
 #undef lockStreams
 #undef unlockStreams
 
+static void decodeStream(MixStream *s, uint32 targetFill = 0);
+
 // decoder thread, stream lock held: carry out the game's latest request
 static void
 serviceStreamRequest(MixStream *s)
@@ -591,6 +625,13 @@ serviceStreamRequest(MixStream *s)
 		bool ok = openStream(s, track);
 		if(ok && pos != 0)
 			seekStreamMS(s, pos);
+		if(ok){
+			// Pre-buffer initial audio before starting playback (like dca3-game's
+			// PreloadStreamedFile) so the mixer never hits a first-block underrun.
+			uint32 prefill = s->ringSize >> 1;
+			if(prefill > 8192) prefill = 8192;
+			decodeStream(s, prefill);
+		}
 		lockReq();
 		// the game may have asked to start it while it was opening
 		if(ok && s->reqSerial == serial && s->reqPlay)
@@ -622,12 +663,13 @@ postStreamRequest(MixStream *s, int op, uint32 track, uint32 pos, bool play, boo
 	s->playing = false;
 	s->opened = false;
 	unlockMix();
+	wakeDecoder();
 }
 
 static inline uint32
 ringFill(MixStream *s)
 {
-	return (s->ringWrite - s->ringRead) & (STREAM_RING - 1);
+	return (s->ringWrite - s->ringRead) & (s->ringSize - 1);
 }
 
 static inline void
@@ -635,7 +677,7 @@ ringPut(MixStream *s, uint32 &w, int16 l, int16 r)
 {
 	s->ring[w*2] = l;
 	s->ring[w*2+1] = r;
-	w = (w + 1) & (STREAM_RING - 1);
+	w = (w + 1) & (s->ringSize - 1);
 }
 
 static const int imaSteps[89] = {
@@ -719,10 +761,11 @@ rewindForLoop(MixStream *s)
 }
 
 static void
-decodeWav(MixStream *s)
+decodeWav(MixStream *s, uint32 targetFill)
 {
+	uint32 limit = (targetFill && targetFill < s->ringSize - 1) ? targetFill : (s->ringSize - 1);
 	if(s->type == STREAM_WAV_IMA){
-		while(STREAM_RING - 1 - ringFill(s) >= s->samplesPerBlock){
+		while(ringFill(s) < limit && s->ringSize - 1 - ringFill(s) >= s->samplesPerBlock){
 			if(s->inLen - s->inOff < s->blockAlign)
 				refill(s);
 			if(s->inLen - s->inOff < s->blockAlign){
@@ -736,7 +779,7 @@ decodeWav(MixStream *s)
 		}
 	}else{
 		uint32 frameBytes = 2*s->channels;
-		while(STREAM_RING - 1 - ringFill(s) >= 1024){
+		while(ringFill(s) < limit && s->ringSize - 1 - ringFill(s) >= 1024){
 			if(s->inLen - s->inOff < frameBytes)
 				refill(s);
 			uint32 avail = (s->inLen - s->inOff) / frameBytes;
@@ -761,17 +804,18 @@ decodeWav(MixStream *s)
 	}
 }
 
-// decode until the ring is (nearly) full; decoder thread only, stream lock held
+// decode until the ring reaches targetFill (0 = nearly full); decoder thread only, stream lock held
 static void
-decodeStream(MixStream *s)
+decodeStream(MixStream *s, uint32 targetFill)
 {
-	if(!s->opened || !s->decoding || s->eof)
+	if(!s->opened || !s->decoding || s->eof || s->ring == nil)
 		return;
 	if(s->type != STREAM_MP3){
-		decodeWav(s);
+		decodeWav(s, targetFill);
 		return;
 	}
-	while(STREAM_RING - 1 - ringFill(s) >= 1152){
+	uint32 limit = (targetFill && targetFill < s->ringSize - 1) ? targetFill : (s->ringSize - 1);
+	while(ringFill(s) < limit && s->ringSize - 1 - ringFill(s) >= 1152){
 		Mp3Header h;
 		if(!syncFrame(s, &h)){
 			if(rewindForLoop(s))
@@ -785,7 +829,7 @@ decodeStream(MixStream *s)
 		}
 		uint8 *frame = s->inBuf + s->inOff;
 		s->codec[6] = (unsigned long)frame;
-		s->codec[8] = (unsigned long)s->pcmFrame;
+		s->codec[8] = (unsigned long)streamPcmFrame;
 		s->codec[7] = s->codec[10] = h.size;
 		s->codec[9] = 1152*4;
 		int r = sceAudiocodecDecode(s->codec, PSP_CODEC_MP3);
@@ -795,13 +839,33 @@ decodeStream(MixStream *s)
 		// output is always stereo
 		uint32 w = s->ringWrite;
 		for(int i = 0; i < h.samples; i++)
-			ringPut(s, w, s->pcmFrame[i*2], s->pcmFrame[i*2+1]);
+			ringPut(s, w, streamPcmFrame[i*2], streamPcmFrame[i*2+1]);
 		s->ringWrite = w;
 	}
 }
 
 static SceUID decodeThread = -1, mixThread = -1;
 static volatile bool audioRunning;
+
+// Called by CdStream_posix.cpp between 64 KB world-streaming slices (like dca3-game's
+// CdStreamDC read_loop) so Memory Stick bandwidth yields to urgent audio reads.
+bool
+pspAudioNeedsIo(void)
+{
+	if(!audioRunning)
+		return false;
+	if(audioIoActive > 0 || ioTail != ioHead)
+		return true;
+	for(int i = 0; i < MAX_STREAMS; i++){
+		MixStream *s = &streams[i];
+		if(s->pending)
+			return true;
+		if(s->opened && s->playing && !s->paused && !s->eof && s->ringSize > 0 &&
+		   ringFill(s) < (s->ringSize >> 1))
+			return true;
+	}
+	return false;
+}
 
 static void serviceIoQueue(void);
 static void loadSampleIo(tSample *samples, uint32 nSfx);
@@ -822,18 +886,38 @@ decoderMain(SceSize, void*)
 #endif
 	}
 	while(audioRunning){
+		// Priority 1: service stream open/close requests and rescue any low ring first
+		// so a burst of SFX loads can never starve active music/cutscene playback.
+		bool urgentStream = false;
+		for(int i = 0; i < MAX_STREAMS; i++){
+			MixStream *s = &streams[i];
+			if(s->reqSerial != s->doneSerial ||
+			   (s->opened && s->playing && !s->paused && !s->eof && s->ringSize > 0 &&
+			    ringFill(s) < (s->ringSize >> 1))){
+				urgentStream = true;
+				lockStreams();
+				serviceStreamRequest(s);
+				decodeStream(s, s->ringSize >> 1);
+				unlockStreams();
+			}
+		}
+		// Priority 2: service queued SFX / ped comment / mission speech reads.
 		serviceIoQueue();
+		// Priority 3: top up all open streams.
 		for(int i = 0; i < MAX_STREAMS; i++){
 			lockStreams();
 			serviceStreamRequest(&streams[i]);
-			decodeStream(&streams[i]);
+			decodeStream(&streams[i], 0);
 			unlockStreams();
 		}
-		backgroundLengths();
-		if(ioTail != ioHead)
-			sceKernelDelayThread(500);	// more to load: just let the others run a moment
+		// Priority 4: background length scan (skipped completely once streamlen.bin is cached).
+		if(!urgentStream && ioTail == ioHead)
+			backgroundLengths();
+		SceUInt timeout = (ioTail != ioHead) ? 500 : 10000;
+		if(decodeWake >= 0)
+			sceKernelWaitSema(decodeWake, 1, &timeout);
 		else
-			sceKernelDelayThread(10000);
+			sceKernelDelayThread(timeout);
 	}
 	return 0;
 }
@@ -928,7 +1012,7 @@ mixStream(MixStream *s)
 		// cutscene, whenever the decoder fell behind for a moment).
 		if(used + adv > avail)
 			adv = avail - used;
-		r = (r + adv) & (STREAM_RING - 1);
+		r = (r + adv) & (s->ringSize - 1);
 		used += adv;
 	}
 	s->ringRead = r;
@@ -1009,6 +1093,8 @@ void cSampleManager::ReacquireDigitalHandle(void) { }
 bool8 cSampleManager::CheckForAnAudioFileOnCD(void) { return TRUE; }
 char cSampleManager::GetCDAudioDriveLetter(void) { return '\0'; }
 
+static bool loadStreamLengthCache(void);
+
 bool8
 cSampleManager::Initialise(void)
 {
@@ -1032,7 +1118,7 @@ cSampleManager::Initialise(void)
 	m_nMusicFadeVolume = MAX_VOLUME;
 	m_nMonoMode = 0;
 	memset(channels, 0, sizeof(channels));
-	for(int32 i = 0; i < MAX_PEDSFX; i++)
+	for(int32 i = 0; i < PSP_PED_SLOTS; i++)
 		nPedSlotSfx[i] = NO_SAMPLE;
 	nCurrentPedSlot = 0;
 
@@ -1045,7 +1131,13 @@ cSampleManager::Initialise(void)
 	sampleCache = (CachedSample*)calloc(TOTAL_AUDIO_SAMPLES, sizeof(CachedSample));
 	cacheBudget = pspTune.sfxCacheKB * 1024;
 	cacheUsed = 0;
-	pedSlotData = (uint8*)memalign(64, PED_BLOCKSIZE * MAX_PEDSFX);
+	// Size ped comment slots to the largest actual ped sample (<= PED_BLOCKSIZE)
+	uint32 maxPed = 0;
+	for(uint32 i = SAMPLEBANK_PED_START; i <= SAMPLEBANK_PED_END; i++)
+		if(m_aSamples[i].nSize <= PED_BLOCKSIZE && m_aSamples[i].nSize > maxPed)
+			maxPed = m_aSamples[i].nSize;
+	pedBlockSize = maxPed > 0 ? ((maxPed + 63) & ~63u) : PED_BLOCKSIZE;
+	pedSlotData = (uint8*)memalign(64, pedBlockSize * PSP_PED_SLOTS);
 	gPlayerTalkDataSize = 0;
 	for(uint32 i = PLAYER_COMMENTS_START; i <= PLAYER_COMMENTS_END; i++)
 		gPlayerTalkDataSize = Max(gPlayerTalkDataSize, m_aSamples[i].nSize);
@@ -1061,6 +1153,7 @@ cSampleManager::Initialise(void)
 		codecModuleLoaded = r >= 0 || r == (int)0x80111102;	// already loaded
 		if(!codecModuleLoaded)
 			logf("audio: can't load avcodec module (%08x), no music\n", r);
+		streamPcmFrame = (int16*)memalign(64, 1152*4);
 	}
 	for(int i = 0; i < MAX_STREAMS; i++){
 		MixStream *s = &streams[i];
@@ -1068,16 +1161,19 @@ cSampleManager::Initialise(void)
 		s->fd = -1;
 		s->volume = 100;
 		s->pan = 63;
-		if(!pspTune.music)
+		if(!pspTune.music || streamPcmFrame == nil)
 			continue;
 		// buffers for every stream (WAV speech needs no Media Engine)
+		uint32 rSize = (i == 0) ? STREAM_RING_MAIN : STREAM_RING_AUX;
 		s->inBuf = (uint8*)memalign(64, STREAM_READBUF + MP3_MAX_FRAME);
-		s->pcmFrame = (int16*)memalign(64, 1152*4);
-		s->ring = (int16*)memalign(64, STREAM_RING*4);
-		if(s->inBuf == nil || s->pcmFrame == nil || s->ring == nil){
-			s->ring = nil;
+		s->ring = (int16*)memalign(64, rSize*4);
+		if(s->inBuf == nil || s->ring == nil){
+			free(s->inBuf); s->inBuf = nil;
+			free(s->ring); s->ring = nil;
+			s->ringSize = 0;
 			continue;
 		}
+		s->ringSize = rSize;
 		if(!codecModuleLoaded)
 			continue;
 		if(sceAudiocodecCheckNeedMem(s->codec, PSP_CODEC_MP3) < 0 ||
@@ -1093,6 +1189,7 @@ cSampleManager::Initialise(void)
 	}
 	for(int i = 0; i < TOTAL_STREAMED_SOUNDS; i++)
 		nStreamLength[i] = 0;
+	streamLengthsComplete = loadStreamLengthCache();
 
 	{
 		FILE *f = fopen("autostart.txt", "r");
@@ -1128,6 +1225,7 @@ cSampleManager::Initialise(void)
 	mixLock = sceKernelCreateSema("mixlock", 0, 1, 1, NULL);
 	streamLock = sceKernelCreateSema("streamlock", 0, 1, 1, NULL);
 	reqLock = sceKernelCreateSema("streamreq", 0, 1, 1, NULL);
+	decodeWake = sceKernelCreateSema("decwake", 0, 0, 1, NULL);
 	audioRunning = true;
 	mixThread = sceKernelCreateThread("audio_mix", mixerMain, 0x12, 0x4000, PSP_THREAD_ATTR_USER, NULL);
 	decodeThread = sceKernelCreateThread("audio_decode", decoderMain, 0x16, 0x4000, PSP_THREAD_ATTR_USER, NULL);
@@ -1148,8 +1246,10 @@ cSampleManager::Terminate(void)
 	for(int i = 0; i < MAX_STREAMS; i++)
 		closeStream(&streams[i]);
 	audioRunning = false;
+	wakeDecoder();
 	if(mixThread >= 0){ sceKernelWaitThreadEnd(mixThread, NULL); sceKernelDeleteThread(mixThread); }
 	if(decodeThread >= 0){ sceKernelWaitThreadEnd(decodeThread, NULL); sceKernelDeleteThread(decodeThread); }
+	if(decodeWake >= 0){ sceKernelDeleteSema(decodeWake); decodeWake = -1; }
 	if(useSRC) sceAudioSRCChRelease();
 	else if(hwChannel >= 0) sceAudioChRelease(hwChannel);
 	for(int i = 0; i < MAX_STREAMS; i++)
@@ -1214,7 +1314,7 @@ cSampleManager::_GetPedCommentSlot(uint32 nComment)
 	for(int32 i = 0; i < 3; i++){
 		int32 slot = (int32)nCurrentPedSlot - i - 1;
 		if(slot < 0)
-			slot += MAX_PEDSFX;
+			slot += PSP_PED_SLOTS;
 		if((int32)nComment == nPedSlotSfx[slot])
 			return slot;
 	}
@@ -1229,7 +1329,7 @@ cSampleManager::LoadPedComment(uint32 nComment)
 	if(MusicManager.IsInitialised() && MusicManager.GetMusicMode() == MUSICMODE_CUTSCENE)
 		return FALSE;
 	uint32 size = m_aSamples[nComment].nSize;
-	if(size > PED_BLOCKSIZE)
+	if(size == 0 || size > pedBlockSize)
 		return FALSE;
 	// read by the decoder thread into the next slot; IsPedCommentLoaded
 	// says when it's there
@@ -1244,7 +1344,7 @@ cSampleManager::LoadPedComment(uint32 nComment)
 		pendingPedComment = -1;
 		return FALSE;
 	}
-	if(++nCurrentPedSlot >= MAX_PEDSFX)
+	if(++nCurrentPedSlot >= PSP_PED_SLOTS)
 		nCurrentPedSlot = 0;
 	return TRUE;
 }
@@ -1253,10 +1353,10 @@ cSampleManager::LoadPedComment(uint32 nComment)
 static void
 serviceIoQueue(void)
 {
-	// at most ~15 ms of loading per round: the streams are decoded in
+	// at most ~10 ms of loading per round: the streams are decoded in
 	// between (a burst of sound effect loads used to let the music run dry)
 	uint32 t0 = sceKernelGetSystemTimeLow();
-	while(ioTail != ioHead && sceKernelGetSystemTimeLow() - t0 < 15000){
+	while(ioTail != ioHead && sceKernelGetSystemTimeLow() - t0 < 10000){
 		IoReq r = ioQueue[ioTail];
 		__sync_synchronize();
 		ioTail = (ioTail + 1) & (IOQ_SIZE-1);
@@ -1266,7 +1366,7 @@ serviceIoQueue(void)
 			loadSampleIo(samples, r.sfx);
 			break;
 		case IOQ_PEDCOMMENT:{
-			uint8 *dst = pedSlotData + PED_BLOCKSIZE*r.slot;
+			uint8 *dst = pedSlotData + pedBlockSize*r.slot;
 			lockMix();
 			for(int i = 0; i < NUM_CHANNELS; i++)
 				if(channels[i].data == (int16*)dst)
@@ -1428,7 +1528,7 @@ cSampleManager::InitialiseChannel(uint32 nChannel, uint32 nSfx, uint8 nBank)
 		int32 slot = _GetPedCommentSlot(nSfx);
 		if(slot < 0)
 			return FALSE;
-		data = (int16*)(pedSlotData + PED_BLOCKSIZE*slot);
+		data = (int16*)(pedSlotData + pedBlockSize*slot);
 	}
 	if(data == nil)
 		return FALSE;
@@ -1624,13 +1724,70 @@ cSampleManager::SetStreamedVolumeAndPan(uint8 nVolume, uint8 nPan, bool8 nEffect
 
 static void computeStreamLength(uint32 track);
 
+// Persistent stream-duration cache (inspired by dca3-game's stream/hdr.bin):
+// avoids scanning ~150+ audio files on every boot once cached on Memory Stick.
+struct StreamLenCacheHeader
+{
+	uint32 magic;	// 'SLEN'
+	uint32 count;	// TOTAL_STREAMED_SOUNDS
+};
+#define STREAMLEN_MAGIC 0x4E454C53u
+
+static bool
+loadStreamLengthCache(void)
+{
+	char path[192];
+	fixPath(path, "AUDIO/streamlen.bin", sizeof(path));
+	SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
+	if(fd < 0)
+		return false;
+	StreamLenCacheHeader hdr;
+	bool ok = false;
+	if(sceIoRead(fd, &hdr, sizeof(hdr)) == (int)sizeof(hdr) &&
+	   hdr.magic == STREAMLEN_MAGIC && hdr.count == TOTAL_STREAMED_SOUNDS){
+		int need = (int)(sizeof(uint32) * TOTAL_STREAMED_SOUNDS);
+		if(sceIoRead(fd, nStreamLength, need) == need)
+			ok = true;
+	}
+	sceIoClose(fd);
+	if(!ok){
+		for(int i = 0; i < TOTAL_STREAMED_SOUNDS; i++)
+			nStreamLength[i] = 0;
+		return false;
+	}
+	pspLog("audio: loaded cached stream lengths (AUDIO/streamlen.bin)\n");
+	return true;
+}
+
+static void
+saveStreamLengthCache(void)
+{
+	bool anyValid = false;
+	for(int i = 0; i < TOTAL_STREAMED_SOUNDS; i++)
+		if(nStreamLength[i] > 1){ anyValid = true; break; }
+	if(!anyValid)
+		return;
+	char path[192];
+	fixPath(path, "AUDIO/streamlen.bin", sizeof(path));
+	SceUID fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+	if(fd < 0)
+		return;
+	StreamLenCacheHeader hdr;
+	hdr.magic = STREAMLEN_MAGIC;
+	hdr.count = TOTAL_STREAMED_SOUNDS;
+	sceIoWrite(fd, &hdr, sizeof(hdr));
+	sceIoWrite(fd, nStreamLength, sizeof(uint32) * TOTAL_STREAMED_SOUNDS);
+	sceIoClose(fd);
+}
+
 // decoder thread: work out every track's length in the background, one file
-// every 150 ms, so the game rarely has to (radio stations first)
+// every 150 ms, so the game rarely has to (radio stations first), then cache
+// them to AUDIO/streamlen.bin so subsequent boots need zero scans.
 static void
 backgroundLengths(void)
 {
 	static uint32 next, lastMs;
-	if(next >= TOTAL_STREAMED_SOUNDS || !_bSampmanInitialised)
+	if(streamLengthsComplete || next >= TOTAL_STREAMED_SOUNDS || !_bSampmanInitialised)
 		return;
 	uint32 now = CTimer::GetTimeInMillisecondsPauseMode();
 	if(now - lastMs < 150)
@@ -1639,6 +1796,10 @@ backgroundLengths(void)
 	if(nStreamLength[next] == 0)
 		computeStreamLength(next);
 	next++;
+	if(next >= TOTAL_STREAMED_SOUNDS){
+		streamLengthsComplete = true;
+		saveStreamLengthCache();
+	}
 }
 
 // length of a track in ms (works out the length once per track)
