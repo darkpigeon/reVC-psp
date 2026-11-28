@@ -8,18 +8,24 @@ CAnimBlendHierarchy::CAnimBlendHierarchy(void)
 {
 	sequences = nil;
 	numSequences = 0;
+#ifndef ANIM_DELTA_COMPRESSION
 	compressed = 0;
-	totalLength = 0.0f;
 	linkPtr = nil;
+#endif
+	totalLength = 0.0f;
 }
 
 void
 CAnimBlendHierarchy::Shutdown(void)
 {
+#ifndef ANIM_DELTA_COMPRESSION
 	CAnimManager::RemoveFromUncompressedCache(this);
+#endif
 	RemoveAnimSequences();
 	totalLength = 0.0f;
+#ifndef ANIM_DELTA_COMPRESSION
 	compressed = 0;
+#endif
 }
 
 void
@@ -31,7 +37,7 @@ CAnimBlendHierarchy::SetName(char *name)
 void
 CAnimBlendHierarchy::CalcTotalTime(void)
 {
-	int i, j;
+	int i;
 
 	totalLength = 0.0f;
 
@@ -40,16 +46,21 @@ CAnimBlendHierarchy::CalcTotalTime(void)
 		if(sequences[i].numFrames == 0)
 			continue;
 #endif
-
+#ifdef ANIM_DELTA_COMPRESSION
+		totalLength = Max(totalLength, sequences[i].GetEndTime());
+#else
+		int j;
 		totalLength = Max(totalLength, sequences[i].GetKeyFrame(sequences[i].numFrames-1)->deltaTime);
 		for(j = sequences[i].numFrames-1; j >= 1; j--){
 			KeyFrame *kf1 = sequences[i].GetKeyFrame(j);
 			KeyFrame *kf2 = sequences[i].GetKeyFrame(j-1);
 			kf1->deltaTime -= kf2->deltaTime;
 		}
+#endif
 	}
 }
 
+#ifndef ANIM_DELTA_COMPRESSION
 void
 CAnimBlendHierarchy::CalcTotalTimeCompressed(void)
 {
@@ -80,6 +91,7 @@ CAnimBlendHierarchy::RemoveQuaternionFlips(void)
 	for(i = 0; i < numSequences; i++)
 		sequences[i].RemoveQuaternionFlips();
 }
+#endif
 
 void
 CAnimBlendHierarchy::RemoveAnimSequences(void)
@@ -89,6 +101,7 @@ CAnimBlendHierarchy::RemoveAnimSequences(void)
 	numSequences = 0;
 }
 
+#ifndef ANIM_DELTA_COMPRESSION
 void
 CAnimBlendHierarchy::Uncompress(void)
 {
@@ -116,6 +129,7 @@ CAnimBlendHierarchy::RemoveUncompressedData(void)
 #endif
 	compressed = 1;
 }
+#endif
 
 #ifdef USE_CUSTOM_ALLOCATOR
 void
