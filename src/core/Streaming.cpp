@@ -663,6 +663,9 @@ CStreaming::ConvertBufferToObject(int8 *buf, int32 streamId)
 		// streamed world/ped/car textures are drawn at half size on the
 		// 400x240 screen (not the radar map)
 		rw::psp::c3dShrinkTextures = strncmp(CTxdStore::GetTxdName(streamId - STREAM_OFFSET_TXD), "radar", 5) != 0;
+#elif defined(PSP_LITE)
+		// PSP-1000: downsample streamed world/ped/car textures >= 128px by 2x (keep radar full-res)
+		rw::psp::pspShrinkTextures = strncmp(CTxdStore::GetTxdName(streamId - STREAM_OFFSET_TXD), "radar", 5) != 0;
 #endif
 		if(ms_bLoadingBigModel || cdsize > 200){
 			success = CTxdStore::StartLoadTxd(streamId - STREAM_OFFSET_TXD, stream);
@@ -672,6 +675,8 @@ CStreaming::ConvertBufferToObject(int8 *buf, int32 streamId)
 		        success = CTxdStore::LoadTxd(streamId - STREAM_OFFSET_TXD, stream);
 #ifdef N3DS
 		rw::psp::c3dShrinkTextures = false;
+#elif defined(PSP_LITE)
+		rw::psp::pspShrinkTextures = false;
 #endif
 		POP_MEMID();
 		UpdateMemoryUsed();
@@ -806,10 +811,14 @@ CStreaming::FinishLoadingLargeFile(int8 *buf, int32 streamId)
 		PUSH_MEMID(MEMID_STREAM_TEXUTRES);
 #ifdef N3DS
 		rw::psp::c3dShrinkTextures = strncmp(CTxdStore::GetTxdName(streamId - STREAM_OFFSET_TXD), "radar", 5) != 0;
+#elif defined(PSP_LITE)
+		rw::psp::pspShrinkTextures = strncmp(CTxdStore::GetTxdName(streamId - STREAM_OFFSET_TXD), "radar", 5) != 0;
 #endif
 		success = CTxdStore::FinishLoadTxd(streamId - STREAM_OFFSET_TXD, stream);
 #ifdef N3DS
 		rw::psp::c3dShrinkTextures = false;
+#elif defined(PSP_LITE)
+		rw::psp::pspShrinkTextures = false;
 #endif
 		POP_MEMID();
 		CTxdStore::RemoveRefWithoutDelete(streamId - STREAM_OFFSET_TXD);

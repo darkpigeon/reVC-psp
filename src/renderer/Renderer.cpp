@@ -115,7 +115,7 @@ CRenderer::PreRender(void)
 #endif
 
 	for (i = 0; i < ms_nNoOfInVisibleEntities; i++) {
-#ifdef SQUEEZE_PERFORMANCE
+#if defined(SQUEEZE_PERFORMANCE) || defined(PSP_LITE)
 		if (ms_aInVisibleEntityPtrs[i]->IsVehicle() && ((CVehicle*)ms_aInVisibleEntityPtrs[i])->IsHeli())
 #endif
 		ms_aInVisibleEntityPtrs[i]->PreRender();
