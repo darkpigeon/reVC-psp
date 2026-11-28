@@ -9,12 +9,20 @@
 enum Config {
 	NUMPLAYERS = 1,
 
+#ifdef PSP_LITE
+	NUMCDIMAGES = 1, // gta3.img duplicates (not used on PC)
+	MAX_CDIMAGES = 1, // additional cdimages
+	MAX_CDCHANNELS = 2,
+
+	MODELINFOSIZE = 4900,	// 4900 on PS2
+#else
 	NUMCDIMAGES = 6, // gta3.img duplicates (not used on PC)
 	MAX_CDIMAGES = 8, // additional cdimages
 	MAX_CDCHANNELS = 5,
 
-	MODELINFOSIZE = 7500,	// default 6500, 4900 on PS2
-	TXDSTORESIZE = 1485, //default 1385
+	MODELINFOSIZE = 6500,	// 4900 on PS2
+#endif
+	TXDSTORESIZE = 1385,
 	COLSTORESIZE = 31,
 	EXTRADIRSIZE = 256,
 	CUTSCENEDIRSIZE = 512,
@@ -29,13 +37,13 @@ enum Config {
 #if defined ANDROID
 	MAXVEHICLESLOADED = 70,
 #elif defined PSP_LITE
-	MAXVEHICLESLOADED = 8,
+	MAXVEHICLESLOADED = 16,
 #elif defined PSP
 	// (the streamer keeps about 8-10 car models, desiredNumVehiclesLoaded; the
 	// rest of the slots are for the cars missions and people are using, which
 	// can't be unloaded: with 12 the mission car of All Hands On Deck never
 	// found a free slot and the mission failed)
-	MAXVEHICLESLOADED = 14,
+	MAXVEHICLESLOADED = 24,
 #else
     MAXVEHICLESLOADED = 50, // 70 on mobile
 #endif
@@ -45,12 +53,12 @@ enum Config {
 #ifdef PSP_LITE
 	NUMPTRNODES = 34000,	// about 27000 used after loading the map
 #else
-	NUMPTRNODES = 33000,
+	NUMPTRNODES = 50000,
 #endif
 	NUMENTRYINFOS = 3200,
 #if defined PSP_LITE
-	NUMPEDS = 60,
-	NUMVEHICLES = 50,
+	NUMPEDS = 75,
+	NUMVEHICLES = 60,
 #elif defined PSP
 	NUMPEDS = 100,
 	NUMVEHICLES = 80,
