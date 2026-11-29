@@ -1144,6 +1144,51 @@ CPopulation::ManagePopulation(void)
 	}
 
 	int pedPoolSize = CPools::GetPedPool()->GetSize();
+#ifdef PSP
+	if (CGame::currArea != AREA_MAIN_MAP) {
+		CVector plPos = FindPlayerCoors();
+		float dists[64];
+		int nDists = 0;
+		for (int i = 0; i < pedPoolSize; i++) {
+			CPed *ped = CPools::GetPedPool()->GetSlot(i);
+			if (!ped || ped->IsPlayer())
+				continue;
+			if (nDists < 64)
+				dists[nDists++] = (ped->GetPosition() - plPos).Magnitude();
+		}
+		for (int i = 1; i < nDists; i++) {
+			float key = dists[i];
+			int j = i;
+			while (j > 0 && key < dists[j - 1]) {
+				dists[j] = dists[j - 1];
+				j--;
+			}
+			dists[j] = key;
+		}
+		float cutoff = (nDists > pspTune.clubCrowd) ? dists[pspTune.clubCrowd] : 1e9f;
+		int total = 0, canGo = 0, scriptOwned = 0, notDrawn = 0;
+		for (int i = 0; i < pedPoolSize; i++) {
+			CPed *ped = CPools::GetPedPool()->GetSlot(i);
+			if (!ped || ped->IsPlayer())
+				continue;
+			total++;
+			if (ped->CanBeDeleted())
+				canGo++;
+			else
+				scriptOwned++;
+			float d = (ped->GetPosition() - plPos).Magnitude();
+			ped->bIsVisible = (d < cutoff);
+			if (d >= cutoff)
+				notDrawn++;
+		}
+		if ((CTimer::GetFrameCounter() % 60) == 0) {
+			char buf[128];
+			snprintf(buf, sizeof(buf), "people indoors: %d, %d can go, %d belong to the script, %d not drawn\n",
+				total, canGo, scriptOwned, notDrawn);
+			pspLog(buf);
+		}
+	}
+#endif
 #ifndef SQUEEZE_PERFORMANCE
 	for (int poolIndex = pedPoolSize-1; poolIndex >= 0; poolIndex--) {
 #else
@@ -1193,8 +1238,19 @@ CPopulation::ManagePopulation(void)
 				ped->m_nExtendedRangeTimer = ped->m_nPedType == PEDTYPE_COP ? CTimer::GetTimeInMilliseconds() + 10000 : CTimer::GetTimeInMilliseconds() + 4000;
 			}
 
-			if (!pedIsFarAway)
+			if (!pedIsFarAway) {
+#ifdef PSP
+				if (CGame::currArea != AREA_MAIN_MAP) {
+					if (CGame::currArea == AREA_MALIBU_CLUB) {
+						if (ms_nTotalPeds < 7)
+							continue;
+					} else if (ms_nTotalPeds <= MaxNumberOfPedsInUseInterior / 2 || ped->GetIsOnScreen()) {
+						continue;
+					}
+				} else
+#endif
 				continue;
+			}
 
 			if (ped->m_nPedState == PED_DEAD && !ped->bFadeOut) {
 				CVector pedPos = ped->GetPosition();

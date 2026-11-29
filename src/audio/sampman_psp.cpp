@@ -80,6 +80,19 @@ static inline void unlockMix(void) { if(mixLock >= 0) sceKernelSignalSema(mixLoc
 
 static SceUID sfxFile = -1;
 static int32 sfxFileSize;
+static const char *sfxPath = "AUDIO/SFX.RAW";
+
+struct VagEntry
+{
+	uint32 offset;
+	uint32 size;
+	uint32 rate;
+};
+static VagEntry *vagTable;	// non-nil when AUDIO/SFX.VAG + SFXVAG.SDT are present
+static uint32 pedBlockSize = PED_BLOCKSIZE;
+
+static inline uint32 sfxOffset(tSample *samples, uint32 id) { return vagTable ? vagTable[id].offset : samples[id].nOffset; }
+static inline uint32 sfxSize(tSample *samples, uint32 id) { return vagTable ? vagTable[id].size : samples[id].nSize; }
 
 struct CachedSample
 {
@@ -92,7 +105,7 @@ static CachedSample *sampleCache;	// TOTAL_AUDIO_SAMPLES entries
 static uint32 cacheUsed, cacheBudget;
 static uint32 cacheClock;
 
-static uint8 *pedSlotData;		// MAX_PEDSFX * PED_BLOCKSIZE
+static uint8 *pedSlotData;		// MAX_PEDSFX * pedBlockSize
 static int32 nPedSlotSfx[MAX_PEDSFX];
 static uint8 nCurrentPedSlot;
 static uint32 gPlayerTalkSfx = UINT32_MAX;
@@ -109,11 +122,52 @@ readSfx(uint32 offset, void *dst, uint32 size)
 		return true;
 	// after sleep mode the PSP's open files are dead: open it again
 	sceIoClose(sfxFile);
-	sfxFile = sceIoOpen("AUDIO/SFX.RAW", PSP_O_RDONLY, 0);
+	sfxFile = sceIoOpen(sfxPath, PSP_O_RDONLY, 0);
 	if(sfxFile < 0)
 		return false;
 	return sceIoLseek32(sfxFile, offset, PSP_SEEK_SET) == (int)offset &&
 		sceIoRead(sfxFile, dst, size) == (int)size;
+}
+
+//
+// PS2 SPU ADPCM (VAG) decoder: 16 bytes -> 28 signed 16-bit samples
+//
+static const int vagFilter[5][2] = {
+	{ 0, 0 },
+	{ 60, 0 },
+	{ 115, -52 },
+	{ 98, -55 },
+	{ 122, -60 },
+};
+
+static void
+vagDecodeBlock(const uint8 *src, int16 *dst, int *s1p, int *s2p)
+{
+	int pred = src[0] >> 4;
+	if(pred > 4) pred = 4;
+	int shift = src[0] & 0xF;
+	if(shift > 12) shift = 9;
+	int f0 = vagFilter[pred][0];
+	int f1 = vagFilter[pred][1];
+	int s1 = *s1p, s2 = *s2p;
+	for(int i = 0; i < 14; i++){
+		uint8 b = src[2 + i];
+		int n0 = (int16)((b & 0xF) << 12) >> shift;
+		int v0 = n0 + ((s1 * f0 + s2 * f1 + 32) >> 6);
+		if(v0 > 32767) v0 = 32767;
+		if(v0 < -32768) v0 = -32768;
+		s2 = s1; s1 = v0;
+		dst[i*2] = (int16)v0;
+
+		int n1 = (int16)((b & 0xF0) << 8) >> shift;
+		int v1 = n1 + ((s1 * f0 + s2 * f1 + 32) >> 6);
+		if(v1 > 32767) v1 = 32767;
+		if(v1 < -32768) v1 = -32768;
+		s2 = s1; s1 = v1;
+		dst[i*2 + 1] = (int16)v1;
+	}
+	*s1p = s1;
+	*s2p = s2;
 }
 
 //
@@ -122,7 +176,7 @@ readSfx(uint32 offset, void *dst, uint32 size)
 
 struct MixChannel
 {
-	const int16 *data;	// mono 16 bit
+	const int16 *data;	// mono 16 bit PCM, or PS2 VAG blocks when isVag
 	uint32 length;		// samples
 	uint32 pos;		// integer sample position
 	uint32 frac;		// 16.16 fraction
@@ -134,8 +188,85 @@ struct MixChannel
 	uint32 volume, pan;	// as set by the game
 	int32 sfx;		// sample id
 	volatile bool playing;
+	bool isVag;
+	uint32 vagRateScale;	// 16.16 ratio (vagRate / pcRate)
+	int32 vagBlk;		// first decoded block currently in vagPcm[0..27]
+	int32 vagS1, vagS2;	// ADPCM filter state after vagBlk+1
+	int32 vagLoopBlk;	// loopStart / 28
+	int32 vagLoopS1, vagLoopS2;
+	bool vagHasLoopState;
+	int16 vagPcm[56];	// 2-block sliding window: vagBlk and vagBlk+1
 };
 static MixChannel channels[NUM_CHANNELS];
+
+// Ensure vagPcm[0..27] holds targetBlk and vagPcm[28..55] holds targetBlk+1
+static void
+vagSeek(MixChannel *c, int32 targetBlk)
+{
+	int32 totalBlks = (int32)(c->length / 28);
+	if(totalBlks <= 0)
+		return;
+	if(targetBlk == c->vagBlk)
+		return;
+	const uint8 *src = (const uint8*)c->data;
+	if(targetBlk == c->vagBlk + 1){
+		memcpy(c->vagPcm, c->vagPcm + 28, 28 * sizeof(int16));
+		c->vagBlk = targetBlk;
+		int32 nextBlk = targetBlk + 1;
+		if(nextBlk == c->vagLoopBlk){
+			c->vagLoopS1 = c->vagS1;
+			c->vagLoopS2 = c->vagS2;
+			c->vagHasLoopState = true;
+		}
+		if(nextBlk < totalBlks)
+			vagDecodeBlock(src + nextBlk * 16, c->vagPcm + 28, &c->vagS1, &c->vagS2);
+		else
+			memset(c->vagPcm + 28, 0, 28 * sizeof(int16));
+		return;
+	}
+	int32 startBlk = 0;
+	int s1 = 0, s2 = 0;
+	if(targetBlk >= c->vagBlk + 2 && c->vagBlk >= 0){
+		startBlk = c->vagBlk + 2;
+		s1 = c->vagS1;
+		s2 = c->vagS2;
+	}else if(c->vagHasLoopState && targetBlk >= c->vagLoopBlk){
+		startBlk = c->vagLoopBlk;
+		s1 = c->vagLoopS1;
+		s2 = c->vagLoopS2;
+	}
+	for(int32 b = startBlk; b < targetBlk && b < totalBlks; b++){
+		if(b == c->vagLoopBlk){
+			c->vagLoopS1 = s1;
+			c->vagLoopS2 = s2;
+			c->vagHasLoopState = true;
+		}
+		int16 tmp[28];
+		vagDecodeBlock(src + b * 16, tmp, &s1, &s2);
+	}
+	if(targetBlk == c->vagLoopBlk){
+		c->vagLoopS1 = s1;
+		c->vagLoopS2 = s2;
+		c->vagHasLoopState = true;
+	}
+	if(targetBlk < totalBlks)
+		vagDecodeBlock(src + targetBlk * 16, c->vagPcm, &s1, &s2);
+	else
+		memset(c->vagPcm, 0, 28 * sizeof(int16));
+	int32 b1 = targetBlk + 1;
+	if(b1 == c->vagLoopBlk){
+		c->vagLoopS1 = s1;
+		c->vagLoopS2 = s2;
+		c->vagHasLoopState = true;
+	}
+	if(b1 < totalBlks)
+		vagDecodeBlock(src + b1 * 16, c->vagPcm + 28, &s1, &s2);
+	else
+		memset(c->vagPcm + 28, 0, 28 * sizeof(int16));
+	c->vagBlk = targetBlk;
+	c->vagS1 = s1;
+	c->vagS2 = s2;
+}
 
 static void
 updateChannelVolume(cSampleManager *sm, MixChannel *c, uint8 effectsVol, uint8 fadeVol)
@@ -854,12 +985,79 @@ mixChannel(MixChannel *c)
 	int32 vl = c->volL, vr = c->volR;
 	uint32 end = c->loopEnd >= 0 && (uint32)c->loopEnd <= c->length ? c->loopEnd : c->length;
 	bool looping = c->loopCount != 1;
+	uint32 loopTo = c->loopStart < (int32)end ? c->loopStart : 0;
+	if(c->isVag){
+		if(step < 0x10000){
+			for(int i = 0; i < MIX_SAMPLES; i++){
+				if(pos >= end){
+					if(looping){
+						pos = loopTo;
+					}else{
+						c->playing = false;
+						break;
+					}
+				}
+				int32 blk = (int32)(pos / 28);
+				int32 off = (int32)(pos - (uint32)blk * 28);
+				if(blk != c->vagBlk)
+					vagSeek(c, blk);
+				int32 a = c->vagPcm[off];
+				uint32 next = pos + 1;
+				int32 b;
+				if(next < end)
+					b = c->vagPcm[off + 1];
+				else if(!looping)
+					b = a;
+				else{
+					int32 lblk = (int32)(loopTo / 28);
+					int32 loff = (int32)(loopTo - (uint32)lblk * 28);
+					if(lblk == c->vagBlk)
+						b = c->vagPcm[loff];
+					else if(lblk == c->vagBlk + 1)
+						b = c->vagPcm[28 + loff];
+					else{
+						vagSeek(c, lblk);
+						b = c->vagPcm[loff];
+					}
+				}
+				int32 s = a + (((b - a) * (int32)(frac >> 1)) >> 15);
+				mixBuf[i*2] += s * vl;
+				mixBuf[i*2+1] += s * vr;
+				frac += step;
+				pos += frac >> 16;
+				frac &= 0xFFFF;
+			}
+		}else{
+			for(int i = 0; i < MIX_SAMPLES; i++){
+				if(pos >= end){
+					if(looping){
+						pos = loopTo;
+					}else{
+						c->playing = false;
+						break;
+					}
+				}
+				int32 blk = (int32)(pos / 28);
+				int32 off = (int32)(pos - (uint32)blk * 28);
+				if(blk != c->vagBlk)
+					vagSeek(c, blk);
+				int32 s = c->vagPcm[off];
+				mixBuf[i*2] += s * vl;
+				mixBuf[i*2+1] += s * vr;
+				frac += step;
+				pos += frac >> 16;
+				frac &= 0xFFFF;
+			}
+		}
+		c->pos = pos;
+		c->frac = frac;
+		return;
+	}
 	if(step < 0x10000){
 		// A sample stored at a lower rate than the output (the club music
 		// heard outside the Malibu is ~2000 Hz): each sample used to be
 		// repeated 8 times, a staircase that sounds like static. In between
 		// two samples the value is now blended (linear interpolation).
-		uint32 loopTo = c->loopStart < (int32)end ? c->loopStart : 0;
 		for(int i = 0; i < MIX_SAMPLES; i++){
 			if(pos >= end){
 				if(looping){
@@ -887,7 +1085,7 @@ mixChannel(MixChannel *c)
 	for(int i = 0; i < MIX_SAMPLES; i++){
 		if(pos >= end){
 			if(looping){
-				pos = c->loopStart < (int32)end ? c->loopStart : 0;
+				pos = loopTo;
 			}else{
 				c->playing = false;
 				break;
@@ -1045,10 +1243,19 @@ cSampleManager::Initialise(void)
 	sampleCache = (CachedSample*)calloc(TOTAL_AUDIO_SAMPLES, sizeof(CachedSample));
 	cacheBudget = pspTune.sfxCacheKB * 1024;
 	cacheUsed = 0;
-	pedSlotData = (uint8*)memalign(64, PED_BLOCKSIZE * MAX_PEDSFX);
+	pedBlockSize = PED_BLOCKSIZE;
+	if(vagTable){
+		uint32 maxPed = 0;
+		for(uint32 i = SAMPLEBANK_PED_START; i < TOTAL_AUDIO_SAMPLES; i++)
+			if(m_aSamples[i].nSize <= PED_BLOCKSIZE && vagTable[i].size > maxPed)
+				maxPed = vagTable[i].size;
+		if(maxPed > 0)
+			pedBlockSize = (maxPed + 63) & ~63u;
+	}
+	pedSlotData = (uint8*)memalign(64, pedBlockSize * MAX_PEDSFX);
 	gPlayerTalkDataSize = 0;
 	for(uint32 i = PLAYER_COMMENTS_START; i <= PLAYER_COMMENTS_END; i++)
-		gPlayerTalkDataSize = Max(gPlayerTalkDataSize, m_aSamples[i].nSize);
+		gPlayerTalkDataSize = Max(gPlayerTalkDataSize, sfxSize(m_aSamples, i));
 	gPlayerTalkData = (uint8*)memalign(64, gPlayerTalkDataSize + 64);
 	if(sampleCache == nil || pedSlotData == nil || gPlayerTalkData == nil){
 		pspLog("audio: out of memory\n");
@@ -1070,10 +1277,17 @@ cSampleManager::Initialise(void)
 		s->pan = 63;
 		if(!pspTune.music)
 			continue;
-		// buffers for every stream (WAV speech needs no Media Engine)
-		s->inBuf = (uint8*)memalign(64, STREAM_READBUF + MP3_MAX_FRAME);
-		s->pcmFrame = (int16*)memalign(64, 1152*4);
-		s->ring = (int16*)memalign(64, STREAM_RING*4);
+		// buffers for every stream (WAV speech needs no Media Engine);
+		// use spare volatile memory when available to save main heap
+		uint32 inSz = STREAM_READBUF + MP3_MAX_FRAME;
+		uint32 pcmSz = 1152*4;
+		uint32 ringSz = STREAM_RING*4;
+		s->inBuf = (uint8*)pspSpareAlloc(inSz, 64);
+		if(s->inBuf == nil) s->inBuf = (uint8*)memalign(64, inSz);
+		s->pcmFrame = (int16*)pspSpareAlloc(pcmSz, 64);
+		if(s->pcmFrame == nil) s->pcmFrame = (int16*)memalign(64, pcmSz);
+		s->ring = (int16*)pspSpareAlloc(ringSz, 64);
+		if(s->ring == nil) s->ring = (int16*)memalign(64, ringSz);
 		if(s->inBuf == nil || s->pcmFrame == nil || s->ring == nil){
 			s->ring = nil;
 			continue;
@@ -1187,7 +1401,7 @@ cSampleManager::IsMissionAudioLoaded(uint8 nSlot, uint32 nSample)
 bool8
 cSampleManager::LoadMissionAudio(uint8 nSlot, uint32 nSample)
 {
-	if(!_bSampmanInitialised || nSample >= TOTAL_AUDIO_SAMPLES || m_aSamples[nSample].nSize > gPlayerTalkDataSize)
+	if(!_bSampmanInitialised || nSample >= TOTAL_AUDIO_SAMPLES || sfxSize(m_aSamples, nSample) > gPlayerTalkDataSize)
 		return FALSE;
 	// read by the decoder thread; IsMissionAudioLoaded says when it's there
 	if(pendingPlayerTalk == (int32)nSample || gPlayerTalkSfx == nSample)
@@ -1228,8 +1442,8 @@ cSampleManager::LoadPedComment(uint32 nComment)
 		return FALSE;
 	if(MusicManager.IsInitialised() && MusicManager.GetMusicMode() == MUSICMODE_CUTSCENE)
 		return FALSE;
-	uint32 size = m_aSamples[nComment].nSize;
-	if(size > PED_BLOCKSIZE)
+	uint32 size = sfxSize(m_aSamples, nComment);
+	if(size == 0 || size > pedBlockSize)
 		return FALSE;
 	// read by the decoder thread into the next slot; IsPedCommentLoaded
 	// says when it's there
@@ -1266,13 +1480,13 @@ serviceIoQueue(void)
 			loadSampleIo(samples, r.sfx);
 			break;
 		case IOQ_PEDCOMMENT:{
-			uint8 *dst = pedSlotData + PED_BLOCKSIZE*r.slot;
+			uint8 *dst = pedSlotData + pedBlockSize*r.slot;
 			lockMix();
 			for(int i = 0; i < NUM_CHANNELS; i++)
 				if(channels[i].data == (int16*)dst)
 					channels[i].playing = false;
 			unlockMix();
-			if(readSfx(samples[r.sfx].nOffset, dst, samples[r.sfx].nSize)){
+			if(readSfx(sfxOffset(samples, r.sfx), dst, sfxSize(samples, r.sfx))){
 				__sync_synchronize();
 				nPedSlotSfx[r.slot] = r.sfx;
 			}
@@ -1286,7 +1500,7 @@ serviceIoQueue(void)
 					channels[i].playing = false;
 			gPlayerTalkSfx = UINT32_MAX;
 			unlockMix();
-			if(readSfx(samples[r.sfx].nOffset, gPlayerTalkData, samples[r.sfx].nSize)){
+			if(readSfx(sfxOffset(samples, r.sfx), gPlayerTalkData, sfxSize(samples, r.sfx))){
 				__sync_synchronize();
 				gPlayerTalkSfx = r.sfx;
 			}
@@ -1331,7 +1545,7 @@ getSample(cSampleManager *sm, tSample *samples, uint32 nSfx)
 	cs->lastUseMs = CTimer::GetTimeInMillisecondsPauseMode();
 	if(cs->data)
 		return cs->data;
-	uint32 size = samples[nSfx].nSize;
+	uint32 size = sfxSize(samples, nSfx);
 	if(size == 0 || size > cacheBudget)
 		return nil;
 	if(!cs->loading){
@@ -1347,7 +1561,7 @@ static void
 loadSampleIo(tSample *samples, uint32 nSfx)
 {
 	CachedSample *cs = &sampleCache[nSfx];
-	uint32 size = samples[nSfx].nSize;
+	uint32 size = sfxSize(samples, nSfx);
 	uint32 now = CTimer::GetTimeInMillisecondsPauseMode();
 	// make room: drop the least recently used samples nothing plays and
 	// the game hasn't asked for in the last 2 seconds
@@ -1393,14 +1607,14 @@ loadSampleIo(tSample *samples, uint32 nSfx)
 		sampleCache[oldest].data = nil;
 		unlockMix();
 		free(old);
-		cacheUsed -= samples[oldest].nSize;
+		cacheUsed -= sfxSize(samples, oldest);
 	}
 	int16 *data = (int16*)malloc(size);
 	if(data == nil){
 		cs->loading = 0;
 		return;
 	}
-	if(!readSfx(samples[nSfx].nOffset, data, size)){
+	if(!readSfx(sfxOffset(samples, nSfx), data, size)){
 		free(data);
 		cs->loading = 0;
 		return;
@@ -1428,7 +1642,7 @@ cSampleManager::InitialiseChannel(uint32 nChannel, uint32 nSfx, uint8 nBank)
 		int32 slot = _GetPedCommentSlot(nSfx);
 		if(slot < 0)
 			return FALSE;
-		data = (int16*)(pedSlotData + PED_BLOCKSIZE*slot);
+		data = (int16*)(pedSlotData + pedBlockSize*slot);
 	}
 	if(data == nil)
 		return FALSE;
@@ -1436,15 +1650,32 @@ cSampleManager::InitialiseChannel(uint32 nChannel, uint32 nSfx, uint8 nBank)
 	lockMix();
 	c->playing = false;
 	c->data = data;
-	c->length = m_aSamples[nSfx].nSize / 2;
 	c->pos = 0;
 	c->frac = 0;
 	c->freq = m_aSamples[nSfx].nFrequency;
-	c->step = ((uint64)c->freq << 16) / OUT_RATE;
 	c->loopStart = 0;
 	c->loopEnd = -1;
 	c->loopCount = 1;
 	c->sfx = nSfx;
+	if(vagTable){
+		uint32 pcRate = m_aSamples[nSfx].nFrequency;
+		uint32 vRate = vagTable[nSfx].rate;
+		c->isVag = true;
+		c->length = (vagTable[nSfx].size >> 4) * 28;
+		c->vagRateScale = (pcRate && vRate) ? (uint32)(((uint64)vRate << 16) / pcRate) : 0x10000u;
+		c->step = (uint32)(((uint64)c->freq * c->vagRateScale) / OUT_RATE);
+		c->vagBlk = -2;
+		c->vagS1 = 0;
+		c->vagS2 = 0;
+		c->vagLoopBlk = 0;
+		c->vagHasLoopState = false;
+		vagSeek(c, 0);
+	}else{
+		c->isVag = false;
+		c->length = m_aSamples[nSfx].nSize / 2;
+		c->vagRateScale = 0x10000u;
+		c->step = (uint32)(((uint64)c->freq << 16) / OUT_RATE);
+	}
 	unlockMix();
 	statInitOk++;
 	return TRUE;
@@ -1476,16 +1707,28 @@ void
 cSampleManager::SetChannelFrequency(uint32 nChannel, uint32 nFreq)
 {
 	if(nChannel >= NUM_CHANNELS) return;
-	channels[nChannel].freq = nFreq;
-	channels[nChannel].step = ((uint64)nFreq << 16) / OUT_RATE;
+	MixChannel *c = &channels[nChannel];
+	c->freq = nFreq;
+	c->step = (uint32)(((uint64)nFreq * c->vagRateScale) / OUT_RATE);
 }
 
 void
 cSampleManager::SetChannelLoopPoints(uint32 nChannel, uint32 nLoopStart, int32 nLoopEnd)
 {
 	if(nChannel >= NUM_CHANNELS) return;
-	channels[nChannel].loopStart = nLoopStart / (DIGITALBITS / 8);
-	channels[nChannel].loopEnd = nLoopEnd < 0 ? -1 : nLoopEnd / (DIGITALBITS / 8);
+	MixChannel *c = &channels[nChannel];
+	c->loopStart = (int32)(((uint64)(nLoopStart >> 1) * c->vagRateScale) >> 16);
+	c->loopEnd = nLoopEnd < 0 ? -1 : (int32)(((uint64)(nLoopEnd >> 1) * c->vagRateScale) >> 16);
+	if(c->isVag){
+		lockMix();
+		c->vagBlk = -2;
+		c->vagS1 = 0;
+		c->vagS2 = 0;
+		c->vagHasLoopState = false;
+		c->vagLoopBlk = c->loopStart / 28;
+		vagSeek(c, 0);
+		unlockMix();
+	}
 }
 
 void
@@ -1506,9 +1749,23 @@ cSampleManager::StartChannel(uint32 nChannel)
 {
 	if(nChannel >= NUM_CHANNELS || channels[nChannel].data == nil) return;
 	statStart++;
-	channels[nChannel].pos = 0;
-	channels[nChannel].frac = 0;
-	channels[nChannel].playing = true;
+	MixChannel *c = &channels[nChannel];
+	if(c->isVag){
+		lockMix();
+		c->pos = 0;
+		c->frac = 0;
+		c->vagBlk = -2;
+		c->vagS1 = 0;
+		c->vagS2 = 0;
+		c->vagHasLoopState = false;
+		vagSeek(c, 0);
+		c->playing = true;
+		unlockMix();
+	}else{
+		c->pos = 0;
+		c->frac = 0;
+		c->playing = true;
+	}
 }
 
 void
@@ -1748,7 +2005,29 @@ cSampleManager::InitialiseSampleBanks(void)
 		return FALSE;
 	sceIoRead(fd, m_aSamples, sizeof(tSample) * TOTAL_AUDIO_SAMPLES);
 	sceIoClose(fd);
-	sfxFile = sceIoOpen("AUDIO/SFX.RAW", PSP_O_RDONLY, 0);
+
+	// Prefer PS2 ADPCM sound bank (AUDIO/SFXVAG.SDT + AUDIO/SFX.VAG) when present
+	SceUID vfd = sceIoOpen("AUDIO/SFXVAG.SDT", PSP_O_RDONLY, 0);
+	if(vfd >= 0){
+		VagEntry *tbl = (VagEntry*)calloc(TOTAL_AUDIO_SAMPLES, sizeof(VagEntry));
+		int n = tbl ? sceIoRead(vfd, tbl, sizeof(VagEntry) * TOTAL_AUDIO_SAMPLES) : 0;
+		sceIoClose(vfd);
+		if(n >= 96){
+			SceUID vf = sceIoOpen("AUDIO/SFX.VAG", PSP_O_RDONLY, 0);
+			if(vf >= 0){
+				vagTable = tbl;
+				sfxPath = "AUDIO/SFX.VAG";
+				sfxFile = vf;
+				sfxFileSize = sceIoLseek32(sfxFile, 0, PSP_SEEK_END);
+				logf("audio: PS2 sound effects (SFX.VAG), %d sounds\n", n / (int)sizeof(VagEntry));
+				return TRUE;
+			}
+		}
+		free(tbl);
+	}
+
+	sfxPath = "AUDIO/SFX.RAW";
+	sfxFile = sceIoOpen(sfxPath, PSP_O_RDONLY, 0);
 	if(sfxFile < 0)
 		return FALSE;
 	sfxFileSize = sceIoLseek32(sfxFile, 0, PSP_SEEK_END);

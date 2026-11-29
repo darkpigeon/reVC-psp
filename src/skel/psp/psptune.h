@@ -28,8 +28,11 @@ struct PspTune
 	int fpsTarget;		// 30 or 20
 	int halfRateHud;	// 1: HUD built every other frame (replayed in between)
 	int fpsCounter;		// 1: "FPS : 30" at the bottom right of the screen
+	int clubCrowd;		// max indoor peds drawn at once (default 8)
+	int radio;		// 0 off, 1 on (in-game radio stations)
 	int colourFilter;	// 0 off, 1 PC (flat tint), 2 VCS (PS2 brightness, half its tint), 3 PS2 (exact console filter)
 	int motionBlur;		// 0 off, 1 VCS-like trails when driving fast, 2 stronger
+	int cutscenes;		// 0 skip, 1 in-game 3D, 2 .m1v video for heavy cutscenes
 };
 
 extern PspTune pspTune;
@@ -42,6 +45,35 @@ extern int pspFpsShown;	// frames per second for the on-screen counter	// share 
 void pspLoadTune(void);
 int pspStreamingBudget(void);	// bytes for streamed models
 void pspMemMark(const char *what);	// logs heap use
+void pspLog(const char *s);
+void pspLogFlush(void);
+void pspLogMemStats(void);
+int pspFreeHeapKB(void);
+void pspDrainDeferredFrees(void);
+
+// 4 MB volatile spare memory & 320 KB text sub-arena
+void *pspSpareAlloc(size_t size, size_t align);
+bool pspIsSpareMem(const void *p);
+void *pspTextAlloc(size_t size);
+void pspTextReset(void);
+bool pspIsTextMem(const void *p);
+
+// 1.5 MB cutscene pool & room management
+void pspCutscenePoolBegin(void);
+void pspCutscenePoolEnd(void);
+void pspCutscenePoolReset(void);
+void pspMakeRoomForCutscene(int needKB);
+void pspCutsceneMemEnd(void);
+
+// MPEG-1 (.m1v) cutscene video player (skel/psp/pspvideo.cpp)
+bool pspVideoOpen(const char *name);
+void pspVideoClose(void);
+bool pspVideoActive(void);
+float pspVideoDuration(void);
+void pspVideoStep(float sec);
+void pspVideoDraw(void);
+extern "C" void pspDrawYUV(const unsigned char *y, const unsigned char *cb, const unsigned char *cr,
+	int w, int h, int dx, int dy, int dw, int dh);
 
 // Frame profiler (ms per frame in reVC_log.txt), slots:
 //  0 process 1 renderlist 2 scene 3 effects 4 2d 5 menus 6 endframe 7 horizon

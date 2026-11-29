@@ -1095,7 +1095,14 @@ int8 CRunningScript::ProcessCommands400To499(int32 command)
 	}
 	case COMMAND_CREATE_CHAR_AS_PASSENGER:
 	{
+#ifdef PSP
+		uint32 savedIp = m_nIp - 2;
+#endif
 		CollectParameters(&m_nIp, 4);
+#ifdef PSP
+		if (WaitForModel(ScriptParams[2], savedIp))
+			return 1;
+#endif
 		CVehicle* pVehicle = CPools::GetVehiclePool()->GetAt(ScriptParams[0]);
 		script_assert(pVehicle);
 		switch (ScriptParams[2]) {

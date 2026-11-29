@@ -642,6 +642,7 @@ void CRunningScript::CollectParameters(uint32* pIp, int16 total)
 			ScriptParams[i] = CTheScripts::Read2BytesFromScript(pIp);
 			break;
 		default:
+			debug("SCRIPT %.8s: bad argument at %u (the command's parameters don't fit)\n", m_abScriptName, *pIp - 1);
 			script_assert(0);
 			break;
 		}
@@ -670,6 +671,35 @@ int32 CRunningScript::CollectNextParameterWithoutIncreasingPC(uint32 ip)
 	}
 	return -1;
 }
+
+#ifdef PSP
+bool CRunningScript::WaitForModel(int32 modelId, uint32 savedIp)
+{
+	if (modelId < 0)
+		modelId = CTheScripts::UsedObjectArray[-modelId].index;
+	if (modelId <= 0 || modelId >= MODELINFOSIZE)
+		return false;
+	CBaseModelInfo *mi = CModelInfo::GetModelInfo(modelId);
+	if (!mi || CStreaming::HasModelLoaded(modelId))
+		return false;
+	CStreaming::RequestModel(modelId, STREAMFLAGS_DEPENDENCY | STREAMFLAGS_NOFADE);
+	CTimer::Suspend();
+	CStreaming::LoadAllRequestedModels(false);
+	CTimer::Resume();
+	if (CStreaming::HasModelLoaded(modelId)) {
+		debug("script %s: model %s loaded for it on the spot\n", m_abScriptName, mi->GetModelName());
+		return false;
+	}
+	static uint32 lastLog;
+	uint32 now = CTimer::GetTimeInMilliseconds();
+	if (now - lastLog > 2000) {
+		lastLog = now;
+		debug("script %s waits for model %s\n", m_abScriptName, mi->GetModelName());
+	}
+	m_nIp = savedIp;
+	return true;
+}
+#endif
 
 void CRunningScript::StoreParameters(uint32* pIp, int16 number)
 {
@@ -2116,7 +2146,14 @@ int8 CRunningScript::ProcessCommands100To199(int32 command)
 		return 0;
 	case COMMAND_CREATE_CHAR:
 	{
+#ifdef PSP
+		uint32 savedIp = m_nIp - 2;
+#endif
 		CollectParameters(&m_nIp, 5);
+#ifdef PSP
+		if (WaitForModel(ScriptParams[1], savedIp))
+			return 1;
+#endif
 		switch (ScriptParams[1]) {
 		case MI_COP:
 			if (ScriptParams[0] == PEDTYPE_COP)
@@ -2347,7 +2384,14 @@ int8 CRunningScript::ProcessCommands100To199(int32 command)
 	}
 	case COMMAND_CREATE_CAR:
 	{
+#ifdef PSP
+		uint32 savedIp = m_nIp - 2;
+#endif
 		CollectParameters(&m_nIp, 4);
+#ifdef PSP
+		if (WaitForModel(ScriptParams[0], savedIp))
+			return 1;
+#endif
 		int32 handle;
 		if (CModelInfo::IsBoatModel(ScriptParams[0])) {
 			CBoat* boat = new CBoat(ScriptParams[0], MISSION_VEHICLE);
@@ -2946,7 +2990,14 @@ int8 CRunningScript::ProcessCommands200To299(int32 command)
 		return 0;
 	case COMMAND_CREATE_OBJECT:
 	{
+#ifdef PSP
+		uint32 savedIp = m_nIp - 2;
+#endif
 		CollectParameters(&m_nIp, 4);
+#ifdef PSP
+		if (WaitForModel(ScriptParams[0], savedIp))
+			return 1;
+#endif
 		int mi = ScriptParams[0] >= 0 ? ScriptParams[0] : CTheScripts::UsedObjectArray[-ScriptParams[0]].index;
 		CObject* pObj = new CObject(mi, false);
 		pObj->ObjectCreatedBy = MISSION_OBJECT;
@@ -3136,7 +3187,14 @@ int8 CRunningScript::ProcessCommands200To299(int32 command)
 	*/
 	case COMMAND_CREATE_CHAR_INSIDE_CAR:
 	{
+#ifdef PSP
+		uint32 savedIp = m_nIp - 2;
+#endif
 		CollectParameters(&m_nIp, 3);
+#ifdef PSP
+		if (WaitForModel(ScriptParams[2], savedIp))
+			return 1;
+#endif
 		CVehicle* pVehicle = CPools::GetVehiclePool()->GetAt(ScriptParams[0]);
 		script_assert(pVehicle);
 		switch (ScriptParams[2]) {

@@ -6257,12 +6257,12 @@ PspText(float x, float y, const char *t, CRGBA c, bool right = false)
 }
 
 #ifndef N3DS
-// the PSP picture (models\psppad.raw: 256x128 RGBA, made from a photo on the
-// PC); without it a plain dark shape is drawn
+// the PSP picture (built-in 256x128 8-bit palettized diagram);
+// without it a plain dark shape is drawn
 static CSprite2d pspPadSprite;
 static bool pspPadTried;
-#if __has_include("../skel/psp/psppad_data.h")
-#include "../skel/psp/psppad_data.h"
+#if __has_include("../skel/psp/psppic.h")
+#include "../skel/psp/psppic.h"
 #endif
 
 static void
@@ -6270,12 +6270,13 @@ LoadPspPad(void)
 {
 	static int tries;
 	pspPadTried = ++tries >= 3;	// (a failed load is tried again next time)
-#if __has_include("../skel/psp/psppad_data.h")
-	// built into the EBOOT
+#if __has_include("../skel/psp/psppic.h")
+	// built into the EBOOT (8-bit palettized)
 	{
-		rw::Image *img = rw::Image::create(256, 128, 32);
+		rw::Image *img = rw::Image::create(PSP_PIC_W, PSP_PIC_H, 8);
 		img->allocate();
-		memcpy(img->pixels, pspPadPixels, sizeof(pspPadPixels));
+		memcpy(img->pixels, pspPicPixels, sizeof(pspPicPixels));
+		memcpy(img->palette, pspPicPalette, sizeof(pspPicPalette));
 		rw::Raster *ras = rw::Raster::createFromImage(img);
 		img->destroy();
 		if(ras){

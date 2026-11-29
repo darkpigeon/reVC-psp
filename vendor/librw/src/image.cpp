@@ -670,6 +670,14 @@ Image::convertTo32(void)
 	this->setPixels(pixels32);
 }
 
+static int32 palettizeDither;
+
+void
+setPalettizeDither(int32 on)
+{
+	palettizeDither = on;
+}
+
 void
 Image::palettize(int32 depth)
 {
@@ -685,8 +693,65 @@ Image::palettize(int32 depth)
 
 	newstride = this->width;
 	newpixels = rwNewT(uint8, newstride*this->height, MEMDUR_EVENT | ID_IMAGE);
-	// TODO: maybe do floyd-steinberg dithering?
-	quant.matchImage(newpixels, newstride, this);
+	if(palettizeDither && depth <= 4 && this->depth == 32){
+		// Floyd-Steinberg error diffusion for 4-bit palettes
+		int32 w = this->width, h = this->height;
+		int32 ncolors = 1 << depth;
+		int32 rowElems = (w + 2) * 3;
+		int32 *errBuf = rwNewT(int32, rowElems * 2, MEMDUR_EVENT | ID_IMAGE);
+		memset(errBuf, 0, rowElems * 2 * sizeof(int32));
+		int32 *curRow = errBuf;
+		int32 *nxtRow = errBuf + rowElems;
+		for(int32 y = 0; y < h; y++){
+			const uint8 *src = this->pixels + y * this->stride;
+			uint8 *dst = newpixels + y * newstride;
+			for(int32 x = 0; x < w; x++){
+				int32 r = src[0] + ((curRow[(x+1)*3 + 0] + 8) >> 4);
+				int32 g = src[1] + ((curRow[(x+1)*3 + 1] + 8) >> 4);
+				int32 b = src[2] + ((curRow[(x+1)*3 + 2] + 8) >> 4);
+				int32 a = src[3];
+				if(r < 0) r = 0; else if(r > 255) r = 255;
+				if(g < 0) g = 0; else if(g > 255) g = 255;
+				if(b < 0) b = 0; else if(b > 255) b = 255;
+
+				int32 best = 0;
+				int64 bestDist = -1;
+				for(int32 c = 0; c < ncolors; c++){
+					int32 dr = r - colors[c].red;
+					int32 dg = g - colors[c].green;
+					int32 db = b - colors[c].blue;
+					int32 da = a - colors[c].alpha;
+					int64 dist = (int64)dr*dr + (int64)dg*dg + (int64)db*db + 16*(int64)da*da;
+					if(bestDist < 0 || dist < bestDist){
+						bestDist = dist;
+						best = c;
+					}
+				}
+				dst[x] = (uint8)best;
+
+				int32 er = r - colors[best].red;
+				int32 eg = g - colors[best].green;
+				int32 eb = b - colors[best].blue;
+				curRow[(x+2)*3 + 0] += er * 7;
+				curRow[(x+2)*3 + 1] += eg * 7;
+				curRow[(x+2)*3 + 2] += eb * 7;
+				nxtRow[x*3 + 0]     += er * 3;
+				nxtRow[x*3 + 1]     += eg * 3;
+				nxtRow[x*3 + 2]     += eb * 3;
+				nxtRow[(x+1)*3 + 0] += er * 5;
+				nxtRow[(x+1)*3 + 1] += eg * 5;
+				nxtRow[(x+1)*3 + 2] += eb * 5;
+				nxtRow[(x+2)*3 + 0] += er;
+				nxtRow[(x+2)*3 + 1] += eg;
+				nxtRow[(x+2)*3 + 2] += eb;
+				src += 4;
+			}
+			memset(curRow, 0, rowElems * sizeof(int32));
+			int32 *tmp = curRow; curRow = nxtRow; nxtRow = tmp;
+		}
+		rwFree(errBuf);
+	}else
+		quant.matchImage(newpixels, newstride, this);
 
 	this->free();
 	this->depth = depth;

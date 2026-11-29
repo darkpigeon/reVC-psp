@@ -12,6 +12,7 @@
 #include <pspfpu.h>
 #ifndef N3DS
 #include <pspintrman.h>
+#include <pspsuspend.h>
 #endif
 
 #include <errno.h>
@@ -86,7 +87,8 @@ static int *pspLogLenPtr;
 static int pspLogBufSize;
 static void pspLogLocked(const char *str, char *logBuf, int logSize, int &logLen);
 
-// the log is only written while testing (an autostart.txt next to the EBOOT)
+// the log is only written while testing (an autostart.txt next to the EBOOT,
+// unless it contains "nolog")
 static bool
 pspLogOn(void)
 {
@@ -94,8 +96,19 @@ pspLogOn(void)
 	if(on < 0){
 		struct stat st;
 		on = stat("autostart.txt", &st) == 0;
+		if(on){
+			FILE *f = fopen("autostart.txt", "r");
+			if(f){
+				char buf[512];
+				memset(buf, 0, sizeof(buf));
+				fread(buf, 1, sizeof(buf) - 1, f);
+				fclose(f);
+				if(strstr(buf, "nolog"))
+					on = 0;
+			}
+		}
 	}
-	return on;
+	return on != 0;
 }
 
 void
@@ -266,14 +279,17 @@ static const PspTune pspTuneDefaults = {
 	30,	// fpsTarget
 	0,	// halfRateHud: a PSP GE feature
 	1,	// fpsCounter
+	8,	// clubCrowd
+	1,	// radio
 	1,	// colourFilter
 	0,	// motionBlur: off on the 3DS (its copy of the picture came out shifted)
+	1,	// cutscenes
 };
 #elif defined(PSP_LITE)
-// PSP-1000 (32 MB): auto quality keeps the frame time and memory in check,
-// so the defaults go as far as the PSP-2000/3000 ones
+// PSP-1000 (32 MB): borrows the kernel's 4 MB volatile spare block for pools,
+// text and stream rings, uses PS2 VAG SFX and MPEG-1 video for heavy cutscenes
 static const PspTune pspTuneDefaults = {
-	800.0f,	// drawDistance (the furthest; auto quality decides)
+	800.0f,	// drawDistance
 	0.6f,	// lodScale
 	0.85f,	// pedDensity
 	0.85f,	// carDensity
@@ -283,7 +299,7 @@ static const PspTune pspTuneDefaults = {
 	1,	// vsync
 	1,	// showFps
 	0,	// carReflections
-	0.0f,	// groundFix: the split polygons cost memory the PSP-1000 doesn't have
+	0.0f,	// groundFix
 	1,	// audio
 	1,	// music
 	1024,	// sfxCacheKB
@@ -296,8 +312,11 @@ static const PspTune pspTuneDefaults = {
 	30,	// fpsTarget
 	1,	// halfRateHud
 	1,	// fpsCounter
+	8,	// clubCrowd
+	1,	// radio
 	2,	// colourFilter
 	1,	// motionBlur
+	2,	// cutscenes (2 = heavy ones as video, light ones in-engine)
 };
 #else
 static const PspTune pspTuneDefaults = {
@@ -324,8 +343,11 @@ static const PspTune pspTuneDefaults = {
 	30,	// fpsTarget
 	1,	// halfRateHud
 	1,	// fpsCounter
+	8,	// clubCrowd
+	1,	// radio
 	2,	// colourFilter
 	1,	// motionBlur
+	1,	// cutscenes
 };
 #endif
 PspTune pspTune = pspTuneDefaults;
@@ -337,16 +359,15 @@ float pspPedsWanted;	// what the population wants around the player (log)
 float pspDynDetail = 1.0f;
 int pspFpsShown;
 
-// streamed models get what's left after audio
+// streamed models get what's left after audio and the cutscene pool
 static int pspHeapTotalKB;
+static uint32 cutscenePoolSize = 0x180000;	// 1.5 MB reserved for cutscenes
 int
 pspStreamingBudget(void)
 {
 #ifdef PSP_LITE
-	// what's left after the fixed game data and the memory guard's reserve
-	// (6524 KB together), the free memory the memory guard keeps and the
-	// sound effects cache
-	int budget = (pspHeapTotalKB - 6524 - 1536) * 1024;
+	int cutKB = pspTune.cutscenes == 2 ? (int)(cutscenePoolSize / 1024) : 1536;
+	int budget = (pspHeapTotalKB - 6524 - cutKB) * 1024;
 	if(pspTune.audio)
 		budget -= pspTune.sfxCacheKB * 1024;
 #else
@@ -403,7 +424,9 @@ static const char *tuneHelp =
 	"# fast_hud: 1 = the HUD is redrawn every other frame (saves 2-3 ms per frame), 0 = every frame\n"
 	"# colour_filter: the time-of-day colour grading: 2 = VCS-like (bright, warm days,\n"
 	"#   default), 3 = exactly the PS2 version's filter (stronger tint), 1 = PC, 0 = off\n"
-	"# motion_blur: 1 = trails when driving fast, like VCS (default), 2 = stronger, 0 = off\n";
+	"# motion_blur: 1 = trails when driving fast, like VCS (default), 2 = stronger, 0 = off\n"
+	"# cutscenes: 2 = the heavy ones as videos (the cutscenes folder), the light ones in the game (default),\n"
+	"#   1 = all of them in the game, 0 = skip each one the moment it starts (the screen fades and the mission goes on)\n";
 
 unsigned int
 pspTimeUs(void)
@@ -456,6 +479,8 @@ pspLoadTune(void)
 			else if(strcmp(key, "near_clip") == 0) pspTune.nearClip = Clamp(val, 0.5f, 3.0f);
 			else if(strcmp(key, "music") == 0) pspTune.music = (int)val;
 			else if(strcmp(key, "sfx_cache_kb") == 0) pspTune.sfxCacheKB = Clamp((int)val, 512, 16384);
+			else if(strcmp(key, "club_crowd") == 0) pspTune.clubCrowd = Clamp((int)val, 0, 40);
+			else if(strcmp(key, "radio") == 0) pspTune.radio = (int)val;
 			else if(strcmp(key, "ground_fix") == 0) pspTune.groundFix = val <= 0.0f ? 0.0f : Clamp(val, 1.0f, 50.0f);
 			else if(strcmp(key, "road_bias") == 0) pspTune.roadDepthBias = Clamp((int)val, 0, 32);
 			else if(strcmp(key, "decal_bias") == 0) pspTune.decalDepthBias = Clamp((int)val, 0, 32);
@@ -471,6 +496,7 @@ pspLoadTune(void)
 			else if(strcmp(key, "fps_counter") == 0){ found--; }	// (gone: the counter was removed)
 			else if(strcmp(key, "colour_filter") == 0) pspTune.colourFilter = Clamp((int)val, 0, 3);
 			else if(strcmp(key, "motion_blur") == 0) pspTune.motionBlur = Clamp((int)val, 0, 2);
+			else if(strcmp(key, "cutscenes") == 0) pspTune.cutscenes = Clamp((int)val, 0, 2);
 			else found--;
 		}
 		fclose(f);
@@ -540,13 +566,23 @@ pspLoadTune(void)
 #undef SETTINGS_VERSION
 #define SETTINGS_VERSION 11
 #else
-#define SETTINGS_VERSION 8
+#define SETTINGS_VERSION 14
+#endif
+#ifdef PSP_LITE
+	if(f && version < 11){
+		pspTune.drawDistance = Max(pspTune.drawDistance, pspTuneDefaults.drawDistance);
+		pspTune.minDrawDistance = Max(pspTune.minDrawDistance, pspTuneDefaults.minDrawDistance);
+		pspTune.lodScale = Max(pspTune.lodScale, pspTuneDefaults.lodScale);
+		pspTune.pedDensity = Max(pspTune.pedDensity, pspTuneDefaults.pedDensity);
+		pspTune.carDensity = Max(pspTune.carDensity, pspTuneDefaults.carDensity);
+		pspTune.music = pspTuneDefaults.music;
+	}
+	if(f && version < 14)
+		pspTune.cutscenes = pspTuneDefaults.cutscenes;
 #endif
 	bool limited = false;
 #ifdef PSP_LITE
-	// The PSP-1000 has 14 MB for the game: a settings file from the PSP-2000/3000
-	// version (longer distance, more people, ground fix, music) runs it out of
-	// memory in the first cutscene. Keep everything within what fits.
+	// Keep settings within what fits on the PSP-1000 (with 4 MB volatile spare memory)
 	#define LITE_MAX(field, max) if(pspTune.field > (max)){ pspTune.field = (max); limited = true; }
 	LITE_MAX(drawDistance, 800.0f);
 	LITE_MAX(minDrawDistance, 400.0f);
@@ -571,14 +607,14 @@ pspLoadTune(void)
 			fprintf(f, "draw_distance=%d\nlod_scale=%.2f\nped_density=%.2f\ncar_density=%.2f\n"
 				"shadows=%d\nparticles=%d\ndetail_water=%d\nshow_fps=%d\ncar_reflections=%d\nground_fix=%.1f\n"
 				"audio=%d\nmusic=%d\nsfx_cache_kb=%d\nnear_clip=%.2f\nroad_bias=%d\ndecal_bias=%d\naudio_rate=%d\n"
-				"auto_quality=%d\nmin_draw_distance=%d\nfps_target=%d\nfast_hud=%d\ncolour_filter=%d\nmotion_blur=%d\nsettings_version=%d\n",
+				"auto_quality=%d\nmin_draw_distance=%d\nfps_target=%d\nfast_hud=%d\ncolour_filter=%d\nmotion_blur=%d\ncutscenes=%d\nsettings_version=%d\n",
 				(int)pspTune.drawDistance, pspTune.lodScale, pspTune.pedDensity, pspTune.carDensity,
 				pspTune.shadows, pspTune.particles, pspTune.detailWater, pspTune.showFps,
 				pspTune.carReflections, pspTune.groundFix,
 				pspTune.audio, pspTune.music, pspTune.sfxCacheKB, pspTune.nearClip,
 				pspTune.roadDepthBias, pspTune.decalDepthBias, pspTune.audioRate,
 				pspTune.autoQuality, (int)pspTune.minDrawDistance, pspTune.fpsTarget, pspTune.halfRateHud,
-				pspTune.colourFilter, pspTune.motionBlur, SETTINGS_VERSION);
+				pspTune.colourFilter, pspTune.motionBlur, pspTune.cutscenes, SETTINGS_VERSION);
 			if(pspHeapLimitKB)
 				fprintf(f, "heap_limit_kb=%d\n", pspHeapLimitKB);
 			if(!pspVectorUnit)
@@ -748,28 +784,303 @@ psCameraBeginUpdate(RwCamera *camera)
 #include "Restart.h"
 #include "Stats.h"
 
+extern "C" {
+void *__real_malloc(size_t size);
+void *__real_calloc(size_t n, size_t size);
+void *__real_realloc(void *p, size_t size);
+void *__real_memalign(size_t align, size_t size);
+void __real_free(void *p);
+}
+
 //
-// Memory guard. All mallocs go through these wrappers (linker --wrap).
-// A 1 MB emergency reserve is released when an allocation fails, and at the
-// end of every frame the game unloads least used models when free memory gets
-// low, so big one-off loads (cutscenes) don't run the heap dry.
+// Borrowed 4 MB kernel volatile spare memory (sceKernelVolatileMemLock)
+// Used for CPool buffers, GXT text arena (320 KB), and audio stream ring buffers.
+//
+static uint8 *spareBase;
+static uint32 spareSize;
+static uint32 spareUsed;
+
+static void
+pspGrabSpareMem(void)
+{
+#ifndef N3DS
+	void *ptr = nil;
+	int sz = 0;
+	int r = sceKernelVolatileMemLock(0, &ptr, &sz);
+	char b[96];
+	if(r >= 0 && ptr != nil && sz > 0){
+		spareBase = (uint8*)ptr;
+		spareSize = (uint32)sz;
+		spareUsed = 0;
+		snprintf(b, sizeof(b), "memory: %u KB of system spare memory borrowed for buffers\n", (unsigned)(spareSize / 1024));
+	}else
+		snprintf(b, sizeof(b), "memory: the system kept its spare 4 MB (%08x)\n", (unsigned)r);
+	pspLog(b);
+#endif
+}
+
+void*
+pspSpareAlloc(size_t size, size_t align)
+{
+	if(spareBase == nil || size == 0)
+		return nil;
+	if(align < 16) align = 16;
+	uint32 off = (spareUsed + (uint32)align - 1) & ~((uint32)align - 1);
+	if(off + size > spareSize)
+		return nil;
+	spareUsed = off + (uint32)size;
+	return spareBase + off;
+}
+
+bool
+pspIsSpareMem(const void *ptr)
+{
+	if(spareBase == nil || ptr == nil)
+		return false;
+	const uint8 *p = (const uint8*)ptr;
+	return p >= spareBase && p < spareBase + spareSize;
+}
+
+// 320 KB sub-arena carved out of spare memory for GXT language tables
+static uint8 *textBase;
+static uint32 textSize;
+static uint32 textUsed;
+
+void*
+pspTextAlloc(size_t size)
+{
+	if(textBase == nil){
+		textBase = (uint8*)pspSpareAlloc(320 * 1024, 64);
+		if(textBase)
+			textSize = 320 * 1024;
+	}
+	if(textBase == nil)
+		return nil;
+	uint32 aligned = (uint32)((size + 63) & ~63u);
+	if(textUsed + aligned > textSize){
+		char b[96];
+		snprintf(b, sizeof(b), "memory: the text (%u KB) did not fit the spare block\n", (unsigned)(size / 1024));
+		pspLog(b);
+		return nil;
+	}
+	void *p = textBase + textUsed;
+	textUsed += aligned;
+	return p;
+}
+
+void
+pspTextReset(void)
+{
+	textUsed = 0;
+}
+
+bool
+pspIsTextMem(const void *ptr)
+{
+	if(textBase == nil || ptr == nil)
+		return false;
+	const uint8 *p = (const uint8*)ptr;
+	return p >= textBase && p < textBase + textSize;
+}
+
+//
+// Dedicated cutscene memory pool (1.5 MB) with 64-byte block headers so
+// cutscenes always have contiguous memory even when main heap is fragmented.
+//
+struct CutBlock {
+	uint32 size;		// total block bytes including 64-byte header
+	uint32 used;		// 1 if allocated, 0 if free
+	uint32 reqSize;		// requested payload bytes
+	uint32 isStream;	// 1 if borrowed during streaming fallback
+	uint32 pad[12];
+};
+
+static uint8 *cutPoolBase;
+static bool cutPoolActive;
+static uint32 cutPoolUsedBytes, cutPoolPeakBytes, cutPoolLiveCount, cutPoolRefused, cutPoolStreamBytes;
+static SceUID cutPoolSema = -1;
+
+static void
+cutPoolLock(void)
+{
+	if(cutPoolSema >= 0) sceKernelWaitSema(cutPoolSema, 1, nil);
+}
+static void
+cutPoolUnlock(void)
+{
+	if(cutPoolSema >= 0) sceKernelSignalSema(cutPoolSema, 1);
+}
+
+static bool
+isCutPoolPtr(const void *p)
+{
+	return cutPoolBase != nil && p != nil &&
+		(const uint8*)p >= cutPoolBase && (const uint8*)p < cutPoolBase + cutscenePoolSize;
+}
+
+static void
+cutPoolInit(void)
+{
+	if(cutPoolBase != nil)
+		return;
+	if(cutPoolSema < 0)
+		cutPoolSema = sceKernelCreateSema("cutpool", 0, 1, 1, nil);
+	cutPoolBase = (uint8*)__real_memalign(64, cutscenePoolSize);
+	if(cutPoolBase){
+		CutBlock *b = (CutBlock*)cutPoolBase;
+		b->size = cutscenePoolSize;
+		b->used = 0;
+		b->reqSize = 0;
+		b->isStream = 0;
+	}
+}
+
+static void*
+cutPoolAlloc(size_t size, size_t align, bool isStream)
+{
+	if(cutPoolBase == nil || size == 0)
+		return nil;
+	if(align > 64)
+		return nil;
+	uint32 need = (uint32)((size + 63) & ~63u) + (uint32)sizeof(CutBlock);
+	cutPoolLock();
+	CutBlock *cur = (CutBlock*)cutPoolBase;
+	uint8 *end = cutPoolBase + cutscenePoolSize;
+	while((uint8*)cur < end && cur->size >= sizeof(CutBlock)){
+		if(!cur->used && cur->size >= need){
+			if(cur->size >= need + sizeof(CutBlock) + 64){
+				CutBlock *nxt = (CutBlock*)((uint8*)cur + need);
+				nxt->size = cur->size - need;
+				nxt->used = 0;
+				nxt->reqSize = 0;
+				nxt->isStream = 0;
+				cur->size = need;
+			}
+			cur->used = 1;
+			cur->reqSize = (uint32)size;
+			cur->isStream = isStream ? 1 : 0;
+			cutPoolUsedBytes += cur->size;
+			if(cutPoolUsedBytes > cutPoolPeakBytes)
+				cutPoolPeakBytes = cutPoolUsedBytes;
+			cutPoolLiveCount++;
+			if(isStream)
+				cutPoolStreamBytes += cur->size;
+			cutPoolUnlock();
+			return (uint8*)cur + sizeof(CutBlock);
+		}
+		cur = (CutBlock*)((uint8*)cur + cur->size);
+	}
+	cutPoolRefused++;
+	cutPoolUnlock();
+	return nil;
+}
+
+static void
+cutPoolFree(void *p)
+{
+	if(!isCutPoolPtr(p))
+		return;
+	cutPoolLock();
+	CutBlock *blk = (CutBlock*)((uint8*)p - sizeof(CutBlock));
+	if(blk->used){
+		blk->used = 0;
+		cutPoolUsedBytes -= blk->size;
+		if(cutPoolLiveCount > 0) cutPoolLiveCount--;
+		if(blk->isStream) cutPoolStreamBytes -= blk->size;
+		blk->isStream = 0;
+		// coalesce adjacent free blocks
+		CutBlock *cur = (CutBlock*)cutPoolBase;
+		uint8 *end = cutPoolBase + cutscenePoolSize;
+		while((uint8*)cur < end && cur->size >= sizeof(CutBlock)){
+			CutBlock *nxt = (CutBlock*)((uint8*)cur + cur->size);
+			if(!cur->used && (uint8*)nxt < end && !nxt->used && nxt->size >= sizeof(CutBlock))
+				cur->size += nxt->size;
+			else
+				cur = nxt;
+		}
+	}
+	cutPoolUnlock();
+}
+
+void
+pspCutscenePoolBegin(void)
+{
+	cutPoolInit();
+	if(cutPoolBase == nil)
+		return;
+	cutPoolPeakBytes = cutPoolUsedBytes;
+	cutPoolRefused = 0;
+	cutPoolActive = true;
+}
+
+void
+pspCutscenePoolEnd(void)
+{
+	if(!cutPoolActive)
+		return;
+	cutPoolActive = false;
+	char b[160];
+	snprintf(b, sizeof(b), "cutscene pool: used up to %d KB of %d, %d pieces still out, %d requests it had no room for\n",
+		(int)(cutPoolPeakBytes / 1024), (int)(cutscenePoolSize / 1024),
+		(int)cutPoolLiveCount, (int)cutPoolRefused);
+	pspLog(b);
+	pspLogFlush();
+}
+
+void
+pspCutscenePoolReset(void)
+{
+	if(cutPoolBase == nil || cutPoolLiveCount != 0)
+		return;
+	cutPoolLock();
+	CutBlock *b = (CutBlock*)cutPoolBase;
+	b->size = cutscenePoolSize;
+	b->used = 0;
+	b->reqSize = 0;
+	b->isStream = 0;
+	cutPoolUsedBytes = 0;
+	cutPoolStreamBytes = 0;
+	cutPoolUnlock();
+}
+
+void
+pspCutsceneMemEnd(void)
+{
+	pspCutscenePoolEnd();
+	char b[128];
+	snprintf(b, sizeof(b), "after the cutscene: %d KB free, largest block %d KB\n",
+		pspFreeHeapKB(), pspLargestFreeKB(8192));
+	pspLog(b);
+	pspLogFlush();
+}
+
+//
+// Memory guard. All mallocs/frees go through these wrappers (linker --wrap).
+// A 1 MB (or 512 KB on PSP_LITE) emergency reserve is released when an allocation
+// fails, and at the end of every frame the game unloads least used models when
+// free memory gets low, so big one-off loads (cutscenes) don't run the heap dry.
 //
 extern "C" {
 void *__real_malloc(size_t size);
 void *__real_calloc(size_t n, size_t size);
 void *__real_realloc(void *p, size_t size);
 void *__real_memalign(size_t align, size_t size);
+void __real_free(void *p);
 }
 
 static void *emergencyReserve;
+static void *smallReserve;
 static volatile int memFailures;
 static int batches;	// model batches unloaded for failed allocations this frame
+static bool cityDroppedOnOom;
 #ifdef PSP_LITE
 #define RESERVE_SIZE (512*1024)
+#define SMALL_RESERVE_SIZE (96*1024)
 #define MIN_FREE_KB (1536)
 
 #else
 #define RESERVE_SIZE (1024*1024)
+#define SMALL_RESERVE_SIZE (96*1024)
 #define MIN_FREE_KB (3*1024)
 #endif
 
@@ -784,6 +1095,7 @@ memLog(const char *what, size_t size)
 
 // called when an allocation failed; returns whether it's worth retrying
 static SceUID pspMainThread = -1;
+extern volatile int pspStreamingDepth;
 static bool
 memFailed(size_t size, int attempt)
 {
@@ -821,10 +1133,27 @@ memFailed(size_t size, int attempt)
 		}
 	}
 	batches = 0;
+	if(smallReserve){
+		__real_free(smallReserve);
+		smallReserve = nil;
+		memLog("LOW MEMORY, using the small reserve", size);
+		return true;
+	}
+	if(pspMainThread >= 0 && sceKernelGetThreadId() == pspMainThread && !cityDroppedOnOom && CGame::currLevel != LEVEL_GENERIC){
+		cityDroppedOnOom = true;
+		memLog("OUT OF MEMORY, dropping the city", size);
+		CStreaming::DeleteAllRwObjects();
+		CStreaming::RemoveAllUnusedModels();
+		while(CStreaming::RemoveLeastUsedModel(0))
+			;
+		if(smallReserve == nil)
+			smallReserve = __real_malloc(SMALL_RESERVE_SIZE);
+		return true;
+	}
 	if(emergencyReserve){
-		free(emergencyReserve);
+		__real_free(emergencyReserve);
 		emergencyReserve = nil;
-		memLog("LOW MEMORY, using reserve", size);
+		memLog(cityDroppedOnOom ? "LOW MEMORY, using reserve after the city went" : "LOW MEMORY, using reserve", size);
 		return true;
 	}
 	memLog("OUT OF MEMORY", size);
@@ -835,26 +1164,69 @@ volatile int pspAllocDepth;	// > 0: some thread is inside the allocator (freeze 
 extern "C" void*
 __wrap_malloc(size_t size)
 {
+	if(cutPoolActive && pspMainThread >= 0 && sceKernelGetThreadId() == pspMainThread){
+		void *cp = cutPoolAlloc(size, 16, false);
+		if(cp) return cp;
+	}
 	pspAllocDepth++;
 	void *p = __real_malloc(size);
 	pspAllocDepth--;
 	for(int k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
 		p = __real_malloc(size);
+	if(p == nil && size && cutPoolBase){
+		p = cutPoolAlloc(size, 16, pspStreamingDepth > 0);
+		if(p)
+			memLog(pspStreamingDepth > 0 ? "LOW MEMORY, city model from the cutscene pool" :
+				cityDroppedOnOom ? "LOW MEMORY, from the cutscene pool after the city went" :
+				"LOW MEMORY, from the cutscene pool", size);
+	}
 	return p;
 }
 
 extern "C" void*
 __wrap_calloc(size_t n, size_t size)
 {
+	size_t total = n * size;
+	if(cutPoolActive && pspMainThread >= 0 && sceKernelGetThreadId() == pspMainThread){
+		void *cp = cutPoolAlloc(total, 16, false);
+		if(cp){
+			memset(cp, 0, total);
+			return cp;
+		}
+	}
 	void *p = __real_calloc(n, size);
-	for(int k = 0; p == nil && n*size && k < 16 && memFailed(n*size, k); k++)
+	for(int k = 0; p == nil && total && k < 16 && memFailed(total, k); k++)
 		p = __real_calloc(n, size);
+	if(p == nil && total && cutPoolBase){
+		p = cutPoolAlloc(total, 16, pspStreamingDepth > 0);
+		if(p){
+			memset(p, 0, total);
+			memLog("LOW MEMORY, from the cutscene pool", total);
+		}
+	}
 	return p;
 }
 
 extern "C" void*
 __wrap_realloc(void *ptr, size_t size)
 {
+	if(isCutPoolPtr(ptr)){
+		if(size == 0){
+			cutPoolFree(ptr);
+			return nil;
+		}
+		CutBlock *blk = (CutBlock*)((uint8*)ptr - sizeof(CutBlock));
+		if(blk->size - sizeof(CutBlock) >= size){
+			blk->reqSize = (uint32)size;
+			return ptr;
+		}
+		void *np = __wrap_malloc(size);
+		if(np){
+			memcpy(np, ptr, blk->reqSize < size ? blk->reqSize : size);
+			cutPoolFree(ptr);
+		}
+		return np;
+	}
 	void *p = __real_realloc(ptr, size);
 	for(int k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
 		p = __real_realloc(ptr, size);
@@ -864,10 +1236,34 @@ __wrap_realloc(void *ptr, size_t size)
 extern "C" void*
 __wrap_memalign(size_t align, size_t size)
 {
+	if(cutPoolActive && align <= 64 && pspMainThread >= 0 && sceKernelGetThreadId() == pspMainThread){
+		void *cp = cutPoolAlloc(size, align, false);
+		if(cp) return cp;
+	}
 	void *p = __real_memalign(align, size);
 	for(int k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
 		p = __real_memalign(align, size);
+	if(p == nil && size && align <= 64 && cutPoolBase){
+		p = cutPoolAlloc(size, align, pspStreamingDepth > 0);
+		if(p)
+			memLog(pspStreamingDepth > 0 ? "LOW MEMORY, city model from the cutscene pool" :
+				"LOW MEMORY, from the cutscene pool", size);
+	}
 	return p;
+}
+
+extern "C" void
+__wrap_free(void *ptr)
+{
+	if(ptr == nil)
+		return;
+	if(isCutPoolPtr(ptr)){
+		cutPoolFree(ptr);
+		return;
+	}
+	if(pspIsSpareMem(ptr))
+		return;
+	__real_free(ptr);
 }
 
 int
@@ -1242,6 +1638,7 @@ pspMakeRoomForCutscene(int needKB)
 {
 	if(pspHeapTotalKB == 0)
 		return;
+	pspCutscenePoolBegin();
 	pspEnsureFreeMemory(needKB);
 	int largest = pspLargestFreeKB(8192);
 	int freeKB = pspFreeHeapKB();
@@ -1349,19 +1746,85 @@ memoryMaintenance(void)
 	}
 	if(emergencyReserve == nil)
 		emergencyReserve = __real_malloc(RESERVE_SIZE);
+	if(smallReserve == nil)
+		smallReserve = __real_malloc(SMALL_RESERVE_SIZE);
+	cityDroppedOnOom = false;
 }
 void
 psPrintMemory(const char *where)
 {
 	struct mallinfo mi = mallinfo();
-	debug("MEM %s: heap used %d KB, free in heap %d KB, streaming %d KB / %d KB, ground fix: %u models %u -> %u verts (%u skipped), display list peak %u KB%s\n", where,
+	debug("MEM %s: heap used %d KB, free in heap %d KB, spare free %d KB, streaming %d KB / %d KB, ground fix: %u models %u -> %u verts (%u skipped), display list peak %u KB%s\n", where,
 		mi.uordblks/1024, mi.fordblks/1024,
+		spareBase ? (int)((spareSize - spareUsed) / 1024) : 0,
 		(int)(CStreaming::ms_memoryUsed/1024), (int)(CStreaming::ms_memoryAvailable/1024),
 		(unsigned)rw::psp::tessStats[0], (unsigned)rw::psp::tessStats[1], (unsigned)rw::psp::tessStats[2], (unsigned)rw::psp::tessStats[3],
 		(unsigned)(rw::psp::listPeakBytes/1024), rw::psp::listDroppedDraws ? " (FULL, draws dropped)" : "");
 	rw::psp::listPeakBytes = 0;
 	rw::psp::listDroppedDraws = 0;
 #ifndef N3DS
+	// Streamer held-model breakdown and reload reasons
+	{
+		extern int32 pspStreamLoads, pspStreamReloads[4], pspStreamNoRoom;
+		extern int32 pspRecentReloads[4], pspNumRecentReloads;
+		int heldCount = 0, heldKB = 0, pinnedCount = 0, pinnedKB = 0;
+		int topIds[6], topKB[6];
+		int topN = 0;
+		for(int i = 0; i < NUMSTREAMINFO; i++){
+			if(CStreaming::ms_aInfoForModel[i].m_loadState != STREAMSTATE_LOADED)
+				continue;
+			int kb = (int)(CStreaming::ms_aInfoForModel[i].GetCdSize() * 2);
+			heldCount++;
+			heldKB += kb;
+			bool pinned = (CStreaming::ms_aInfoForModel[i].m_flags & STREAMFLAGS_KEEP_IN_MEMORY) != 0 ||
+				(i < STREAM_OFFSET_TXD && CModelInfo::GetModelInfo(i) && CModelInfo::GetModelInfo(i)->GetNumRefs() > 0);
+			if(pinned){
+				pinnedCount++;
+				pinnedKB += kb;
+				int pos = topN;
+				while(pos > 0 && kb > topKB[pos - 1]){
+					if(pos < 6){ topIds[pos] = topIds[pos - 1]; topKB[pos] = topKB[pos - 1]; }
+					pos--;
+				}
+				if(pos < 6){
+					topIds[pos] = i;
+					topKB[pos] = kb;
+					if(topN < 6) topN++;
+				}
+			}
+		}
+		char line[256];
+		snprintf(line, sizeof(line), "memory: streamer holds %d models %d KB, of which %d (%d KB) cannot be removed\n",
+			heldCount, heldKB, pinnedCount, pinnedKB);
+		pspLog(line);
+		if(topN > 0){
+			char *p = line;
+			p += snprintf(p, sizeof(line), "memory: biggest held:");
+			for(int k = 0; k < topN && p - line < (int)sizeof(line) - 32; k++)
+				p += snprintf(p, sizeof(line) - (p - line), " %s %dKB", CStreaming::GetObjectName(topIds[k]), topKB[k]);
+			strcpy(p, "\n");
+			pspLog(line);
+		}
+		int totalReloads = pspStreamReloads[0] + pspStreamReloads[1] + pspStreamReloads[2] + pspStreamReloads[3];
+		if(pspStreamLoads > 0 || totalReloads > 0){
+			char *p = line;
+			p += snprintf(p, sizeof(line), "memory: %d loads, %d reloads (budget %d, behind camera %d, heap floor %d, other %d)",
+				(int)pspStreamLoads, totalReloads, (int)pspStreamReloads[1], (int)pspStreamReloads[2],
+				(int)pspStreamReloads[3], (int)pspStreamReloads[0]);
+			for(int k = 0; k < pspNumRecentReloads && p - line < (int)sizeof(line) - 32; k++)
+				p += snprintf(p, sizeof(line) - (p - line), " %s", CStreaming::GetObjectName(pspRecentReloads[k]));
+			strcpy(p, "\n");
+			pspLog(line);
+			pspStreamLoads = 0;
+			memset(pspStreamReloads, 0, sizeof(pspStreamReloads));
+			pspNumRecentReloads = 0;
+		}
+		if(pspStreamNoRoom > 0){
+			snprintf(line, sizeof(line), "memory: the streamer had no room %d times\n", (int)pspStreamNoRoom);
+			pspLog(line);
+			pspStreamNoRoom = 0;
+		}
+	}
 	debug("CLIP models checked %u, clipped %u, triangles clipped %u, dropped %u, vertices %u, areas %u (%u partly in), triangles checked %u whole models %u by area (per 60 frames), %u triangles listed by area\n",
 		(unsigned)rw::psp::clipStats[0], (unsigned)rw::psp::clipStats[1], (unsigned)rw::psp::clipStats[2], (unsigned)rw::psp::clipStats[3],
 		(unsigned)rw::psp::clipStats[4], (unsigned)rw::psp::clipStats[5], (unsigned)rw::psp::clipStats[6],
@@ -3029,6 +3492,56 @@ logSystemLoad(void)
 #endif
 }
 
+static void
+checkImgArchive(const char *dirPath, const char *imgPath)
+{
+	SceUID dfd = sceIoOpen(dirPath, PSP_O_RDONLY, 0);
+	SceUID ifd = sceIoOpen(imgPath, PSP_O_RDONLY, 0);
+	if(dfd < 0 || ifd < 0){
+		if(dfd >= 0) sceIoClose(dfd);
+		if(ifd >= 0) sceIoClose(ifd);
+		return;
+	}
+	int64 imgBytes = sceIoLseek(ifd, 0, PSP_SEEK_END);
+	uint32 imgSectors = (uint32)(imgBytes >> 11);
+	struct { uint32 offset, size; char name[24]; } entries[64];
+	int total = 0, checked = 0, damaged = 0;
+	char badName[32] = "";
+	int rd;
+	while((rd = sceIoRead(dfd, entries, sizeof(entries))) >= 32){
+		int n = rd / 32;
+		for(int i = 0; i < n; i++){
+			total++;
+			const char *nm = entries[i].name;
+			int len = strlen(nm);
+			uint32 expect = 0;
+			if(len > 4 && strcasecmp(nm + len - 4, ".txd") == 0) expect = 0x16;
+			else if(len > 4 && strcasecmp(nm + len - 4, ".dff") == 0) expect = 0x10;
+			else if(len > 4 && strcasecmp(nm + len - 4, ".col") == 0) expect = 0x4C4C4F43u; // "COLL"
+			else if(len > 4 && strcasecmp(nm + len - 4, ".ifp") == 0) expect = 0x33504E41u; // "ANP3"
+			else continue;
+			checked++;
+			if(entries[i].offset + entries[i].size > imgSectors){
+				if(!damaged) strncpy(badName, nm, sizeof(badName) - 1);
+				damaged++;
+				continue;
+			}
+			uint32 hdr = 0;
+			sceIoLseek(ifd, (int64)entries[i].offset << 11, PSP_SEEK_SET);
+			if(sceIoRead(ifd, &hdr, 4) != 4 || hdr != expect){
+				if(!damaged) strncpy(badName, nm, sizeof(badName) - 1);
+				damaged++;
+			}
+		}
+	}
+	sceIoClose(dfd);
+	sceIoClose(ifd);
+	char b[192];
+	snprintf(b, sizeof(b), "files: %s has %d entries, %d checked, %d damaged%s%s\n",
+		imgPath, total, checked, damaged, damaged ? ", wrong data at " : "", damaged ? badName : "");
+	pspLog(b);
+}
+
 // the files the game can't start without
 static void
 checkGameFiles(void)
@@ -3053,8 +3566,13 @@ checkGameFiles(void)
 		}
 		n++;
 	}
-	if(n == 0)
+	if(n == 0){
+		if(pspLogOn()){
+			checkImgArchive("MODELS/GTA3.DIR", "MODELS/GTA3.IMG");
+			checkImgArchive("ANIM/CUTS.DIR", "ANIM/CUTS.IMG");
+		}
 		return;
+	}
 	char msg[512];
 	snprintf(msg, sizeof(msg),
 		"Game files are missing from this folder:%s%s\n\n"
@@ -3156,6 +3674,9 @@ main(int argc, char *argv[])
 		if(pspHeapLimitKB > 0 && pspHeapLimitKB < kb)
 			pspHeapTotalKB = pspHeapLimitKB;
 		emergencyReserve = __real_malloc(RESERVE_SIZE);
+		smallReserve = __real_malloc(SMALL_RESERVE_SIZE);
+		pspGrabSpareMem();
+		cutPoolInit();
 		char b[128];
 		snprintf(b, sizeof(b), "reVC PSP start: largest heap block %d KB, kernel free %d KB\n",
 			kb, (int)(sceKernelTotalFreeMemSize()/1024));

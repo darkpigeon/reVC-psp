@@ -1,6 +1,11 @@
 #ifndef __GTA_TEMPLATES_H__
 #define __GTA_TEMPLATES_H__
 
+#ifdef PSP
+extern void *pspSpareAlloc(size_t size, size_t align);
+extern bool pspIsSpareMem(const void *p);
+#endif
+
 template<typename T, int32 n>
 class CStore
 {
@@ -43,8 +48,17 @@ class CPool
 
 public:
 	CPool(int32 size, const char *name){
+#ifdef PSP
+		m_entries = (U*)pspSpareAlloc(sizeof(U)*size, 16);
+		if(!m_entries)
+			m_entries = (U*)new uint8[sizeof(U)*size];
+		m_flags = (uint8*)pspSpareAlloc(size, 16);
+		if(!m_flags)
+			m_flags = new uint8[size];
+#else
 		m_entries = (U*)new uint8[sizeof(U)*size];
 		m_flags = new uint8[size];
+#endif
 		m_size = size;
 		m_allocPtr = -1;
 		for(int i = 0; i < size; i++){
@@ -80,8 +94,15 @@ public:
 	}
 	void Flush() {
 		if (m_size > 0) {
+#ifdef PSP
+			if (!pspIsSpareMem(m_entries))
+				delete[] (uint8*)m_entries;
+			if (!pspIsSpareMem(m_flags))
+				delete[] m_flags;
+#else
 			delete[] (uint8*)m_entries;
 			delete[] m_flags;
+#endif
 			m_entries = nil;
 			m_flags = nil;
 			m_size = 0;

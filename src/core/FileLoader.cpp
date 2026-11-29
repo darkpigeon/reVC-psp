@@ -307,6 +307,15 @@ CFileLoader::LoadCollisionModel(uint8 *buf, CColModel &model, char *modelname)
 	model.boundingBox.max.z = *(float*)(buf+36);
 	model.numSpheres = *(int16*)(buf+40);
 	buf += 44;
+	if(model.ownsCollisionVolumes){
+		if(model.spheres){ RwFree(model.spheres); model.spheres = nil; }
+		if(model.lines){ RwFree(model.lines); model.lines = nil; }
+		if(model.boxes){ RwFree(model.boxes); model.boxes = nil; }
+		if(model.vertices){ RwFree(model.vertices); model.vertices = nil; }
+		if(model.triangles){ RwFree(model.triangles); model.triangles = nil; }
+		if(model.trianglePlanes)
+			model.RemoveTrianglePlanes();
+	}
 	if(model.numSpheres > 0){
 		model.spheres = (CColSphere*)RwMalloc(model.numSpheres*sizeof(CColSphere));
 		REGISTER_MEMPTR(&model.spheres);

@@ -2035,6 +2035,125 @@ grabFrameBuffer(void)
 }
 
 //
+// Hardware YUV420 -> RGB video blit via 5 additive/subtractive 8-bit CLUT passes
+//
+struct YuvSpriteVert { int16 u, v, x, y, z; };
+
+static uint32 clutY[256]     __attribute__((aligned(64)));
+static uint32 clutCrPos[256] __attribute__((aligned(64)));
+static uint32 clutCrNeg[256] __attribute__((aligned(64)));
+static uint32 clutCbPos[256] __attribute__((aligned(64)));
+static uint32 clutCbNeg[256] __attribute__((aligned(64)));
+static bool yuvClutsReady;
+
+static void
+initYuvCluts(void)
+{
+	if(yuvClutsReady)
+		return;
+	for(int i = 0; i < 256; i++){
+		int y = ((i - 16) * 255) / 219;
+		if(y < 0) y = 0; else if(y > 255) y = 255;
+		clutY[i] = 0xFF000000u | (uint32)y | ((uint32)y << 8) | ((uint32)y << 16);
+
+		float d = (float)(i - 128);
+		int rp = (int)(1.596f * d + 0.5f);
+		int rn = (int)(-1.596f * d + 0.5f);
+		int gcrp = (int)(-0.813f * d + 0.5f);
+		int gcrn = (int)(0.813f * d + 0.5f);
+		if(rp < 0) rp = 0; else if(rp > 255) rp = 255;
+		if(rn < 0) rn = 0; else if(rn > 255) rn = 255;
+		if(gcrp < 0) gcrp = 0; else if(gcrp > 255) gcrp = 255;
+		if(gcrn < 0) gcrn = 0; else if(gcrn > 255) gcrn = 255;
+		clutCrPos[i] = (uint32)rp | ((uint32)gcrp << 8);
+		clutCrNeg[i] = (uint32)rn | ((uint32)gcrn << 8);
+
+		int bp = (int)(2.018f * d + 0.5f);
+		int bn = (int)(-2.018f * d + 0.5f);
+		int gcbp = (int)(-0.391f * d + 0.5f);
+		int gcbn = (int)(0.391f * d + 0.5f);
+		if(bp < 0) bp = 0; else if(bp > 255) bp = 255;
+		if(bn < 0) bn = 0; else if(bn > 255) bn = 255;
+		if(gcbp < 0) gcbp = 0; else if(gcbp > 255) gcbp = 255;
+		if(gcbn < 0) gcbn = 0; else if(gcbn > 255) gcbn = 255;
+		clutCbPos[i] = ((uint32)gcbp << 8) | ((uint32)bp << 16);
+		clutCbNeg[i] = ((uint32)gcbn << 8) | ((uint32)bn << 16);
+	}
+	sceKernelDcacheWritebackRange(clutY, sizeof(clutY));
+	sceKernelDcacheWritebackRange(clutCrPos, sizeof(clutCrPos));
+	sceKernelDcacheWritebackRange(clutCrNeg, sizeof(clutCrNeg));
+	sceKernelDcacheWritebackRange(clutCbPos, sizeof(clutCbPos));
+	sceKernelDcacheWritebackRange(clutCbNeg, sizeof(clutCbNeg));
+	yuvClutsReady = true;
+}
+
+static void
+drawYuvPass(const uint8 *plane, int32 w, int32 h, int32 stride, const uint32 *clut, int32 dx, int32 dy, int32 dw, int32 dh)
+{
+	int32 tw = 1, th = 1;
+	while(tw < w && tw < 512) tw <<= 1;
+	while(th < h && th < 512) th <<= 1;
+	YuvSpriteVert *v = (YuvSpriteVert*)getMemory(2 * sizeof(YuvSpriteVert));
+	if(v == nil)
+		return;
+	v[0].u = 0; v[0].v = 0; v[0].x = (int16)dx;      v[0].y = (int16)dy;      v[0].z = 0;
+	v[1].u = (int16)w; v[1].v = (int16)h; v[1].x = (int16)(dx + dw); v[1].y = (int16)(dy + dh); v[1].z = 0;
+
+	sceGuClutMode(GU_PSM_8888, 0, 0xFF, 0);
+	sceGuClutLoad(32, clut);
+	sceGuTexMode(GU_PSM_T8, 0, 0, GU_FALSE);
+	sceGuTexImage(0, tw, th, stride, plane);
+	sceGuTexFlush();
+	drawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, nil, v);
+	drawCalls++;
+}
+
+extern "C" void
+pspDrawYUV(const unsigned char *yData, const unsigned char *cbData, const unsigned char *crData, int w, int h, int dx, int dy, int dw, int dh)
+{
+	if(yData == nil || cbData == nil || crData == nil || w <= 0 || h <= 0)
+		return;
+	ensureFrame();
+	if(listFull)
+		return;
+	initYuvCluts();
+
+	int32 cw = w >> 1, ch = h >> 1;
+	sceKernelDcacheWritebackRange((void*)yData, (uint32)(w * h));
+	sceKernelDcacheWritebackRange((void*)cbData, (uint32)(cw * ch));
+	sceKernelDcacheWritebackRange((void*)crData, (uint32)(cw * ch));
+
+	sceGuDisable(GU_DEPTH_TEST);
+	sceGuDisable(GU_CULL_FACE);
+	sceGuDisable(GU_LIGHTING);
+	sceGuDisable(GU_ALPHA_TEST);
+	sceGuDisable(GU_FOG);
+	sceGuDisable(GU_CLIP_PLANES);
+	sceGuEnable(GU_TEXTURE_2D);
+	sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
+	sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+	sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+
+	// Pass 1: Y
+	sceGuDisable(GU_BLEND);
+	drawYuvPass(yData, w, h, w, clutY, dx, dy, dw, dh);
+
+	// Pass 2 & 3: +Cr, +Cb
+	sceGuEnable(GU_BLEND);
+	sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0x00FFFFFF, 0x00FFFFFF);
+	drawYuvPass(crData, cw, ch, cw, clutCrPos, dx, dy, dw, dh);
+	drawYuvPass(cbData, cw, ch, cw, clutCbPos, dx, dy, dw, dh);
+
+	// Pass 4 & 5: -Cr, -Cb (dst - src)
+	sceGuBlendFunc(GU_REVERSE_SUBTRACT, GU_FIX, GU_FIX, 0x00FFFFFF, 0x00FFFFFF);
+	drawYuvPass(crData, cw, ch, cw, clutCrNeg, dx, dy, dw, dh);
+	drawYuvPass(cbData, cw, ch, cw, clutCbNeg, dx, dy, dw, dh);
+
+	sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+	forgetGeState();
+}
+
+//
 // Device system
 //
 

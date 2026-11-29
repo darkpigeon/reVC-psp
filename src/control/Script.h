@@ -319,6 +319,9 @@ public:
 
 	void CollectParameters(uint32*, int16);
 	int32 CollectNextParameterWithoutIncreasingPC(uint32);
+#ifdef PSP
+	bool WaitForModel(int32 modelId, uint32 savedIp);
+#endif
 	int32* GetPointerToScriptVariable(uint32*, int16);
 	void StoreParameters(uint32*, int16);
 

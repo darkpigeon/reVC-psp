@@ -22,6 +22,9 @@
 #include "ColStore.h"
 #include "Radar.h"
 #include "Pools.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 const struct {
 	const char *szTrackName;
@@ -131,6 +134,10 @@ uint32 CCutsceneMgr::ms_cutsceneLoadStatus;
 bool CCutsceneMgr::ms_useCutsceneShadows = true;
 
 bool bCamLoaded;
+#ifdef PSP
+static bool bCutsceneSkippedBySetting;
+static bool bCutsceneVideo;
+#endif
 bool bIsEverythingRemovedFromTheWorldForTheBiggestFuckoffCutsceneEver; // pls don't shrink the name :P
 int32 NumberOfSavedWeapons;
 eWeaponType SavedWeaponIDs[TOTAL_WEAPON_SLOTS];
@@ -185,6 +192,61 @@ CCutsceneMgr::LoadCutsceneData(const char *szCutsceneName)
 	uint32 size;
 	uint32 offset;
 	CPlayerPed *pPlayerPed;
+
+#ifdef PSP
+	bCutsceneSkippedBySetting = false;
+	bCutsceneVideo = false;
+	if (pspTune.cutscenes == 2) {
+		CTimer::Suspend();
+		extern void pspCutscenePoolBegin(void);
+		pspCutscenePoolBegin();
+		if (pspVideoOpen(szCutsceneName)) {
+			bCutsceneVideo = true;
+			ms_cutsceneProcessing = true;
+			ms_wasCutsceneSkipped = false;
+			strcpy(ms_cutsceneName, szCutsceneName);
+			ms_animLoaded = false;
+			bCamLoaded = false;
+			if (CGeneral::faststricmp(ms_cutsceneName, "finale")) {
+				DMAudio.ChangeMusicMode(MUSICMODE_CUTSCENE);
+				int trackId = FindCutsceneAudioTrackId(szCutsceneName);
+				if (trackId != -1)
+					DMAudio.PreloadCutSceneMusic(trackId);
+			}
+			ms_cutsceneTimer = 0.0f;
+			ms_loaded = true;
+			ms_cutsceneOffset = CVector(0.0f, 0.0f, 0.0f);
+			pPlayerPed = FindPlayerPed();
+			pPlayerPed->m_pWanted->ClearQdCrimes();
+			pPlayerPed->bIsVisible = false;
+			pPlayerPed->m_fCurrentStamina = pPlayerPed->m_fMaxStamina;
+			CPad::GetPad(0)->SetDisablePlayerControls(PLAYERCONTROL_CUTSCENE);
+			CWorld::Players[CWorld::PlayerInFocus].MakePlayerSafe(true);
+			CTimer::Resume();
+			return;
+		}
+		CTimer::Resume();
+	}
+	if (pspTune.cutscenes == 0) {
+		bCutsceneSkippedBySetting = true;
+		ms_cutsceneProcessing = true;
+		ms_wasCutsceneSkipped = true;
+		strcpy(ms_cutsceneName, szCutsceneName);
+		ms_animLoaded = false;
+		bCamLoaded = false;
+		ms_cutsceneTimer = 1000000.0f;
+		ms_loaded = true;
+		ms_cutsceneOffset = CVector(0.0f, 0.0f, 0.0f);
+		pPlayerPed = FindPlayerPed();
+		pPlayerPed->m_pWanted->ClearQdCrimes();
+		pPlayerPed->bIsVisible = false;
+		pPlayerPed->m_fCurrentStamina = pPlayerPed->m_fMaxStamina;
+		CPad::GetPad(0)->SetDisablePlayerControls(PLAYERCONTROL_CUTSCENE);
+		CWorld::Players[CWorld::PlayerInFocus].MakePlayerSafe(true);
+		debug("cutscene %s skipped (cutscenes=%d)\n", szCutsceneName, pspTune.cutscenes);
+		return;
+	}
+#endif
 
 	ms_cutsceneProcessing = true;
 	ms_wasCutsceneSkipped = false;
@@ -267,6 +329,10 @@ void
 CCutsceneMgr::FinishCutscene()
 {
 	ms_wasCutsceneSkipped = true;
+#ifdef PSP
+	if (bCutsceneVideo)
+		CCutsceneMgr::ms_cutsceneTimer = pspVideoDuration();
+#endif
 	if (bCamLoaded) {
 		CCutsceneMgr::ms_cutsceneTimer = TheCamera.GetCutSceneFinishTime() * 0.001f;
 		TheCamera.FinishCutscene();
@@ -308,21 +374,40 @@ CCutsceneMgr::SetupCutsceneToStart(void)
 		} else {
 			ms_pCutsceneObjects[i]->SetPosition(ms_cutsceneOffset);
 		}
+#ifdef PSP
+		if (!bCutsceneSkippedBySetting && !bCutsceneVideo) {
+			CWorld::Add(ms_pCutsceneObjects[i]);
+			if (RwObjectGetType(ms_pCutsceneObjects[i]->m_rwObject) == rpCLUMP) {
+				ms_pCutsceneObjects[i]->UpdateRpHAnim();
+			}
+		}
+#else
 		CWorld::Add(ms_pCutsceneObjects[i]);
 		if (RwObjectGetType(ms_pCutsceneObjects[i]->m_rwObject) == rpCLUMP) {
 			ms_pCutsceneObjects[i]->UpdateRpHAnim();
 		}
+#endif
 	}
 
 	CTimer::Update();
 	CTimer::Update();
 	ms_running = true;
 	ms_cutsceneTimer = 0.0f;
+#ifdef PSP
+	if (bCutsceneVideo)
+		TheCamera.SetWideScreenOn();
+	else if (bCutsceneSkippedBySetting)
+		ms_cutsceneTimer = 1000000.0f;
+#endif
 }
 
 void
 CCutsceneMgr::SetCutsceneAnim(const char *animName, CObject *pObject)
 {
+#ifdef PSP
+	if (!ms_animLoaded)
+		return;
+#endif
 	CAnimBlendAssociation *pNewAnim;
 	CAnimBlendClumpData *pAnimBlendClumpData;
 
@@ -357,6 +442,10 @@ CCutsceneMgr::SetCutsceneAnim(const char *animName, CObject *pObject)
 void
 CCutsceneMgr::SetCutsceneAnimToLoop(const char* animName)
 {
+#ifdef PSP
+	if (!ms_animLoaded)
+		return;
+#endif
 	ms_cutsceneAssociations.GetAnimation(animName)->flags |= ASSOC_REPEAT;
 }
 
@@ -421,6 +510,15 @@ CCutsceneMgr::DeleteCutsceneData(void)
 {
 	if (!ms_loaded) return;
 	CTimer::Suspend();
+
+#ifdef PSP
+	extern void pspCutscenePoolEnd(void);
+	pspCutscenePoolEnd();
+	if (bCutsceneVideo) {
+		pspVideoClose();
+		bCutsceneVideo = false;
+	}
+#endif
 
 	ms_cutsceneProcessing = false;
 	ms_useLodMultiplier = false;
@@ -498,6 +596,9 @@ CCutsceneMgr::DeleteCutsceneData(void)
 	}
 
 	CTimer::Resume();
+#ifdef PSP
+	pspCutsceneMemEnd();
+#endif
 }
 
 void
@@ -533,6 +634,20 @@ CCutsceneMgr::Update(void)
 
 	ms_cutsceneTimer += CTimer::GetTimeStepNonClippedInSeconds();
 
+#ifdef PSP
+	if (bCutsceneVideo) {
+		if (!ms_wasCutsceneSkipped) {
+			pspVideoStep(ms_cutsceneTimer);
+			if (ms_cutsceneLoadStatus == CUTSCENE_LOADING_0) {
+				if (CPad::GetPad(0)->GetCrossJustDown()
+					|| (CGame::playingIntro && CPad::GetPad(0)->GetStartJustDown()))
+					FinishCutscene();
+			}
+		}
+		return;
+	}
+#endif
+
 	for (int i = 0; i < ms_numCutsceneObjs; i++) {
 		int modelId = ms_pCutsceneObjects[i]->GetModelIndex();
 		if (modelId >= MI_CUTOBJ01 && modelId <= MI_CUTOBJ05)
@@ -556,7 +671,14 @@ CCutsceneMgr::Update(void)
 		}
 }
 
-bool CCutsceneMgr::HasCutsceneFinished(void) { return !bCamLoaded || TheCamera.GetPositionAlongSpline() == 1.0f; }
+bool CCutsceneMgr::HasCutsceneFinished(void)
+{
+#ifdef PSP
+	if (bCutsceneVideo)
+		return ms_cutsceneTimer >= pspVideoDuration();
+#endif
+	return !bCamLoaded || TheCamera.GetPositionAlongSpline() == 1.0f;
+}
 
 void
 CCutsceneMgr::LoadAnimationUncompressed(char const* name)

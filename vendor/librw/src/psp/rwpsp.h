@@ -85,6 +85,7 @@ Raster *convertForeignRaster(Raster *ras, int32 maxSize);
 // palettize: quantize truecolour images to 8 bit (slow, meant for offline tools)
 Raster *rasterFromImageEx(Image *img, int32 maxSize, bool32 palettize, int32 numLevels);
 extern int32 maxTextureSize;	// default limit for runtime conversion
+extern float32 sharpenAmount;	// unsharp mask strength after downscaling (0 = off)
 
 // helpers shared with tools
 void swizzle(uint8 *out, const uint8 *in, uint32 widthBytes, uint32 height);

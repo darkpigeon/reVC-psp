@@ -682,6 +682,89 @@ LoadingScreen(const char *str1, const char *str2, const char *splashscreen)
 		}
 		lastDraw = now;
 	}
+
+	// Custom loading art pictures (loadart/00.raw .. 99.raw): 512x256 8-bit palettized
+	// (1024-byte RGBA palette followed by 131072-byte pixel indices), cycled every 2 s.
+	static int nArt = -1;
+	static int curArt = -1;
+	static int lastArt = -1;
+	static uint32 lastArtTime;
+	static CSprite2d artSprite;
+	if(nArt < 0){
+		nArt = 0;
+		CFileMgr::SetDir("\\");
+		char name[32];
+		for(; nArt < 100; nArt++){
+			sprintf(name, "loadart\\%02d.raw", nArt);
+			int fd = CFileMgr::OpenFile(name, "rb");
+			if(!fd)
+				break;
+			CFileMgr::CloseFile(fd);
+		}
+		CFileMgr::SetDir("");
+		debug("loading art: %d pictures\n", nArt);
+	}
+	splash = nil;
+	if(nArt > 0){
+		uint32 now = pspTimeUs();
+		if(curArt < 0 || (nArt >= 2 && now - lastArtTime >= 2000000)){
+			if(artSprite.m_pTexture){
+				artSprite.Delete();
+			}
+			curArt = -1;
+			if(pspLargestFreeKB(512) >= 320){
+				int idx = (int)((float)nArt * ((float)(CGeneral::GetRandomNumber() & 0xFFFF) / 65536.0f));
+				if(idx == lastArt && nArt >= 2)
+					idx = (idx + 1) % nArt;
+				char name[32];
+				sprintf(name, "loadart\\%02d.raw", idx);
+				CFileMgr::SetDir("\\");
+				int fd = CFileMgr::OpenFile(name, "rb");
+				if(fd){
+					rw::Image *img = rw::Image::create(512, 256, 8);
+					img->allocate();
+					bool ok = CFileMgr::Read(fd, (char*)img->palette, 1024) == 1024;
+					if(ok){
+						int got = 0;
+						while(got < 512 * 256){
+							int n = CFileMgr::Read(fd, (char*)img->pixels + got, 512 * 256 - got);
+							if(n <= 0)
+								break;
+							got += n;
+						}
+						ok = (got == 512 * 256);
+					}
+					CFileMgr::CloseFile(fd);
+					if(ok){
+						rw::Raster *ras = rw::Raster::createFromImage(img);
+						img->destroy();
+						if(ras){
+							rw::Texture *tex = rw::Texture::create(ras);
+							tex->setFilter(rw::Texture::LINEAR);
+							tex->setAddressU(rw::Texture::CLAMP);
+							tex->setAddressV(rw::Texture::CLAMP);
+							artSprite.m_pTexture = tex;
+							CFileMgr::SetDir("");
+							curArt = idx;
+							lastArt = idx;
+							lastArtTime = now;
+							debug("loading art: picture %d\n", idx);
+							splash = &artSprite;
+						}else{
+							CFileMgr::SetDir("");
+						}
+					}else{
+						img->destroy();
+						CFileMgr::SetDir("");
+					}
+				}else{
+					CFileMgr::SetDir("");
+				}
+			}
+		}else{
+			splash = &artSprite;
+		}
+	}
 #elif defined(DISABLE_LOADING_SCREEN)
 	if (str1 && str2)
 		return;
@@ -691,7 +774,12 @@ LoadingScreen(const char *str1, const char *str2, const char *splashscreen)
 	splashscreen = "LOADSC0";
 #endif
 
+#if defined(PSP)
+	if(splash == nil)
+		splash = LoadSplash(splashscreen);
+#else
 	splash = LoadSplash(splashscreen);
+#endif
 
 #ifndef GTA_PS2
 	if(RsGlobal.quit)
@@ -766,6 +854,20 @@ LoadingScreen(const char *str1, const char *str2, const char *splashscreen)
 
 		CFont::DrawFonts();
  		DoRWStuffEndOfFrame();
+#ifdef PSP
+		// testing aid: capture a screenshot of custom loading art once enough chunks loaded
+		static int artShot = -1;
+		if(artShot < 0){
+			FILE *f = fopen("artshot", "r");
+			artShot = f != nil;
+			if(f) fclose(f);
+		}
+		if(artShot == 1 && splash == &artSprite && NumberOfChunksLoaded > 20.0f){
+			extern void pspTakeScreenshot(void);
+			pspTakeScreenshot();
+			artShot = 2;
+		}
+#endif
 	}
 }
 
@@ -1742,6 +1844,25 @@ Idle(void *arg)
 		}
 #endif
 #ifdef PSP
+		if(pspVideoActive()){
+			CDraw::CalculateAspectRatio();
+#ifdef ASPECT_RATIO_SCALE
+			CameraSize(Scene.camera, nil, SCREEN_VIEWWINDOW, SCREEN_ASPECT_RATIO);
+#else
+			CameraSize(Scene.camera, nil, SCREEN_VIEWWINDOW, DEFAULT_ASPECT_RATIO);
+#endif
+			CVisibilityPlugins::SetRenderWareCamera(Scene.camera);
+			RwCameraClear(Scene.camera, &gColourTop, CLEARMODE);
+			if(!RsCameraBeginUpdate(Scene.camera))
+				goto popret;
+			CSprite2d::SetRecipNearClip();
+			CFont::InitPerFrame();
+			CRGBA black(0, 0, 0, 255);
+			CSprite2d::DrawRect(CRect(0.0f, 0.0f, SCREEN_WIDTH, SCREEN_HEIGHT), black);
+			DefinedState();
+			pspVideoDraw();
+			pspRender2dStuff();
+		}else{
 		unsigned int pspRl0 = sceKernelGetSystemTimeLow();
 #endif
 		CRenderer::ConstructRenderList();
@@ -1819,6 +1940,7 @@ Idle(void *arg)
 		tbStartTimer(0, "Render2dStuff");
 #ifdef PSP
 		pspRender2dStuff();
+		}
 #else
 		Render2dStuff();
 #endif

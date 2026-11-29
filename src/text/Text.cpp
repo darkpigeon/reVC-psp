@@ -8,6 +8,9 @@
 #include "Messages.h"
 #include "Text.h"
 #include "Timer.h"
+#ifdef PSP
+#include "psptune.h"
+#endif
 
 wchar WideErrorString[25];
 
@@ -35,6 +38,9 @@ CText::Load(void)
 	bHasMissionTextOffsets = false;
 
 	Unload();
+#ifdef PSP
+	pspTextReset();
+#endif
 
 	CFileMgr::SetDir("TEXT");
 	switch(FrontEndMenuManager.m_PrefsLanguage){
@@ -348,7 +354,13 @@ CKeyArray::Load(size_t length, int file, size_t* offset)
 
 	// You can make numEntries size_t if you want to exceed 32-bit boundaries, everything else should be ready.
 	numEntries = (int)(length / sizeof(CKeyEntry));
+#ifdef PSP
+	entries = (CKeyEntry*)pspTextAlloc(length);
+	if (!entries)
+		entries = new CKeyEntry[numEntries];
+#else
 	entries = new CKeyEntry[numEntries];
+#endif
 	rawbytes = (char*)entries;
 
 #ifdef THIS_IS_STUPID
@@ -365,7 +377,12 @@ CKeyArray::Load(size_t length, int file, size_t* offset)
 void
 CKeyArray::Unload(void)
 {
+#ifdef PSP
+	if (!pspIsTextMem(entries))
+		delete[] entries;
+#else
 	delete[] entries;
+#endif
 	entries = nil;
 	numEntries = 0;
 }
@@ -442,7 +459,13 @@ CData::Load(size_t length, int file, size_t * offset)
 
 	// You can make numChars size_t if you want to exceed 32-bit boundaries, everything else should be ready.
 	numChars = (int)(length / sizeof(wchar));
+#ifdef PSP
+	chars = (wchar*)pspTextAlloc(length);
+	if (!chars)
+		chars = new wchar[numChars];
+#else
 	chars = new wchar[numChars];
+#endif
 	rawbytes = (char*)chars;
 
 #ifdef THIS_IS_STUPID
@@ -459,7 +482,12 @@ CData::Load(size_t length, int file, size_t * offset)
 void
 CData::Unload(void)
 {
+#ifdef PSP
+	if (!pspIsTextMem(chars))
+		delete[] chars;
+#else
 	delete[] chars;
+#endif
 	chars = nil;
 	numChars = 0;
 }

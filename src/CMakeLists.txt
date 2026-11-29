@@ -152,10 +152,10 @@ if(PSP)
         pspvram pspfpu psputility pspaudio pspaudiocodec)
     # memory guard in skel/psp/psp.cpp
     target_link_options(${EXECUTABLE} PRIVATE
-        -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=memalign
+        -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=memalign -Wl,--wrap=free
         -Wl,--wrap=sinf -Wl,--wrap=cosf -Wl,--wrap=sceKernelCreateThread -Wl,--wrap=sceGeListUpdateStallAddr)
     if(REVC_PSP_LITE)
-        set(PSP_TITLE "GTA Vice City - reVC PSP-1000")
+        set(PSP_TITLE "GTA: Vice City")
         set(PSP_MEMSIZE 0)
     else()
         set(PSP_TITLE "GTA: Vice City")

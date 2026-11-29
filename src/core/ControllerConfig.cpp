@@ -2809,40 +2809,40 @@ PspButtonText(uint16 action)
 	case PED_FIREWEAPON:
 	case VEHICLE_FIREWEAPON: return "~O~";
 	case PED_CYCLE_WEAPON_RIGHT:
-	case PED_CYCLE_TARGET_RIGHT: return "RIGHT";
+	case PED_CYCLE_TARGET_RIGHT: return "~>~";
 	case PED_CYCLE_WEAPON_LEFT:
-	case PED_CYCLE_TARGET_LEFT: return "LEFT";
-	case GO_FORWARD: return "ANALOG UP";
-	case GO_BACK: return "ANALOG DOWN";
-	case GO_LEFT: return "ANALOG LEFT";
-	case GO_RIGHT: return "ANALOG RIGHT";
+	case PED_CYCLE_TARGET_LEFT: return "~<~";
+	case GO_FORWARD: return "~A~ UP";
+	case GO_BACK: return "~A~ DOWN";
+	case GO_LEFT: return "~A~ LEFT";
+	case GO_RIGHT: return "~A~ RIGHT";
 	case PED_SNIPER_ZOOM_IN: return "~Q~";
 	case PED_SNIPER_ZOOM_OUT: return "~X~";
 	case VEHICLE_ENTER_EXIT: return "~T~";
 	case CAMERA_CHANGE_VIEW_ALL_SITUATIONS: return "SELECT";
 	case PED_JUMPING: return "~Q~";
 	case PED_SPRINT: return "~X~";
-	case PED_LOOKBEHIND: return "L + R";
-	case PED_DUCK: return "DOWN";
+	case PED_LOOKBEHIND: return "~K~ + ~J~";
+	case PED_DUCK: return "~D~";
 	case VEHICLE_ACCELERATE: return "~X~";
 	case VEHICLE_BRAKE: return "~Q~";
-	case VEHICLE_CHANGE_RADIO_STATION: return "LEFT / RIGHT";
-	case VEHICLE_HORN: return "DOWN";
-	case TOGGLE_SUBMISSIONS: return "UP";
-	case VEHICLE_HANDBRAKE: return heli ? "~O~" : "R";	// (helicopter gun)
-	case VEHICLE_LOOKLEFT: return heli ? "L" : "L + ANALOG LEFT";
-	case VEHICLE_LOOKRIGHT: return heli ? "R" : "L + ANALOG RIGHT";
-	case VEHICLE_LOOKBEHIND: return "L + ANALOG DOWN";
-	case VEHICLE_TURRETLEFT: return "LEFT";
-	case VEHICLE_TURRETRIGHT: return "RIGHT";
-	case VEHICLE_TURRETUP: return "UP";
-	case VEHICLE_TURRETDOWN: return "DOWN";
-	case PED_CENTER_CAMERA_BEHIND_PLAYER: return "L";
-	case PED_LOCK_TARGET: return "R";
-	case PED_1RST_PERSON_LOOK_LEFT: return "ANALOG LEFT";
-	case PED_1RST_PERSON_LOOK_RIGHT: return "ANALOG RIGHT";
-	case PED_1RST_PERSON_LOOK_UP: return "ANALOG UP";
-	case PED_1RST_PERSON_LOOK_DOWN: return "ANALOG DOWN";
+	case VEHICLE_CHANGE_RADIO_STATION: return "~<~ / ~>~";
+	case VEHICLE_HORN: return "~D~";
+	case TOGGLE_SUBMISSIONS: return "~U~";
+	case VEHICLE_HANDBRAKE: return heli ? "~O~" : "~J~";	// (helicopter gun)
+	case VEHICLE_LOOKLEFT: return heli ? "~K~" : "~K~ + ~A~ LEFT";
+	case VEHICLE_LOOKRIGHT: return heli ? "~J~" : "~K~ + ~A~ RIGHT";
+	case VEHICLE_LOOKBEHIND: return "~K~ + ~A~ DOWN";
+	case VEHICLE_TURRETLEFT: return "~<~";
+	case VEHICLE_TURRETRIGHT: return "~>~";
+	case VEHICLE_TURRETUP: return "~U~";
+	case VEHICLE_TURRETDOWN: return "~D~";
+	case PED_CENTER_CAMERA_BEHIND_PLAYER: return "~K~";
+	case PED_LOCK_TARGET: return "~J~";
+	case PED_1RST_PERSON_LOOK_LEFT: return "~A~ LEFT";
+	case PED_1RST_PERSON_LOOK_RIGHT: return "~A~ RIGHT";
+	case PED_1RST_PERSON_LOOK_UP: return "~A~ UP";
+	case PED_1RST_PERSON_LOOK_DOWN: return "~A~ DOWN";
 	}
 	return nil;
 }

@@ -1,33 +1,29 @@
-// Save games in the PSP's Saved Data Utility (ms0:/PSP/SAVEDATA/REVC00001SLOTn).
+// Save games in ms0:/PSP/SAVEDATA/REVC00001SLOTn using direct filesystem I/O
+// (no sceUtilitySavedata utility dialogs or 320 KB save buffer allocations).
 //
 // The game itself keeps reading and writing userfiles/GTAVCsfN.b; this file
-// mirrors those into system savedata, which shows up in the XMB with an icon
-// and title and can be copied/deleted there like any PSP game save:
+// mirrors those into ms0:/PSP/SAVEDATA/REVC00001SLOTn/DATA.BIN along with a
+// standard PARAM.SFO and ICON0.PNG so saves show up in the XMB and can be
+// copied or deleted there:
 //  - at startup, each slot is restored from SAVEDATA into userfiles
 //    (a slot deleted in the XMB disappears from the game too)
 //  - after the game saves a slot it is stored into SAVEDATA
-//  - deleting a slot in the game deletes it from SAVEDATA
+//  - deleting a slot in the game removes the slot directory from SAVEDATA
 // Existing userfiles saves are moved into SAVEDATA the first time.
 
 #if defined PSP && defined RW_PSP && !defined N3DS
 
 #include <pspkernel.h>
-#include <psputility.h>
-#include <pspdisplay.h>
-#include <psprtc.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-#include <malloc.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "pspicon0.h"
-#if __has_include("pspsave_art.h")
-#include "pspsave_art.h"	// the game's icon and background (res/psp-art, not in the source)
-#endif
-namespace rw { namespace psp { void utilityDialog(int (*step)(void)); } }
 
 extern void pspLog(const char *str);
+void pspSaveDetail(char *out, int size);	// psp.cpp
 
 #define SAVE_GAMENAME	"REVC00001"
 #define SAVE_FILENAME	"DATA.BIN"
@@ -50,60 +46,9 @@ localName(char *out, int slot)	// slot 0..7
 }
 
 static void
-initParams(SceUtilitySavedataParam *p, int mode, int slot)
+saveDir(char *out, int slot)	// slot 0..7
 {
-	memset(p, 0, sizeof(*p));
-	p->base.size = sizeof(*p);
-	sceUtilityGetSystemParamInt(PSP_SYSTEMPARAM_ID_INT_LANGUAGE, &p->base.language);
-	sceUtilityGetSystemParamInt(PSP_SYSTEMPARAM_ID_INT_UNKNOWN, &p->base.buttonSwap);
-	p->base.graphicsThread = 0x11;
-	p->base.accessThread = 0x13;
-	p->base.fontThread = 0x12;
-	p->base.soundThread = 0x10;
-	p->mode = (PspUtilitySavedataMode)mode;
-	p->overwrite = 1;
-	// plain (unencrypted) savedata; versions 0/2/3 need a game key
-	p->secureVersion = 1;
-	strcpy(p->gameName, SAVE_GAMENAME);
-	sprintf(p->saveName, "SLOT%d", slot+1);
-	strcpy(p->fileName, SAVE_FILENAME);
-}
-
-// runs the (invisible) savedata utility to completion, returns its result
-static int
-runUtility(SceUtilitySavedataParam *p)
-{
-	int r = sceUtilitySavedataInitStart(p);
-	if(r < 0)
-		return r;
-	bool shutdown = false;
-	for(int i = 0; i < 60*30; i++){	// 30 s timeout
-		int st = sceUtilitySavedataGetStatus();
-		if(st == PSP_UTILITY_DIALOG_VISIBLE)
-			sceUtilitySavedataUpdate(1);
-		else if(st == PSP_UTILITY_DIALOG_QUIT){
-			if(!shutdown){
-				sceUtilitySavedataShutdownStart();
-				shutdown = true;
-			}
-		}else if(st == PSP_UTILITY_DIALOG_NONE && shutdown)
-			break;
-		else if(st < 0)
-			return st;
-		sceDisplayWaitVblankStart();
-	}
-	return p->base.result;
-}
-
-static bool
-readFile(const char *path, void *buf, int max, int *size)
-{
-	FILE *f = fopen(path, "rb");
-	if(f == NULL)
-		return false;
-	*size = (int)fread(buf, 1, max, f);
-	fclose(f);
-	return *size > 0;
+	sprintf(out, "ms0:/PSP/SAVEDATA/" SAVE_GAMENAME "SLOT%d", slot+1);
 }
 
 static bool
@@ -113,7 +58,36 @@ fileExists(const char *path)
 	return stat(path, &st) == 0;
 }
 
-void pspSaveDetail(char *out, int size);	// psp.cpp
+static int
+copyFile(const char *src, const char *dst)
+{
+	FILE *in = fopen(src, "rb");
+	if(in == NULL)
+		return -1;
+	FILE *out = fopen(dst, "wb");
+	if(out == NULL){
+		fclose(in);
+		return -1;
+	}
+	static unsigned char buf[16384];
+	int total = 0;
+	size_t n;
+	while((n = fread(buf, 1, sizeof(buf), in)) > 0){
+		if(fwrite(buf, 1, n, out) != n){
+			fclose(in);
+			fclose(out);
+			remove(dst);
+			return -1;
+		}
+		total += (int)n;
+	}
+	fclose(in);
+	if(fclose(out) != 0){
+		remove(dst);
+		return -1;
+	}
+	return total;
+}
 
 // save title from the save file: a UTF-16 name at offset 4
 static void
@@ -137,301 +111,187 @@ saveTitle(char *out, int outSize, const unsigned char *data, int size, int slot)
 }
 
 static void
-prepareStore(SceUtilitySavedataParam &p, int slot, void *data, int size)
+writeU16(unsigned char *p, unsigned int v)
 {
-	initParams(&p, PSP_UTILITY_SAVEDATA_AUTOSAVE, slot);
-	p.dataBuf = data;
-	p.dataBufSize = size;
-	p.dataSize = size;
-	strcpy(p.sfoParam.title, "GTA: Vice City");
-	{
-		extern bool pspAutosaving;
-		char name[64];
-		saveTitle(name, sizeof(name), (unsigned char*)data, size, -1);
-		if(pspAutosaving)
-			snprintf(p.sfoParam.savedataTitle, sizeof(p.sfoParam.savedataTitle), "Autosave - %s", name);
-		else
-			saveTitle(p.sfoParam.savedataTitle, sizeof(p.sfoParam.savedataTitle), (unsigned char*)data, size, slot);
-	}
-	pspSaveDetail(p.sfoParam.detail, sizeof(p.sfoParam.detail));
-	p.sfoParam.parentalLevel = 1;
-	p.icon0FileData.buf = (void*)pspSaveIcon0;
-	p.icon0FileData.bufSize = sizeof(pspSaveIcon0);
-	p.icon0FileData.size = sizeof(pspSaveIcon0);
-}
-
-static bool
-storeSlot(int slot, void *data, int size)
-{
-	static SceUtilitySavedataParam p;
-	prepareStore(p, slot, data, size);
-	int r = runUtility(&p);
-	logf("savedata: store slot %d result %08x\n", slot+1, r);
-	return r == 0;
-}
-
-//
-// Autosave without stopping the game: the save is made in memory, and the
-// (invisible) savedata utility writes it while the game goes on; it's
-// looked after once a frame (pspSavedataPump)
-//
-static unsigned char *saveMem;
-static unsigned int saveMemLen;
-static SceUtilitySavedataParam asyncParam;
-static int asyncState;	// 0 idle, 1 running, 2 shutting down
-static int asyncSlot;
-
-bool
-pspSaveMemBegin(void)
-{
-	if(asyncState != 0 || saveMem)
-		return false;
-	saveMem = (unsigned char*)memalign(64, MAX_SAVE_SIZE);
-	saveMemLen = 0;
-	return saveMem != NULL;
-}
-
-bool
-pspSaveMemWrite(const void *data, unsigned int size)
-{
-	if(saveMem == NULL || saveMemLen + size > MAX_SAVE_SIZE)
-		return false;
-	memcpy(saveMem + saveMemLen, data, size);
-	saveMemLen += size;
-	return true;
-}
-
-void
-pspSaveMemDiscard(void)
-{
-	if(asyncState == 0){
-		free(saveMem);
-		saveMem = NULL;
-	}
-}
-
-// starts writing the save made in memory into slot (0..7)
-bool
-pspSavedataStoreAsync(int slot)
-{
-	if(saveMem == NULL || asyncState != 0)
-		return false;
-	prepareStore(asyncParam, slot, saveMem, saveMemLen);
-	int r = sceUtilitySavedataInitStart(&asyncParam);
-	if(r < 0){
-		logf("savedata: autosave start failed %08x%.0d\n", r, 0);
-		pspSaveMemDiscard();
-		return false;
-	}
-	asyncSlot = slot;
-	asyncState = 1;
-	return true;
-}
-
-// once a frame: 0 nothing / still busy, 1 the autosave was written, -1 it failed
-int
-pspSavedataPump(void)
-{
-	if(asyncState == 0)
-		return 0;
-	int st = sceUtilitySavedataGetStatus();
-	if(st == PSP_UTILITY_DIALOG_VISIBLE)
-		sceUtilitySavedataUpdate(1);
-	else if(st == PSP_UTILITY_DIALOG_QUIT){
-		if(asyncState == 1){
-			sceUtilitySavedataShutdownStart();
-			asyncState = 2;
-		}
-	}else if((st == PSP_UTILITY_DIALOG_NONE && asyncState == 2) || st < 0){
-		int r = st < 0 ? st : asyncParam.base.result;
-		logf("savedata: autosave into slot %d result %08x\n", asyncSlot+1, r);
-		asyncState = 0;
-		free(saveMem);
-		saveMem = NULL;
-		return r == 0 ? 1 : -1;
-	}
-	return 0;
-}
-
-// the save screens and loading wait for an autosave being written
-static void
-finishAsync(void)
-{
-	for(int i = 0; i < 60*30 && asyncState != 0; i++){
-		pspSavedataPump();
-		sceDisplayWaitVblankStart();
-	}
-}
-
-//
-// The PSP's own save and load screens (the Saved Data Utility with its
-// list of slots), shown over the game like in VCS/LCS
-//
-static char slotNames[NUM_SLOTS+1][20];
-static SceUtilitySavedataParam dlgParam;
-static PspUtilitySavedataListSaveNewData dlgNewData;
-static bool dlgShutdown;
-
-static int
-dialogStep(void)
-{
-	int st = sceUtilitySavedataGetStatus();
-	if(st == PSP_UTILITY_DIALOG_VISIBLE)
-		sceUtilitySavedataUpdate(1);
-	else if(st == PSP_UTILITY_DIALOG_QUIT){
-		if(!dlgShutdown){
-			sceUtilitySavedataShutdownStart();
-			dlgShutdown = true;
-		}
-	}else if(st == PSP_UTILITY_DIALOG_NONE && dlgShutdown)
-		return 0;
-	else if(st < 0)
-		return 0;
-	return 1;
+	p[0] = v & 0xFF;
+	p[1] = (v >> 8) & 0xFF;
 }
 
 static void
-setupListDialog(int mode)
+writeU32(unsigned char *p, unsigned int v)
 {
-	initParams(&dlgParam, mode, 0);
-	for(int i = 0; i < NUM_SLOTS; i++)
-		sprintf(slotNames[i], "SLOT%d", i+1);
-	slotNames[NUM_SLOTS][0] = '\0';
-	dlgParam.saveNameList = slotNames;
-	dlgParam.saveName[0] = '\0';
-	dlgParam.focus = mode == PSP_UTILITY_SAVEDATA_LISTSAVE ? PSP_UTILITY_SAVEDATA_FOCUS_FIRSTEMPTY : PSP_UTILITY_SAVEDATA_FOCUS_LATEST;
+	p[0] = v & 0xFF;
+	p[1] = (v >> 8) & 0xFF;
+	p[2] = (v >> 16) & 0xFF;
+	p[3] = (v >> 24) & 0xFF;
 }
 
-static int
-slotFromName(const char *name)
+struct SfoEntry
 {
-	int n;
-	if(sscanf(name, "SLOT%d", &n) == 1 && n >= 1 && n <= NUM_SLOTS)
-		return n-1;
-	return -1;
-}
+	const char *key;
+	int fmt;
+	const char *str;
+	unsigned int val;
+	int len;
+	int max;
+};
+
+#define SFO_TOTAL_SIZE	4912	// 0x1330
 
 static bool
-runDialog(void)
+writeParamSfo(const char *path, const char *dirName, const char *savedataTitle, const char *detail)
 {
-	dlgShutdown = false;
-	if(sceUtilitySavedataInitStart(&dlgParam) < 0)
-		return false;
-	rw::psp::utilityDialog(dialogStep);
-	return true;
-}
+	SfoEntry entries[8];
+	memset(entries, 0, sizeof(entries));
 
-// The save screen: the game was saved into tmpPath; the player picks a slot
-// (or cancels). Returns the slot 0..7, -1 when cancelled, -2 on an error.
-int pspSaveDialogAuto;	// testing aid: save into slot 1 without the screen (no buttons in the emulator)
-int
-pspSaveDialogSave(const char *tmpPath)
-{
-	finishAsync();
-	if(pspSaveDialogAuto){
-		void *b = memalign(64, MAX_SAVE_SIZE);
-		int sz;
-		bool ok = b && readFile(tmpPath, b, MAX_SAVE_SIZE, &sz) && storeSlot(0, b, sz);
-		free(b);
-		logf("savedata: test save into slot %d: %d\n", 1, ok);
-		return ok ? 0 : -2;
-	}
-	void *buf = memalign(64, MAX_SAVE_SIZE);
-	if(buf == NULL)
-		return -2;
-	int size;
-	if(!readFile(tmpPath, buf, MAX_SAVE_SIZE, &size)){
-		free(buf);
-		return -2;
-	}
-	setupListDialog(PSP_UTILITY_SAVEDATA_LISTSAVE);
-	dlgParam.dataBuf = buf;
-	dlgParam.dataBufSize = size;
-	dlgParam.dataSize = size;
-	strcpy(dlgParam.sfoParam.title, "GTA: Vice City");
-	// the save's name (the last mission or the place), like the game's own list
-	char name[64];
-	saveTitle(name, sizeof(name), (unsigned char*)buf, size, -1);
-	snprintf(dlgParam.sfoParam.savedataTitle, sizeof(dlgParam.sfoParam.savedataTitle), "%s", name);
-	pspSaveDetail(dlgParam.sfoParam.detail, sizeof(dlgParam.sfoParam.detail));
-	dlgParam.sfoParam.parentalLevel = 1;
-#ifdef PSP_SAVE_ART
-	dlgParam.icon0FileData.buf = (void*)pspSaveArtIcon0;
-	dlgParam.icon0FileData.bufSize = sizeof(pspSaveArtIcon0);
-	dlgParam.icon0FileData.size = sizeof(pspSaveArtIcon0);
-	dlgParam.pic1FileData.buf = (void*)pspSaveArtPic1;
-	dlgParam.pic1FileData.bufSize = sizeof(pspSaveArtPic1);
-	dlgParam.pic1FileData.size = sizeof(pspSaveArtPic1);
-#else
-	dlgParam.icon0FileData.buf = (void*)pspSaveIcon0;
-	dlgParam.icon0FileData.bufSize = sizeof(pspSaveIcon0);
-	dlgParam.icon0FileData.size = sizeof(pspSaveIcon0);
-#endif
-	memset(&dlgNewData, 0, sizeof(dlgNewData));
-	dlgNewData.title = (char*)"New Save Data";
-	dlgParam.newData = &dlgNewData;
-	int slot = -2;
-	if(runDialog()){
-		int r = dlgParam.base.result;
-		if(r == 0)
-			slot = slotFromName(dlgParam.saveName);
-		else if(r == 1)
-			slot = -1;	// cancelled
-		logf("savedata: save screen result %08x slot %d\n", r, slot+1);
-	}
-	free(buf);
-	return slot < 0 && slot != -1 ? -2 : slot;
-}
+	entries[0].key = "CATEGORY";
+	entries[0].fmt = 0x0204;
+	entries[0].str = "MS";
+	entries[0].len = 3;
+	entries[0].max = 4;
 
-// The load screen: the chosen save goes into userfiles/GTAVCsfN.b.
-// Returns the slot 0..7, -1 when cancelled or nothing was there.
-int
-pspSaveDialogLoad(void)
-{
-	finishAsync();
-	void *buf = memalign(64, MAX_SAVE_SIZE);
-	if(buf == NULL)
-		return -1;
-	setupListDialog(PSP_UTILITY_SAVEDATA_LISTLOAD);
-	dlgParam.dataBuf = buf;
-	dlgParam.dataBufSize = MAX_SAVE_SIZE;
-	int slot = -1;
-	if(runDialog() && dlgParam.base.result == 0 && dlgParam.dataSize > 0){
-		slot = slotFromName(dlgParam.saveName);
-		if(slot >= 0){
-			char path[64];
-			localName(path, slot);
-			FILE *f = fopen(path, "wb");
-			if(f){
-				fwrite(buf, 1, dlgParam.dataSize, f);
-				fclose(f);
-			}else
-				slot = -1;
+	entries[1].key = "PARENTAL_LEVEL";
+	entries[1].fmt = 0x0404;
+	entries[1].val = 1;
+	entries[1].len = 4;
+	entries[1].max = 4;
+
+	entries[2].key = "SAVEDATA_DETAIL";
+	entries[2].fmt = 0x0204;
+	entries[2].str = detail;
+	entries[2].len = (int)strlen(detail) + 1;
+	entries[2].max = 1024;
+
+	entries[3].key = "SAVEDATA_DIRECTORY";
+	entries[3].fmt = 0x0204;
+	entries[3].str = dirName;
+	entries[3].len = (int)strlen(dirName) + 1;
+	entries[3].max = 64;
+
+	entries[4].key = "SAVEDATA_FILE_LIST";
+	entries[4].fmt = 0x0004;
+	entries[4].len = 3168;
+	entries[4].max = 3168;
+
+	entries[5].key = "SAVEDATA_PARAMS";
+	entries[5].fmt = 0x0004;
+	entries[5].len = 128;
+	entries[5].max = 128;
+
+	entries[6].key = "SAVEDATA_TITLE";
+	entries[6].fmt = 0x0204;
+	entries[6].str = savedataTitle;
+	entries[6].len = (int)strlen(savedataTitle) + 1;
+	entries[6].max = 128;
+
+	entries[7].key = "TITLE";
+	entries[7].fmt = 0x0204;
+	entries[7].str = "GTA: Vice City";
+	entries[7].len = 15;
+	entries[7].max = 128;
+
+	static unsigned char sfo[SFO_TOTAL_SIZE];
+	memset(sfo, 0, sizeof(sfo));
+
+	// Header: "\0PSF", version 0x0101, key table @ 0x94 (148), data table @ 0x108 (264), 8 entries
+	sfo[0] = 0x00;
+	sfo[1] = 'P';
+	sfo[2] = 'S';
+	sfo[3] = 'F';
+	writeU16(sfo + 4, 0x0101);
+	writeU32(sfo + 8, 148);
+	writeU32(sfo + 12, 264);
+	writeU32(sfo + 16, 8);
+
+	unsigned int keyOff = 0;
+	unsigned int dataOff = 0;
+	for(int i = 0; i < 8; i++){
+		unsigned char *idx = sfo + 20 + i*16;
+		writeU16(idx + 0, keyOff);
+		writeU16(idx + 2, entries[i].fmt);
+		writeU32(idx + 4, entries[i].len);
+		writeU32(idx + 8, entries[i].max);
+		writeU32(idx + 12, dataOff);
+
+		strcpy((char*)(sfo + 148 + keyOff), entries[i].key);
+		keyOff += (unsigned int)strlen(entries[i].key) + 1;
+
+		if(entries[i].fmt == 0x0404){
+			writeU32(sfo + 264 + dataOff, entries[i].val);
+		}else if(entries[i].fmt == 0x0204 && entries[i].str){
+			memcpy(sfo + 264 + dataOff, entries[i].str, entries[i].len - 1);
 		}
+		dataOff += entries[i].max;
 	}
-	logf("savedata: load screen result %08x slot %d\n", dlgParam.base.result, slot+1);
-	free(buf);
-	return slot;
+
+	FILE *f = fopen(path, "wb");
+	if(f == NULL)
+		return false;
+	size_t written = fwrite(sfo, 1, sizeof(sfo), f);
+	bool ok = fclose(f) == 0 && written == sizeof(sfo);
+	return ok;
 }
+
+static void
+storeSlotFromFile(int slot, const char *srcPath)
+{
+	FILE *f = fopen(srcPath, "rb");
+	if(f == NULL)
+		return;
+	unsigned char hdr[68];
+	int hdrLen = (int)fread(hdr, 1, sizeof(hdr), f);
+	fclose(f);
+
+	char dir[64], path[96];
+	saveDir(dir, slot);
+	mkdir("ms0:/PSP", 0777);
+	mkdir("ms0:/PSP/SAVEDATA", 0777);
+	mkdir(dir, 0777);
+
+	sprintf(path, "%s/" SAVE_FILENAME, dir);
+	int bytes = copyFile(srcPath, path);
+	if(bytes <= 0){
+		logf("savedata: slot %d could not be written%.0d\n", slot+1, 0);
+		return;
+	}
+
+	char name[64], title[64], detail[512];
+	saveTitle(name, sizeof(name), hdr, hdrLen, -1);
+	saveTitle(title, sizeof(title), hdr, hdrLen, slot);
+	pspSaveDetail(detail, sizeof(detail));
+
+	sprintf(path, "%s/PARAM.SFO", dir);
+	if(!writeParamSfo(path, dir + 18, title, detail)){
+		logf("savedata: slot %d has no PARAM.SFO%.0d\n", slot+1, 0);
+		return;
+	}
+
+	sprintf(path, "%s/ICON0.PNG", dir);
+	FILE *ic = fopen(path, "wb");
+	if(ic){
+		fwrite(pspSaveIcon0, 1, sizeof(pspSaveIcon0), ic);
+		fclose(ic);
+	}
+
+	logf("savedata: slot %d stored (%d bytes)\n", slot+1, bytes);
+}
+
+// Legacy async savedata API kept as no-op stubs (saves write directly to files)
+bool pspSaveMemBegin(void) { return false; }
+bool pspSaveMemWrite(const void *, unsigned int) { return false; }
+void pspSaveMemDiscard(void) {}
+bool pspSavedataStoreAsync(int) { return false; }
+int pspSavedataPump(void) { return 0; }
 
 // called after the game wrote userfiles/GTAVCsfN.b (slot 0..7)
 void
 pspSavedataStore(int slot)
 {
-	finishAsync();
 	if(slot < 0 || slot >= NUM_SLOTS)
 		return;
 	char path[64];
 	localName(path, slot);
-	void *buf = memalign(64, MAX_SAVE_SIZE);
-	if(buf == NULL){
-		pspLog("savedata: no memory to store\n");
-		return;
-	}
-	int size;
-	if(readFile(path, buf, MAX_SAVE_SIZE, &size))
-		storeSlot(slot, buf, size);
-	free(buf);
+	storeSlotFromFile(slot, path);
 }
 
 // called after the game deleted a slot
@@ -440,70 +300,65 @@ pspSavedataDelete(int slot)
 {
 	if(slot < 0 || slot >= NUM_SLOTS)
 		return;
-	static SceUtilitySavedataParam p;
-	initParams(&p, SCE_UTILITY_SAVEDATA_AUTODELETE, slot);
-	int r = runUtility(&p);
-	logf("savedata: delete slot %d result %08x\n", slot+1, r);
+	char dir[64], path[96];
+	saveDir(dir, slot);
+	static const char *const files[3] = { SAVE_FILENAME, "PARAM.SFO", "ICON0.PNG" };
+	for(int i = 0; i < 3; i++){
+		sprintf(path, "%s/%s", dir, files[i]);
+		remove(path);
+	}
+	int r = rmdir(dir);
+	logf("savedata: delete slot %d result %d\n", slot+1, r);
 }
 
-// startup: SAVEDATA -> userfiles
+// startup: SAVEDATA -> userfiles (plus one-time PC save import)
 void
 pspSavedataSync(void)
 {
 	mkdir("userfiles", 0777);
 	bool migrated = fileExists(MIGRATED_MARK);
-	void *buf = memalign(64, MAX_SAVE_SIZE);
-	if(buf == NULL)
-		return;
+
 	// PC saves: GTAVCsfN.b copied from the PC into the "pc_saves" folder
 	// next to EBOOT.PBP go into slot N (replacing what's there), then the
 	// file is renamed to GTAVCsfN.b.imported so it's done only once
 	for(int slot = 0; slot < NUM_SLOTS; slot++){
-		char in[64], done[80];
+		char in[64], local[64], done[80];
 		sprintf(in, "pc_saves/GTAVCsf%d.b", slot+1);
-		int size;
-		if(!readFile(in, buf, MAX_SAVE_SIZE, &size))
+		if(!fileExists(in))
 			continue;
+		localName(local, slot);
+		int size = copyFile(in, local);
 		if(size < 1024 || size >= MAX_SAVE_SIZE){
 			logf("savedata: pc_saves slot %d has a strange size (%d bytes), skipped\n", slot+1, size);
 			continue;
 		}
-		if(storeSlot(slot, buf, size)){
-			logf("savedata: PC save imported into slot %d (%d bytes)\n", slot+1, size);
-			sprintf(done, "%s.imported", in);
-			remove(done);
-			rename(in, done);
-		}
+		storeSlotFromFile(slot, local);
+		logf("savedata: PC save imported into slot %d (%d bytes)\n", slot+1, size);
+		sprintf(done, "%s.imported", in);
+		remove(done);
+		rename(in, done);
 	}
+
 	for(int slot = 0; slot < NUM_SLOTS; slot++){
-		char path[64];
-		localName(path, slot);
-		static SceUtilitySavedataParam p;
-		initParams(&p, PSP_UTILITY_SAVEDATA_AUTOLOAD, slot);
-		p.dataBuf = buf;
-		p.dataBufSize = MAX_SAVE_SIZE;
-		int r = runUtility(&p);
-		if(r == 0 && p.dataSize > 0){
-			FILE *f = fopen(path, "wb");
-			if(f){
-				fwrite(buf, 1, p.dataSize, f);
-				fclose(f);
-			}
-			logf("savedata: slot %d loaded (%d bytes)\n", slot+1, (int)p.dataSize);
-		}else if(fileExists(path)){
+		char local[64], dir[64], bin[96];
+		localName(local, slot);
+		saveDir(dir, slot);
+		sprintf(bin, "%s/" SAVE_FILENAME, dir);
+		if(fileExists(bin)){
+			int bytes = copyFile(bin, local);
+			logf("savedata: slot %d loaded (%d bytes)\n", slot+1, bytes);
+		}else if(fileExists(local)){
 			if(migrated){
 				// deleted in the XMB
-				remove(path);
-				logf("savedata: slot %d gone, removed local copy (%08x)\n", slot+1, r);
+				remove(local);
+				logf("savedata: slot %d gone, removed local copy%.0d\n", slot+1, 0);
 			}else{
 				// first run with savedata support: move the old save over
-				int size;
-				if(readFile(path, buf, MAX_SAVE_SIZE, &size))
-					storeSlot(slot, buf, size);
+				storeSlotFromFile(slot, local);
 			}
 		}
 	}
-	free(buf);
+
 	FILE *f = fopen(MIGRATED_MARK, "w");
 	if(f){
 		fputs("saves are kept in PSP/SAVEDATA/" SAVE_GAMENAME "SLOTn\n", f);

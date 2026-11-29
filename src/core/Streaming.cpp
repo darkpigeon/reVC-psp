@@ -53,6 +53,38 @@ IsCarModelLoadedForTraffic(int32 mi)
 			return true;
 	return false;
 }
+
+// Streaming reload diagnostics (reported by psPrintMemory in psp.cpp)
+int32 pspStreamLoads;
+int32 pspStreamReloads[4];	// 0: other, 1: budget, 2: behind camera, 3: heap floor
+int32 pspStreamNoRoom;
+int32 pspRecentReloads[4];
+int32 pspNumRecentReloads;
+int32 pspUnloadReason;
+bool pspInMakeSpace;
+volatile int pspStreamingDepth;
+static uint16 pspUnloadedFrame[NUMSTREAMINFO];
+static uint16 pspLoadedFrame[NUMSTREAMINFO];
+static uint8 pspUnloadReasonFor[NUMSTREAMINFO];
+
+static void
+pspRecordStreamLoad(int32 id)
+{
+	if((uint32)id >= NUMSTREAMINFO)
+		return;
+	uint16 now = (uint16)CTimer::GetFrameCounter();
+	pspLoadedFrame[id] = now;
+	pspStreamLoads++;
+	if(pspUnloadedFrame[id] != 0){
+		uint16 diff = (uint16)(now - pspUnloadedFrame[id]);
+		if(diff < 300){
+			pspStreamReloads[pspUnloadReasonFor[id]]++;
+			if(pspNumRecentReloads < 4)
+				pspRecentReloads[pspNumRecentReloads++] = id;
+		}
+		pspUnloadedFrame[id] = 0;
+	}
+}
 #endif
 #include "ColStore.h"
 #include "DMAudio.h"
@@ -663,6 +695,9 @@ CStreaming::ConvertBufferToObject(int8 *buf, int32 streamId)
 		// streamed world/ped/car textures are drawn at half size on the
 		// 400x240 screen (not the radar map)
 		rw::psp::c3dShrinkTextures = strncmp(CTxdStore::GetTxdName(streamId - STREAM_OFFSET_TXD), "radar", 5) != 0;
+#elif defined(PSP_LITE)
+		// PSP-1000: downsample streamed world/ped/car textures >= 128px by 2x (keep radar full-res)
+		rw::psp::pspShrinkTextures = strncmp(CTxdStore::GetTxdName(streamId - STREAM_OFFSET_TXD), "radar", 5) != 0;
 #endif
 		if(ms_bLoadingBigModel || cdsize > 200){
 			success = CTxdStore::StartLoadTxd(streamId - STREAM_OFFSET_TXD, stream);
@@ -672,6 +707,8 @@ CStreaming::ConvertBufferToObject(int8 *buf, int32 streamId)
 		        success = CTxdStore::LoadTxd(streamId - STREAM_OFFSET_TXD, stream);
 #ifdef N3DS
 		rw::psp::c3dShrinkTextures = false;
+#elif defined(PSP_LITE)
+		rw::psp::pspShrinkTextures = false;
 #endif
 		POP_MEMID();
 		UpdateMemoryUsed();
@@ -738,6 +775,9 @@ CStreaming::ConvertBufferToObject(int8 *buf, int32 streamId)
 	// Mark objects as loaded
 	if(ms_aInfoForModel[streamId].m_loadState != STREAMSTATE_STARTED){
 		ms_aInfoForModel[streamId].m_loadState = STREAMSTATE_LOADED;
+#ifdef PSP
+		pspRecordStreamLoad(streamId);
+#endif
 #ifndef USE_CUSTOM_ALLOCATOR
 		ms_memoryUsed += ms_aInfoForModel[streamId].GetCdSize() * CDSTREAM_SECTOR_SIZE;
 #endif
@@ -768,6 +808,12 @@ CStreaming::FinishLoadingLargeFile(int8 *buf, int32 streamId)
 	uint32 startTime, endTime, timeDiff;
 	CBaseModelInfo *mi;
 	bool success;
+#ifdef PSP
+	struct StreamDepthGuard {
+		StreamDepthGuard() { pspStreamingDepth++; }
+		~StreamDepthGuard() { pspStreamingDepth--; }
+	} depthGuard;
+#endif
 
 	startTime = CTimer::GetCurrentTimeInCycles() / CTimer::GetCyclesPerMillisecond();
 
@@ -806,10 +852,14 @@ CStreaming::FinishLoadingLargeFile(int8 *buf, int32 streamId)
 		PUSH_MEMID(MEMID_STREAM_TEXUTRES);
 #ifdef N3DS
 		rw::psp::c3dShrinkTextures = strncmp(CTxdStore::GetTxdName(streamId - STREAM_OFFSET_TXD), "radar", 5) != 0;
+#elif defined(PSP_LITE)
+		rw::psp::pspShrinkTextures = strncmp(CTxdStore::GetTxdName(streamId - STREAM_OFFSET_TXD), "radar", 5) != 0;
 #endif
 		success = CTxdStore::FinishLoadTxd(streamId - STREAM_OFFSET_TXD, stream);
 #ifdef N3DS
 		rw::psp::c3dShrinkTextures = false;
+#elif defined(PSP_LITE)
+		rw::psp::pspShrinkTextures = false;
 #endif
 		POP_MEMID();
 		CTxdStore::RemoveRefWithoutDelete(streamId - STREAM_OFFSET_TXD);
@@ -820,6 +870,9 @@ CStreaming::FinishLoadingLargeFile(int8 *buf, int32 streamId)
 	RwStreamClose(stream, &mem);
 
 	ms_aInfoForModel[streamId].m_loadState = STREAMSTATE_LOADED;
+#ifdef PSP
+	pspRecordStreamLoad(streamId);
+#endif
 #ifndef USE_CUSTOM_ALLOCATOR
 	ms_memoryUsed += ms_aInfoForModel[streamId].GetCdSize() * CDSTREAM_SECTOR_SIZE;
 #endif
@@ -1180,6 +1233,13 @@ CStreaming::RemoveModel(int32 id)
 		return;
 
 	if(ms_aInfoForModel[id].m_loadState == STREAMSTATE_LOADED){
+#ifdef PSP
+		if((uint32)id < NUMSTREAMINFO){
+			uint16 now = (uint16)CTimer::GetFrameCounter();
+			pspUnloadedFrame[id] = now ? now : 1;
+			pspUnloadReasonFor[id] = (uint8)pspUnloadReason;
+		}
+#endif
 		if(id < STREAM_OFFSET_TXD)
 			CModelInfo::GetModelInfo(id)->DeleteRwObject();
 		else if(id >= STREAM_OFFSET_TXD && id < STREAM_OFFSET_COL)
@@ -2023,6 +2083,16 @@ CStreaming::LoadBigBuildingsWhenNeeded(void)
 
 	CTimer::Suspend();
 	CGame::currLevel = CTheZones::m_CurrLevel;
+#ifdef PSP
+	auto logIsland = [](const char *stage){
+		char b[128];
+		snprintf(b, sizeof(b), "island change to %d: %s (%d KB streamed)\n",
+			(int)CGame::currLevel, stage, (int)(ms_memoryUsed / 1024));
+		pspLog(b);
+		pspLogFlush();
+	};
+	logIsland("start");
+#endif
 	ISLAND_LOADING_IS(LOW)
 	{
 		DMAudio.SetEffectsFadeVol(0);
@@ -2033,11 +2103,20 @@ CStreaming::LoadBigBuildingsWhenNeeded(void)
 		RemoveUnusedBigBuildings(CGame::currLevel);
 		RemoveUnusedBuildings(CGame::currLevel);
 		RemoveUnusedModelsInLoadedList();
+#ifdef PSP
+		RemoveAllUnusedModels();
+#endif
 		CGame::TidyUpMemory(true, true);
+#ifdef PSP
+		logIsland("cleared");
+#endif
 	}
 	CReplay::EmptyReplayBuffer();
 	if(CGame::currLevel != LEVEL_GENERIC)
 		LoadSplash(GetLevelSplashScreen(CGame::currLevel));
+#ifdef PSP
+	logIsland("splash loaded");
+#endif
 
 	ISLAND_LOADING_IS(LOW)
 		CStreaming::RequestBigBuildings(CGame::currLevel, TheCamera.GetPosition());
@@ -2049,9 +2128,15 @@ CStreaming::LoadBigBuildingsWhenNeeded(void)
 #endif
 
 	CStreaming::LoadAllRequestedModels(false);
+#ifdef PSP
+	logIsland("island loaded");
+#endif
 
 	CGame::TidyUpMemory(true, true);
 	CTimer::Resume();
+#ifdef PSP
+	logIsland("done");
+#endif
 
 	ISLAND_LOADING_IS(LOW)
 		DMAudio.SetEffectsFadeVol(127);
@@ -3209,11 +3294,28 @@ CStreaming::MakeSpaceFor(int32 size)
 	}
 #undef MB
 #endif
+#ifdef PSP
+	pspInMakeSpace = true;
+	int32 prevReason = pspUnloadReason;
+	pspUnloadReason = 1;
+#endif
 	while(ms_memoryUsed >= ms_memoryAvailable - size)
 		if(!RemoveLeastUsedModel(STREAMFLAGS_20)){
+#ifdef PSP
+			pspUnloadReason = 2;
 			DeleteRwObjectsBehindCamera(ms_memoryAvailable - size);
+			pspStreamNoRoom++;
+			pspUnloadReason = prevReason;
+			pspInMakeSpace = false;
+#else
+			DeleteRwObjectsBehindCamera(ms_memoryAvailable - size);
+#endif
 			return;
 		}
+#ifdef PSP
+	pspUnloadReason = prevReason;
+	pspInMakeSpace = false;
+#endif
 }
 
 void
@@ -3231,6 +3333,18 @@ CStreaming::LoadScene(const CVector &pos)
 	}
 	CRenderer::m_loadingPriority = false;
 	DeleteAllRwObjects();
+#ifdef PSP
+	{
+		int freeBefore = pspFreeHeapKB();
+		RemoveAllUnusedModels();
+		while(RemoveLeastUsedModel(0))
+			;
+		pspCutscenePoolReset();
+		char b[96];
+		snprintf(b, sizeof(b), "load scene: %d KB free, was %d KB\n", pspFreeHeapKB(), freeBefore);
+		pspLog(b);
+	}
+#endif
 	if(level == LEVEL_GENERIC)
 		level = CGame::currLevel;
 	CGame::currLevel = level;

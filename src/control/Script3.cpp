@@ -1310,7 +1310,14 @@ int8 CRunningScript::ProcessCommands600To699(int32 command)
 	*/
 	case COMMAND_CREATE_OBJECT_NO_OFFSET:
 	{
+#ifdef PSP
+		uint32 savedIp = m_nIp - 2;
+#endif
 		CollectParameters(&m_nIp, 4);
+#ifdef PSP
+		if (WaitForModel(ScriptParams[0], savedIp))
+			return 1;
+#endif
 		int mi = ScriptParams[0] >= 0 ? ScriptParams[0] : CTheScripts::UsedObjectArray[-ScriptParams[0]].index;
 		CObject* pObj = new CObject(mi, false);
 ;		pObj->ObjectCreatedBy = MISSION_OBJECT;
