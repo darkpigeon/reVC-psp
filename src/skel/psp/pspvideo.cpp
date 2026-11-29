@@ -70,6 +70,19 @@ vidReadMore(plm_buffer_t *buf, int needBytes)
 	}
 }
 
+static int
+vidCaseCmp(const char *a, const char *b)
+{
+	while(*a && *b){
+		int ca = (unsigned char)*a++;
+		int cb = (unsigned char)*b++;
+		if(ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+		if(cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+		if(ca != cb) return ca - cb;
+	}
+	return (unsigned char)*a - (unsigned char)*b;
+}
+
 bool
 pspVideoOpen(const char *name)
 {
@@ -88,7 +101,7 @@ pspVideoOpen(const char *name)
 	char line[64], entry[32];
 	int frames = 0;
 	while(fgets(line, sizeof(line), lf)){
-		if(sscanf(line, "%31s %d", entry, &frames) == 2 && strcasecmp(entry, name) == 0){
+		if(sscanf(line, "%31s %d", entry, &frames) == 2 && vidCaseCmp(entry, name) == 0){
 			listFrames = frames;
 			break;
 		}

@@ -3498,6 +3498,19 @@ logSystemLoad(void)
 #endif
 }
 
+static int
+asciiCaseCmp(const char *a, const char *b)
+{
+	while(*a && *b){
+		int ca = (unsigned char)*a++;
+		int cb = (unsigned char)*b++;
+		if(ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+		if(cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+		if(ca != cb) return ca - cb;
+	}
+	return (unsigned char)*a - (unsigned char)*b;
+}
+
 static void
 checkImgArchive(const char *dirPath, const char *imgPath)
 {
@@ -3521,10 +3534,10 @@ checkImgArchive(const char *dirPath, const char *imgPath)
 			const char *nm = entries[i].name;
 			int len = strlen(nm);
 			uint32 expect = 0;
-			if(len > 4 && strcasecmp(nm + len - 4, ".txd") == 0) expect = 0x16;
-			else if(len > 4 && strcasecmp(nm + len - 4, ".dff") == 0) expect = 0x10;
-			else if(len > 4 && strcasecmp(nm + len - 4, ".col") == 0) expect = 0x4C4C4F43u; // "COLL"
-			else if(len > 4 && strcasecmp(nm + len - 4, ".ifp") == 0) expect = 0x33504E41u; // "ANP3"
+			if(len > 4 && asciiCaseCmp(nm + len - 4, ".txd") == 0) expect = 0x16;
+			else if(len > 4 && asciiCaseCmp(nm + len - 4, ".dff") == 0) expect = 0x10;
+			else if(len > 4 && asciiCaseCmp(nm + len - 4, ".col") == 0) expect = 0x4C4C4F43u; // "COLL"
+			else if(len > 4 && asciiCaseCmp(nm + len - 4, ".ifp") == 0) expect = 0x33504E41u; // "ANP3"
 			else continue;
 			checked++;
 			if(entries[i].offset + entries[i].size > imgSectors){

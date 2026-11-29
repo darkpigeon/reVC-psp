@@ -3640,12 +3640,12 @@ CMenuManager::Process(void)
 
 	InitialiseChangedLanguageSettings();
 
-#if defined(PSP) && !defined(N3DS)
+#if 0 // Direct filesystem savedata uses the in-game 8-slot save/load menu (4 MB volatile RAM is borrowed)
 	if (!m_bMenuActive)
 		pspDialogShown = false;	// the next save/load screen may open again
 #endif
 	if (m_bMenuActive) {
-#if defined(PSP) && !defined(N3DS)
+#if 0 // Direct filesystem savedata uses the in-game 8-slot save/load menu (4 MB volatile RAM is borrowed)
 		// saving and loading go through the PSP's own save screens; once
 		// one was shown the menu closes (or moves on) below, it must not
 		// open again while that happens

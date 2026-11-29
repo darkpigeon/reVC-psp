@@ -276,7 +276,10 @@ storeSlotFromFile(int slot, const char *srcPath)
 	logf("savedata: slot %d stored (%d bytes)\n", slot+1, bytes);
 }
 
-// Legacy async savedata API kept as no-op stubs (saves write directly to files)
+// Legacy async & utility dialog savedata API kept as stubs (saves write directly to files)
+int pspSaveDialogAuto;
+int pspSaveDialogSave(const char *) { return -1; }
+int pspSaveDialogLoad(void) { return -1; }
 bool pspSaveMemBegin(void) { return false; }
 bool pspSaveMemWrite(const void *, unsigned int) { return false; }
 void pspSaveMemDiscard(void) {}
