@@ -19,6 +19,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -1765,6 +1766,7 @@ psPrintMemory(const char *where)
 #ifndef N3DS
 	// Streamer held-model breakdown and reload reasons
 	{
+		extern char *GetObjectName(int streamId);
 		extern int32 pspStreamLoads, pspStreamReloads[4], pspStreamNoRoom;
 		extern int32 pspRecentReloads[4], pspNumRecentReloads;
 		int heldCount = 0, heldKB = 0, pinnedCount = 0, pinnedKB = 0;
@@ -1801,7 +1803,7 @@ psPrintMemory(const char *where)
 			char *p = line;
 			p += snprintf(p, sizeof(line), "memory: biggest held:");
 			for(int k = 0; k < topN && p - line < (int)sizeof(line) - 32; k++)
-				p += snprintf(p, sizeof(line) - (p - line), " %s %dKB", CStreaming::GetObjectName(topIds[k]), topKB[k]);
+				p += snprintf(p, sizeof(line) - (p - line), " %s %dKB", GetObjectName(topIds[k]), topKB[k]);
 			strcpy(p, "\n");
 			pspLog(line);
 		}
@@ -1812,7 +1814,7 @@ psPrintMemory(const char *where)
 				(int)pspStreamLoads, totalReloads, (int)pspStreamReloads[1], (int)pspStreamReloads[2],
 				(int)pspStreamReloads[3], (int)pspStreamReloads[0]);
 			for(int k = 0; k < pspNumRecentReloads && p - line < (int)sizeof(line) - 32; k++)
-				p += snprintf(p, sizeof(line) - (p - line), " %s", CStreaming::GetObjectName(pspRecentReloads[k]));
+				p += snprintf(p, sizeof(line) - (p - line), " %s", GetObjectName(pspRecentReloads[k]));
 			strcpy(p, "\n");
 			pspLog(line);
 			pspStreamLoads = 0;
@@ -2042,6 +2044,11 @@ pspCheckParticleTextures(void)
 }
 
 int pspShotCountdown;	// cheat menu "Take screenshot": frames until the picture is saved
+void
+pspTakeScreenshot(void)
+{
+	keyShotPending = 1;
+}
 static void
 pspTestShots(void)
 	{

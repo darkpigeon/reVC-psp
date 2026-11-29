@@ -86,6 +86,7 @@ Raster *convertForeignRaster(Raster *ras, int32 maxSize);
 Raster *rasterFromImageEx(Image *img, int32 maxSize, bool32 palettize, int32 numLevels);
 extern int32 maxTextureSize;	// default limit for runtime conversion
 extern float32 sharpenAmount;	// unsharp mask strength after downscaling (0 = off)
+extern bool32 pspShrinkTextures;	// PSP-1000: halve streamed textures >= 128px
 
 // helpers shared with tools
 void swizzle(uint8 *out, const uint8 *in, uint32 widthBytes, uint32 height);

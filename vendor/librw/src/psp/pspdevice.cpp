@@ -2093,7 +2093,7 @@ drawYuvPass(const uint8 *plane, int32 w, int32 h, int32 stride, const uint32 *cl
 	int32 tw = 1, th = 1;
 	while(tw < w && tw < 512) tw <<= 1;
 	while(th < h && th < 512) th <<= 1;
-	YuvSpriteVert *v = (YuvSpriteVert*)getMemory(2 * sizeof(YuvSpriteVert));
+	YuvSpriteVert *v = (YuvSpriteVert*)allocFrameMemory(2 * sizeof(YuvSpriteVert));
 	if(v == nil)
 		return;
 	v[0].u = 0; v[0].v = 0; v[0].x = (int16)dx;      v[0].y = (int16)dy;      v[0].z = 0;

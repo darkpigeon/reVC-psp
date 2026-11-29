@@ -49,6 +49,8 @@ void pspLog(const char *s);
 void pspLogFlush(void);
 void pspLogMemStats(void);
 int pspFreeHeapKB(void);
+int pspLargestFreeKB(int capKB);
+void pspTakeScreenshot(void);
 void pspDrainDeferredFrees(void);
 
 // 4 MB volatile spare memory & 320 KB text sub-arena
