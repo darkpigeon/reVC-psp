@@ -270,12 +270,13 @@ static const PspTune pspTuneDefaults = {
 	0,	// motionBlur: off on the 3DS (its copy of the picture came out shifted)
 };
 #elif defined(PSP_LITE)
-// PSP-1000 (32 MB): very short draw distance, few people and cars, no music
+// PSP-1000 (32 MB): auto quality keeps the frame time and memory in check,
+// so the defaults go as far as the PSP-2000/3000 ones
 static const PspTune pspTuneDefaults = {
-	120.0f,	// drawDistance
-	0.45f,	// lodScale
-	0.25f,	// pedDensity
-	0.25f,	// carDensity
+	800.0f,	// drawDistance (the furthest; auto quality decides)
+	0.6f,	// lodScale
+	0.85f,	// pedDensity
+	0.85f,	// carDensity
 	0,	// shadows
 	0,	// particles
 	0,	// detailWater
@@ -284,14 +285,14 @@ static const PspTune pspTuneDefaults = {
 	0,	// carReflections
 	0.0f,	// groundFix: the split polygons cost memory the PSP-1000 doesn't have
 	1,	// audio
-	0,	// music
-	512,	// sfxCacheKB
+	1,	// music
+	1024,	// sfxCacheKB
 	1.25f,	// nearClip
 	6,	// roadDepthBias
 	3,	// decalDepthBias
 	16000,	// audioRate
 	1,	// autoQuality
-	90.0f,	// minDrawDistance
+	400.0f,	// minDrawDistance
 	30,	// fpsTarget
 	1,	// halfRateHud
 	1,	// fpsCounter
@@ -342,9 +343,10 @@ int
 pspStreamingBudget(void)
 {
 #ifdef PSP_LITE
-	// what's left after the fixed game data (about 7.2 MB in game), the free
-	// memory the memory guard keeps, its reserve and the sound effects cache
-	int budget = (pspHeapTotalKB - 7200 - 1536 - 512) * 1024;
+	// what's left after the fixed game data and the memory guard's reserve
+	// (6524 KB together), the free memory the memory guard keeps and the
+	// sound effects cache
+	int budget = (pspHeapTotalKB - 6524 - 1536) * 1024;
 	if(pspTune.audio)
 		budget -= pspTune.sfxCacheKB * 1024;
 #else
@@ -546,14 +548,13 @@ pspLoadTune(void)
 	// version (longer distance, more people, ground fix, music) runs it out of
 	// memory in the first cutscene. Keep everything within what fits.
 	#define LITE_MAX(field, max) if(pspTune.field > (max)){ pspTune.field = (max); limited = true; }
-	LITE_MAX(drawDistance, 150.0f);
-	LITE_MAX(minDrawDistance, 100.0f);
-	LITE_MAX(lodScale, 0.5f);
-	LITE_MAX(pedDensity, 0.35f);
-	LITE_MAX(carDensity, 0.35f);
+	LITE_MAX(drawDistance, 800.0f);
+	LITE_MAX(minDrawDistance, 400.0f);
+	LITE_MAX(lodScale, 0.6f);
+	LITE_MAX(pedDensity, 1.0f);
+	LITE_MAX(carDensity, 1.0f);
 	LITE_MAX(groundFix, 0.0f);
-	LITE_MAX(sfxCacheKB, 768);
-	LITE_MAX(music, 0);
+	LITE_MAX(sfxCacheKB, 1536);
 	LITE_MAX(shadows, 1);
 	LITE_MAX(particles, 0);
 	LITE_MAX(detailWater, 0);
