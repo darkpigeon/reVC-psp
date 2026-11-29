@@ -272,10 +272,10 @@ static const PspTune pspTuneDefaults = {
 #elif defined(PSP_LITE)
 // PSP-1000 (32 MB): very short draw distance, few people and cars, no music
 static const PspTune pspTuneDefaults = {
-	120.0f,	// drawDistance
-	0.45f,	// lodScale
-	0.25f,	// pedDensity
-	0.25f,	// carDensity
+	240.0f,	// drawDistance
+	0.6f,	// lodScale
+	0.5f,	// pedDensity
+	0.5f,	// carDensity
 	0,	// shadows
 	0,	// particles
 	0,	// detailWater
@@ -285,13 +285,13 @@ static const PspTune pspTuneDefaults = {
 	0.0f,	// groundFix: the split polygons cost memory the PSP-1000 doesn't have
 	1,	// audio
 	0,	// music
-	512,	// sfxCacheKB
+	1024,	// sfxCacheKB
 	1.25f,	// nearClip
 	6,	// roadDepthBias
 	3,	// decalDepthBias
 	16000,	// audioRate
 	1,	// autoQuality
-	90.0f,	// minDrawDistance
+	120.0f,	// minDrawDistance
 	30,	// fpsTarget
 	1,	// halfRateHud
 	1,	// fpsCounter
