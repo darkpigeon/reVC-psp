@@ -47,10 +47,13 @@ enum {
 	MAXLEVELS = 8
 };
 
+struct SharedTexData;
+
 struct PspRaster
 {
 	uint8 *data;		// one allocation for all levels, 16 byte aligned
 	uint32 *palette;	// CLUT, 8888, 16 byte aligned (16 or 256 entries)
+	SharedTexData *shared;	// deduplicated shared texture payload (psp.cpp)
 	uint32 levelOffset[MAXLEVELS];
 	uint16 levelWidth[MAXLEVELS];	// power of two, as given to the GE
 	uint16 levelHeight[MAXLEVELS];
