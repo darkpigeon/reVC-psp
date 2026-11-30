@@ -448,6 +448,7 @@ pspLoadTune(void)
 #ifndef N3DS
 			else if(strcmp(key, "cpu_clip") == 0){ rw::psp::clipEnabled = (int)val; found--; }	// testing aid
 			else if(strcmp(key, "bake") == 0){ rw::psp::bakeEnabled = (int)val; found--; }	// testing aid: recorded building commands
+			else if(strcmp(key, "compact_vertices") == 0){ rw::psp::compactVertices = (int)val; found--; }	// testing aid: 16 bit world vertices
 #endif
 			else if(strcmp(key, "car_reflections") == 0) pspTune.carReflections = (int)val;
 			else if(strcmp(key, "audio") == 0) pspTune.audio = (int)val;
@@ -1862,6 +1863,12 @@ psCameraShowRaster(RwCamera *camera)
 			if(rp::t4Expanded != lastT4){
 				lastT4 = rp::t4Expanded;
 				debug("TEX 4 bit textures made 8 bit: %d, kept (opaque or mipmapped): %d\n", (int)rp::t4Expanded, (int)rp::t4Kept);
+			}
+			static uint32 lastCompact = ~0u;
+			if(rp::compactStats[0] + rp::compactStats[1] != lastCompact){
+				lastCompact = rp::compactStats[0] + rp::compactStats[1];
+				debug("VTX compact: %u models with 16 bit positions, %u with 16 bit UVs, %u KB of vertices saved so far\n",
+					(unsigned)rp::compactStats[0], (unsigned)rp::compactStats[1], (unsigned)(rp::compactStats[2]/1024));
 			}
 			static uint32 lastShared = ~0u;
 			if(rp::sharedTexHits != lastShared){

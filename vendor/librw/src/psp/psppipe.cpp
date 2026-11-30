@@ -449,6 +449,11 @@ struct VertLayout
 	uint32 stride;
 	int32 offWeights, offUV, offColor, offNormal, offPos;
 	uint32 vtype;
+	// compact formats (chooseCompact)
+	bool compactPos, compactUV;
+	float32 posStep;	// model units per step of a 16 bit position
+	V3d posCenter;
+	float32 uvOffset[2], uvRange[2];
 };
 
 static uint32
@@ -457,11 +462,94 @@ alignUp(uint32 x, uint32 a)
 	return (x + a-1) & ~(a-1);
 }
 
+//
+// Compact vertex formats, from the Dreamcast port (dca3 stores positions
+// as 16 bit values relative to each meshlet's centre and radius). The GE
+// reads 16 bit positions and UVs itself, as fixed point fractions: a
+// position q is q/32768, a UV q/32768 times the texture scale plus the
+// texture offset. So nothing is decoded on the CPU:
+//  - positions: q = (p - centre)/step; the world matrix gets the centre and
+//    32768*step folded in (setAtomicWorldMatrix). Only for models without
+//    normals: the scale in the matrix would scale the normals the lighting
+//    uses too. That's the prelit world geometry, most of the map. Lit ones
+//    get the ambient only (disableDiffuseLights), as on the PC where a
+//    missing normal is zero and the directional lights add nothing. And only
+//    up to POS_MAX_EXTENT from the centre (steps of 2 mm at most, about the
+//    GE's own matrix precision there): neighbouring models quantize their
+//    shared edges separately, bigger steps could open gaps at the seams.
+//  - UVs, for models without normals: q = (uv - offset)/range*32767, kept to
+//    0..32767 so they read the same whether the GE takes 16 bit UVs as
+//    signed or unsigned; sceGuTexScale/Offset turn them back around the
+//    draw (beginCompactUV). Only when the UVs span at most UV_MAX_RANGE:
+//    the step is range/32767, 1/8 texel of a 256 texture at 16.
+// A textured prelit vertex goes from 24 to 16 bytes (20 with only one of
+// the two), an untextured one from 16 to 12. The CPU clipping and the cell grid decode positions with
+// vertexPos. compact_vertices = 0 in psp_settings.txt turns it off.
+//
+int32 compactVertices = 1;
+uint32 compactStats[3];	// models with 16 bit positions, with 16 bit UVs, vertex bytes saved (log)
+enum { UV_MAX_RANGE = 16, POS_MAX_EXTENT = 64 };
+
 static void
-makeLayout(VertLayout *l, Geometry *geo, int32 numWeights)
+chooseCompact(VertLayout *l, Geometry *geo, int32 numWeights, bool allow)
 {
-	uint32 off = 0;
-	l->vtype = GU_VERTEX_32BITF | GU_TRANSFORM_3D;
+	l->compactPos = l->compactUV = false;
+	l->posStep = 1.0f;
+	l->posCenter.x = l->posCenter.y = l->posCenter.z = 0.0f;
+	l->uvOffset[0] = l->uvOffset[1] = 0.0f;
+	l->uvRange[0] = l->uvRange[1] = 1.0f;
+	if(!allow || !compactVertices || numWeights || (geo->flags & Geometry::NORMALS) ||
+	   geo->numMorphTargets != 1 || geo->numVertices <= 0)
+		return;
+	const V3d *v = geo->morphTargets[0].vertices;
+	if(v == nil)
+		return;
+	V3d mn = v[0], mx = v[0];
+	for(int32 i = 1; i < geo->numVertices; i++){
+		if(v[i].x < mn.x) mn.x = v[i].x; if(v[i].x > mx.x) mx.x = v[i].x;
+		if(v[i].y < mn.y) mn.y = v[i].y; if(v[i].y > mx.y) mx.y = v[i].y;
+		if(v[i].z < mn.z) mn.z = v[i].z; if(v[i].z > mx.z) mx.z = v[i].z;
+	}
+	float32 ext = mx.x - mn.x;
+	if(mx.y - mn.y > ext) ext = mx.y - mn.y;
+	if(mx.z - mn.z > ext) ext = mx.z - mn.z;
+	ext *= 0.5f;
+	if(ext <= POS_MAX_EXTENT){	// (false for NaN)
+		if(ext < 0.001f)
+			ext = 0.001f;
+		l->posCenter.x = (mn.x + mx.x)*0.5f;
+		l->posCenter.y = (mn.y + mx.y)*0.5f;
+		l->posCenter.z = (mn.z + mx.z)*0.5f;
+		l->posStep = ext/32767.0f;
+		l->compactPos = true;
+	}
+
+	if(geo->numTexCoordSets > 0 && geo->texCoords[0]){
+		const TexCoords *tc = geo->texCoords[0];
+		float32 u0 = tc[0].u, u1 = tc[0].u, v0 = tc[0].v, v1 = tc[0].v;
+		for(int32 i = 1; i < geo->numVertices; i++){
+			if(tc[i].u < u0) u0 = tc[i].u; if(tc[i].u > u1) u1 = tc[i].u;
+			if(tc[i].v < v0) v0 = tc[i].v; if(tc[i].v > v1) v1 = tc[i].v;
+		}
+		if(u1 - u0 <= UV_MAX_RANGE && v1 - v0 <= UV_MAX_RANGE){
+			l->compactUV = true;
+			l->uvOffset[0] = u0;
+			l->uvOffset[1] = v0;
+			l->uvRange[0] = u1 - u0 > 0.0f ? u1 - u0 : 1.0f;
+			l->uvRange[1] = v1 - v0 > 0.0f ? v1 - v0 : 1.0f;
+		}
+	}
+}
+
+// The GE works out the vertex size from the vertex type itself: every
+// element aligned to the size of its components, the whole vertex to the
+// biggest of those. The layout has to match that exactly.
+static void
+makeLayout(VertLayout *l, Geometry *geo, int32 numWeights, bool allowCompact = true)
+{
+	chooseCompact(l, geo, numWeights, allowCompact);
+	uint32 off = 0, biggest = 1;
+	l->vtype = (l->compactPos ? GU_VERTEX_16BIT : GU_VERTEX_32BITF) | GU_TRANSFORM_3D;
 	l->offWeights = l->offUV = l->offColor = l->offNormal = -1;
 	if(numWeights){
 		l->offWeights = off;
@@ -469,15 +557,18 @@ makeLayout(VertLayout *l, Geometry *geo, int32 numWeights)
 		l->vtype |= GU_WEIGHTS(numWeights) | GU_WEIGHT_8BIT;
 	}
 	if(geo->numTexCoordSets > 0){
-		off = alignUp(off, 4);
+		uint32 sz = l->compactUV ? 2 : 4;
+		off = alignUp(off, sz);
 		l->offUV = off;
-		off += 8;
-		l->vtype |= GU_TEXTURE_32BITF;
+		off += 2*sz;
+		if(sz > biggest) biggest = sz;
+		l->vtype |= l->compactUV ? GU_TEXTURE_16BIT : GU_TEXTURE_32BITF;
 	}
 	if(geo->flags & Geometry::PRELIT){
 		off = alignUp(off, 4);
 		l->offColor = off;
 		off += 4;
+		biggest = 4;
 		l->vtype |= GU_COLOR_8888;
 	}
 	if(geo->flags & Geometry::NORMALS){
@@ -485,10 +576,64 @@ makeLayout(VertLayout *l, Geometry *geo, int32 numWeights)
 		off += 3;
 		l->vtype |= GU_NORMAL_8BIT;
 	}
-	off = alignUp(off, 4);
+	uint32 psz = l->compactPos ? 2 : 4;
+	off = alignUp(off, psz);
 	l->offPos = off;
-	off += 12;
-	l->stride = alignUp(off, 4);
+	off += 3*psz;
+	if(psz > biggest) biggest = psz;
+	l->stride = alignUp(off, biggest);
+}
+
+// what the drawing, clipping and splitting need to know about the layout
+static void
+applyLayout(InstanceDataHeader *header, const VertLayout *l)
+{
+	header->stride = l->stride;
+	header->vertexType = l->vtype | GU_INDEX_16BIT;
+	header->offUV = l->offUV;
+	header->offColor = l->offColor;
+	header->offNormal = l->offNormal;
+	header->offPos = l->offPos;
+	header->compactPos = l->compactPos;
+	header->compactUV = l->compactUV;
+	header->posStep = l->posStep;
+	header->posCenter = l->posCenter;
+	header->uvOffset[0] = l->uvOffset[0];
+	header->uvOffset[1] = l->uvOffset[1];
+	header->uvRange[0] = l->uvRange[0];
+	header->uvRange[1] = l->uvRange[1];
+}
+
+static inline int16
+packPos(float32 v, float32 centre, float32 step)
+{
+	float32 q = floorf((v - centre)/step + 0.5f);
+	if(q > 32767.0f) q = 32767.0f;
+	if(q < -32767.0f) q = -32767.0f;
+	return (int16)q;
+}
+
+static inline uint16
+packUV(float32 u, float32 offset, float32 range)
+{
+	float32 q = floorf((u - offset)/range*32767.0f + 0.5f);
+	if(q > 32767.0f) q = 32767.0f;
+	if(q < 0.0f) q = 0.0f;
+	return (uint16)q;
+}
+
+// model space position of vertex i (decodes compact positions into tmp)
+static inline const float32*
+vertexPos(const InstanceDataHeader *header, uint32 i, float32 *tmp)
+{
+	const uint8 *v = header->vertexBuffer + i*header->stride + header->offPos;
+	if(!header->compactPos)
+		return (const float32*)v;
+	const int16 *q = (const int16*)v;
+	tmp[0] = header->posCenter.x + q[0]*header->posStep;
+	tmp[1] = header->posCenter.y + q[1]*header->posStep;
+	tmp[2] = header->posCenter.z + q[2]*header->posStep;
+	return tmp;
 }
 
 static inline int8
@@ -500,31 +645,49 @@ packNormal(float f)
 	return (int8)i;
 }
 
+// one vertex in the layout (uv, col, nrm may be nil when the layout has none)
 static void
-writeVertex(uint8 *dst, VertLayout *l, Geometry *geo, int32 i)
+encodeVertex(uint8 *dst, const VertLayout *l, const V3d *pos, const TexCoords *tc, const RGBA *c, const V3d *n)
 {
 	if(l->offUV >= 0){
-		TexCoords *tc = &geo->texCoords[0][i];
-		float *uv = (float*)(dst + l->offUV);
-		uv[0] = tc->u;
-		uv[1] = tc->v;
+		if(l->compactUV){
+			uint16 *uv = (uint16*)(dst + l->offUV);
+			uv[0] = packUV(tc->u, l->uvOffset[0], l->uvRange[0]);
+			uv[1] = packUV(tc->v, l->uvOffset[1], l->uvRange[1]);
+		}else{
+			float *uv = (float*)(dst + l->offUV);
+			uv[0] = tc->u;
+			uv[1] = tc->v;
+		}
 	}
-	if(l->offColor >= 0){
-		RGBA *c = &geo->colors[i];
+	if(l->offColor >= 0)
 		*(uint32*)(dst + l->offColor) = c->red | c->green<<8 | c->blue<<16 | (uint32)c->alpha<<24;
-	}
 	if(l->offNormal >= 0){
-		V3d *n = &geo->morphTargets[0].normals[i];
 		int8 *pn = (int8*)(dst + l->offNormal);
 		pn[0] = packNormal(n->x);
 		pn[1] = packNormal(n->y);
 		pn[2] = packNormal(n->z);
 	}
-	V3d *v = &geo->morphTargets[0].vertices[i];
-	float *p = (float*)(dst + l->offPos);
-	p[0] = v->x;
-	p[1] = v->y;
-	p[2] = v->z;
+	if(l->compactPos){
+		int16 *p = (int16*)(dst + l->offPos);
+		p[0] = packPos(pos->x, l->posCenter.x, l->posStep);
+		p[1] = packPos(pos->y, l->posCenter.y, l->posStep);
+		p[2] = packPos(pos->z, l->posCenter.z, l->posStep);
+	}else{
+		float *p = (float*)(dst + l->offPos);
+		p[0] = pos->x;
+		p[1] = pos->y;
+		p[2] = pos->z;
+	}
+}
+
+static void
+writeVertex(uint8 *dst, VertLayout *l, Geometry *geo, int32 i)
+{
+	encodeVertex(dst, l, &geo->morphTargets[0].vertices[i],
+		l->offUV >= 0 ? &geo->texCoords[0][i] : nil,
+		l->offColor >= 0 ? &geo->colors[i] : nil,
+		l->offNormal >= 0 ? &geo->morphTargets[0].normals[i] : nil);
 }
 
 //
@@ -542,23 +705,7 @@ struct TessVert
 static void
 writeTessVertex(uint8 *dst, VertLayout *l, TessVert *v)
 {
-	if(l->offUV >= 0){
-		float *uv = (float*)(dst + l->offUV);
-		uv[0] = v->uv.u;
-		uv[1] = v->uv.v;
-	}
-	if(l->offColor >= 0)
-		*(uint32*)(dst + l->offColor) = v->col.red | v->col.green<<8 | v->col.blue<<16 | (uint32)v->col.alpha<<24;
-	if(l->offNormal >= 0){
-		int8 *pn = (int8*)(dst + l->offNormal);
-		pn[0] = packNormal(v->nrm.x);
-		pn[1] = packNormal(v->nrm.y);
-		pn[2] = packNormal(v->nrm.z);
-	}
-	float *p = (float*)(dst + l->offPos);
-	p[0] = v->pos.x;
-	p[1] = v->pos.y;
-	p[2] = v->pos.z;
+	encodeVertex(dst, l, &v->pos, &v->uv, &v->col, &v->nrm);
 }
 
 struct TessBuilder
@@ -818,8 +965,7 @@ tessTry(rw::ObjPipeline *rwpipe, Geometry *geo, float32 maxEdge, bool *tooBig)
 		header->tessIndexBuffer = tessIdx;
 		memcpy(header->tessIndexBuffer, b.idx, b.numIdx*2);
 
-		header->stride = l.stride;
-		header->vertexType = l.vtype | GU_INDEX_16BIT;
+		applyLayout(header, &l);
 		header->vertexBuffer = tessVerts;
 		for(uint32 i = 0; i < b.numVerts; i++)
 			writeTessVertex(header->vertexBuffer + i*l.stride, &l, &b.verts[i]);
@@ -859,13 +1005,13 @@ buildChunks(InstanceDataHeader *header)
 {
 	if(header->chunks || header->numMeshes == 0)
 		return;
-	if((header->vertexType & (GU_VERTEX_BITS|GU_WEIGHTS_BITS)) != GU_VERTEX_32BITF)
+	if((header->vertexType & GU_WEIGHTS_BITS) ||
+	   ((header->vertexType & GU_VERTEX_BITS) != GU_VERTEX_32BITF && (header->vertexType & GU_VERTEX_BITS) != GU_VERTEX_16BIT))
 		return;
 	bool haveList = header->tessIndexBuffer != nil;
 	bool strip = header->primType == GU_TRIANGLE_STRIP;
-	uint32 stride = header->stride;
-	const uint8 *vb = header->vertexBuffer + stride - 12;
-#define POS(i) ((const float32*)(vb + (i)*stride))
+	float32 posTmp[3][3];
+#define POS(i) vertexPos(header, (i), posTmp[0])
 	// triangles per mesh
 	uint32 totalTris = 0;
 	InstanceData *inst = header->inst;
@@ -943,7 +1089,8 @@ buildChunks(InstanceDataHeader *header)
 		memset(count, 0, sizeof(count));
 		for(uint32 t = 0; t < nt; t++){
 			const uint16 *tri = &list[i0 + t*3];
-			const float32 *a = POS(tri[0]), *b = POS(tri[1]), *c = POS(tri[2]);
+			// (three at once: each decodes into its own buffer)
+			const float32 *a = vertexPos(header, tri[0], posTmp[0]), *b = vertexPos(header, tri[1], posTmp[1]), *c = vertexPos(header, tri[2], posTmp[2]);
 			float32 cx = (a[0] + b[0] + c[0])*(1.0f/3.0f), cy = (a[1] + b[1] + c[1])*(1.0f/3.0f);
 			int32 gx = (int32)((cx - minx)/cell), gy = (int32)((cy - miny)/cell);
 			if(gx < 0) gx = 0; if(gx >= w) gx = w-1;
@@ -1046,10 +1193,24 @@ defaultInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 {
 	VertLayout l;
 	makeLayout(&l, geo, 0);
+	if(reinstance && (l.stride != header->stride || (l.vtype | GU_INDEX_16BIT) != header->vertexType)){
+		// (a locked geometry whose UVs left the compact range): new buffer;
+		// the recorded draws hold the old address
+		geFree16(header->vertexBuffer);
+		header->vertexBuffer = nil;
+		bakeInvalidate();
+		reinstance = 0;
+	}
+	applyLayout(header, &l);
 	if(!reinstance){
-		header->stride = l.stride;
-		header->vertexType = l.vtype | GU_INDEX_16BIT;
 		header->vertexBuffer = (uint8*)malloc16(header->totalNumVertex*l.stride);
+		if(l.compactPos || l.compactUV){
+			VertLayout fl;
+			makeLayout(&fl, geo, 0, false);
+			compactStats[0] += l.compactPos;
+			compactStats[1] += l.compactUV;
+			compactStats[2] += (fl.stride - l.stride)*header->totalNumVertex;
+		}
 	}
 	uint8 *verts = header->vertexBuffer;
 	for(uint32 i = 0; i < header->totalNumVertex; i++)
@@ -1186,8 +1347,8 @@ clipSetup(Atomic *atomic)
 		return;
 	Geometry *geo = atomic->geometry;
 	InstanceDataHeader *header = (InstanceDataHeader*)geo->instData;
-	if(header == nil || header->totalNumVertex > CLIP_MAX_VERTS ||
-	   (header->vertexType & (GU_VERTEX_BITS|GU_WEIGHTS_BITS)) != GU_VERTEX_32BITF)
+	if(header == nil || header->totalNumVertex > CLIP_MAX_VERTS || (header->vertexType & GU_WEIGHTS_BITS) ||
+	   ((header->vertexType & GU_VERTEX_BITS) != GU_VERTEX_32BITF && (header->vertexType & GU_VERTEX_BITS) != GU_VERTEX_16BIT))
 		return;
 	if(clipCacheSize < header->totalNumVertex){
 		// (grows in steps of 2048 vertices up to the biggest model seen)
@@ -1228,7 +1389,8 @@ clipVertex(InstanceDataHeader *header, uint32 i)
 {
 	ClipVert *c = &clipCache[i];
 	if(c->stamp != clip.stamp){
-		const float32 *p = (const float32*)(header->vertexBuffer + i*header->stride + header->stride - 12);
+		float32 tmp[3];
+		const float32 *p = vertexPos(header, i, tmp);
 		const float32 *m = clip.m;
 		c->x = p[0]*m[0] + p[1]*m[3] + p[2]*m[6] + m[9];
 		c->y = p[0]*m[1] + p[1]*m[4] + p[2]*m[7] + m[10];
@@ -1255,37 +1417,56 @@ clipDist(const ClipPoly *p, int plane)
 	}
 }
 
+static inline int16
+lerp16(int16 a, int16 b, float32 t)
+{
+	return (int16)floorf(a + (b - a)*t + 0.5f);
+}
+
 // vertex data in between a and b (layout: see makeLayout)
 static void
-clipLerp(ClipPoly *out, const ClipPoly *a, const ClipPoly *b, float32 t, uint32 vtype, uint32 stride)
+clipLerp(ClipPoly *out, const ClipPoly *a, const ClipPoly *b, float32 t, const InstanceDataHeader *header)
 {
 	out->x = a->x + (b->x - a->x)*t;
 	out->y = a->y + (b->y - a->y)*t;
 	out->z = a->z + (b->z - a->z)*t;
-	uint32 off = 0;
-	if(vtype & GU_TEXTURE_BITS){
-		const float32 *ua = (const float32*)(a->data + off), *ub = (const float32*)(b->data + off);
-		float32 *uo = (float32*)(out->data + off);
-		uo[0] = ua[0] + (ub[0] - ua[0])*t;
-		uo[1] = ua[1] + (ub[1] - ua[1])*t;
-		off += 8;
+	memcpy(out->data, a->data, header->stride);	// (padding)
+	int32 off = header->offUV;
+	if(off >= 0){
+		if(header->compactUV){
+			const uint16 *ua = (const uint16*)(a->data + off), *ub = (const uint16*)(b->data + off);
+			uint16 *uo = (uint16*)(out->data + off);
+			uo[0] = (uint16)floorf(ua[0] + ((int32)ub[0] - (int32)ua[0])*t + 0.5f);
+			uo[1] = (uint16)floorf(ua[1] + ((int32)ub[1] - (int32)ua[1])*t + 0.5f);
+		}else{
+			const float32 *ua = (const float32*)(a->data + off), *ub = (const float32*)(b->data + off);
+			float32 *uo = (float32*)(out->data + off);
+			uo[0] = ua[0] + (ub[0] - ua[0])*t;
+			uo[1] = ua[1] + (ub[1] - ua[1])*t;
+		}
 	}
-	if(vtype & GU_COLOR_BITS){
+	off = header->offColor;
+	if(off >= 0)
 		for(int k = 0; k < 4; k++)
 			out->data[off+k] = (uint8)(a->data[off+k] + ((int32)b->data[off+k] - (int32)a->data[off+k])*t + 0.5f);
-		off += 4;
-	}
-	if(vtype & GU_NORMAL_BITS){
+	off = header->offNormal;
+	if(off >= 0)
 		for(int k = 0; k < 3; k++)
 			((int8*)out->data)[off+k] = (int8)(((int8*)a->data)[off+k] + (((int8*)b->data)[off+k] - ((int8*)a->data)[off+k])*t);
-		off += 3;
+	off = header->offPos;
+	if(header->compactPos){
+		const int16 *pa = (const int16*)(a->data + off), *pb = (const int16*)(b->data + off);
+		int16 *po = (int16*)(out->data + off);
+		po[0] = lerp16(pa[0], pb[0], t);
+		po[1] = lerp16(pa[1], pb[1], t);
+		po[2] = lerp16(pa[2], pb[2], t);
+	}else{
+		const float32 *pa = (const float32*)(a->data + off), *pb = (const float32*)(b->data + off);
+		float32 *po = (float32*)(out->data + off);
+		po[0] = pa[0] + (pb[0] - pa[0])*t;
+		po[1] = pa[1] + (pb[1] - pa[1])*t;
+		po[2] = pa[2] + (pb[2] - pa[2])*t;
 	}
-	off = stride - 12;
-	const float32 *pa = (const float32*)(a->data + off), *pb = (const float32*)(b->data + off);
-	float32 *po = (float32*)(out->data + off);
-	po[0] = pa[0] + (pb[0] - pa[0])*t;
-	po[1] = pa[1] + (pb[1] - pa[1])*t;
-	po[2] = pa[2] + (pb[2] - pa[2])*t;
 }
 
 // clip a triangle, write the result as a fan of triangles; returns the vertex count
@@ -1318,7 +1499,7 @@ clipTriangle(InstanceDataHeader *header, uint16 i0, uint16 i1, uint16 i2, uint32
 				res[m++] = a;
 			if((da >= 0.0f) != (db >= 0.0f) && np < 24 && m < 10){
 				ClipPoly *o = &pool[np++];
-				clipLerp(o, a, b, da/(da - db), vtype, stride);
+				clipLerp(o, a, b, da/(da - db), header);
 				res[m++] = o;
 			}
 			if(m >= 10) break;
@@ -1564,18 +1745,65 @@ bakeStore(InstanceDataHeader *header, uint32 key, unsigned int *rec)
 	header->bakeRecords++;
 }
 
+// The world matrix for the model, with the decoding of compact positions
+// folded in: model = centre + (q/32768)*(32768*step).
+static void
+setAtomicWorldMatrix(Atomic *atomic, InstanceDataHeader *header)
+{
+	Matrix *ltm = atomic->getFrame()->getLTM();
+	if(!header->compactPos){
+		setWorldMatrix(ltm);
+		return;
+	}
+	float32 s = header->posStep*32768.0f;
+	const V3d &c = header->posCenter;
+	Matrix m = *ltm;
+	m.right = scale(ltm->right, s);
+	m.up = scale(ltm->up, s);
+	m.at = scale(ltm->at, s);
+	m.pos.x = ltm->pos.x + ltm->right.x*c.x + ltm->up.x*c.y + ltm->at.x*c.z;
+	m.pos.y = ltm->pos.y + ltm->right.y*c.x + ltm->up.y*c.y + ltm->at.y*c.z;
+	m.pos.z = ltm->pos.z + ltm->right.z*c.x + ltm->up.z*c.y + ltm->at.z*c.z;
+	setWorldMatrix(&m);
+}
+
+// Compact UVs: the GE reads q/32768, the model wants offset + q/32767*range.
+// Set around the model's draws (outside the recorded commands), and put
+// back to what the rest of the device expects (scale 1, offset 0).
+static void
+beginCompactUV(InstanceDataHeader *header)
+{
+	if(!header->compactUV)
+		return;
+	sceGuTexScale(header->uvRange[0]*(32768.0f/32767.0f), header->uvRange[1]*(32768.0f/32767.0f));
+	sceGuTexOffset(header->uvOffset[0], header->uvOffset[1]);
+}
+
+static void
+endCompactUV(InstanceDataHeader *header)
+{
+	if(!header->compactUV)
+		return;
+	sceGuTexScale(1.0f, 1.0f);
+	sceGuTexOffset(0.0f, 0.0f);
+}
+
 void
 defaultRenderCB(Atomic *atomic, InstanceDataHeader *header)
 {
 	uint32 flags = atomic->geometry->flags;
-	setWorldMatrix(atomic->getFrame()->getLTM());
+	setAtomicWorldMatrix(atomic, header);
+	beginCompactUV(header);
 	int32 lit = setupLights(atomic);
+	if(lit && header->compactPos)
+		disableDiffuseLights();
 	chooseTess(atomic, header);
 	clipSetup(atomic);
 	uint32 key = 0;
 	unsigned int *rec;
 	if(bakeLookup(header, lit, &key, &rec)){
 		clip.active = false;
+		endCompactUV(header);
 		return;
 	}
 	InstanceData *inst = header->inst;
@@ -1583,6 +1811,7 @@ defaultRenderCB(Atomic *atomic, InstanceDataHeader *header)
 		renderMeshBase(atomic, header, inst, flags, lit);
 	clip.active = false;
 	bakeStore(header, key, rec);
+	endCompactUV(header);
 }
 
 ObjPipeline*
@@ -1671,8 +1900,13 @@ static void
 matfxRenderCB(Atomic *atomic, InstanceDataHeader *header)
 {
 	uint32 flags = atomic->geometry->flags;
-	setWorldMatrix(atomic->getFrame()->getLTM());
+	// (a compact model has no normals, so never an environment pass, which
+	// would need the texture scale back at 1)
+	setAtomicWorldMatrix(atomic, header);
+	beginCompactUV(header);
 	int32 lit = setupLights(atomic);
+	if(lit && header->compactPos)
+		disableDiffuseLights();
 	chooseTess(atomic, header);
 	clipSetup(atomic);
 	// without the reflection pass it's the default pipeline: may be recorded
@@ -1680,6 +1914,7 @@ matfxRenderCB(Atomic *atomic, InstanceDataHeader *header)
 	unsigned int *rec = nil;
 	if(!envMapEnabled && bakeLookup(header, lit, &key, &rec)){
 		clip.active = false;
+		endCompactUV(header);
 		return;
 	}
 	InstanceData *inst = header->inst;
@@ -1697,6 +1932,7 @@ matfxRenderCB(Atomic *atomic, InstanceDataHeader *header)
 	}
 	clip.active = false;
 	bakeStore(header, key, rec);
+	endCompactUV(header);
 }
 
 ObjPipeline*
@@ -1939,8 +2175,7 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 	}
 
 	// final buffers
-	header->stride = l.stride;
-	header->vertexType = l.vtype | GU_INDEX_16BIT;
+	applyLayout(header, &l);	// (skinned: never compact, weights)
 	header->primType = GU_TRIANGLES;
 	free16(header->indexBuffer);
 	header->indexBuffer = (uint16*)malloc16(numOutIdx*2 + 2);

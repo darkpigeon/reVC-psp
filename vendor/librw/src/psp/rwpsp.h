@@ -179,6 +179,14 @@ struct InstanceDataHeader : rw::InstanceDataHeader
 	uint32      bakeNext;	// slot to replace next
 	uint32      bakeRecords;	// recorded this epoch (a model that never repeats itself stops)
 	uint32      bakeRecEpoch;
+	// vertex layout (offsets in bytes, -1: not there) and the compact
+	// formats (see makeLayout in psppipe.cpp): 16 bit positions are
+	// posCenter + q*posStep, 16 bit UVs are uvOffset + q/32767*uvRange
+	int8        offUV, offColor, offNormal, offPos;
+	uint8       compactPos, compactUV;
+	float32     posStep;
+	V3d         posCenter;
+	float32     uvOffset[2], uvRange[2];
 #ifdef N3DS
 	void       *c3dLayout;	// attribute/buffer setup (3ds/c3dpipe.cpp)
 #endif
@@ -292,6 +300,8 @@ void getClipCamera(float32 *view16, float32 *projX, float32 *projY, float32 *nea
 extern uint32 camSerial;	// changes with every camera update
 extern uint32 clipStats[10];	// atomics checked, atomics clipped, triangles clipped, triangles dropped, vertices transformed, areas checked, areas partly in
 extern int32 clipEnabled;	// CPU clipping of triangles the GE would drop (holes)
+extern int32 compactVertices;	// 16 bit positions/UVs for world models (psppipe.cpp)
+extern uint32 compactStats[3];	// models with 16 bit positions, with 16 bit UVs, vertex bytes saved
 void invalidateLightingCache(void);
 void drawArray(int32 prim, int32 vtype, int32 count, const void *indices, const void *vertices);
 Image *grabFrameBuffer(void);
@@ -301,7 +311,8 @@ void geRecover(void);	// cancel a hung GE (watchdog)	// VCS style trails, before
 extern uint32 frameCounter;
 extern uint32 drawCalls;
 void geDeferFree(void *rwmem);	// free once the GE is done with the frames in flight
-void bakeTexturesMoved(void);	// a texture's data address changed: recorded draws are out of date
+void disableDiffuseLights(void);	// ambient only (models without normals, compact positions)
+void bakeInvalidate(void);	// a texture or vertex buffer address changed: recorded draws are out of date
 bool32 geFlushFreesNow(void);	// (low memory) wait for the GE and free them now
 extern uint32 vertsDrawn;
 extern uint32 instanceBudgetUs, instanceUsedUs, instanceDeferred;	// first-draw conversion time per frame	// vertices sent to the GE this frame

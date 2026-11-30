@@ -234,7 +234,7 @@ unshareRaster(PspRaster *natras)
 	natras->data = data;
 	natras->palette = pal;
 	natras->ownsData = 1;
-	bakeTexturesMoved();
+	bakeInvalidate();
 	return 1;
 }
 #else

@@ -1039,11 +1039,13 @@ bakeFrameStart(void)
 	}
 }
 
-// A texture's data moved (a shared texture got its own copy, psp.cpp): the
-// recorded commands hold texture addresses, so record everything again.
+// A texture's data or a vertex buffer moved (a shared texture got its own
+// copy, psp.cpp; a compact model was instanced again with another layout,
+// psppipe.cpp): the recorded commands hold those addresses, so record
+// everything again.
 // The pool isn't touched, the GE may still be reading this frame's replays.
 void
-bakeTexturesMoved(void)
+bakeInvalidate(void)
 {
 	bakeEpoch++;
 }
@@ -1233,6 +1235,22 @@ setupLights(Atomic *atomic)
 	}
 	numGeLights = n;
 	return 1;
+}
+
+// A model without normals gets nothing from the directional and point
+// lights on the PC (librw's missing normal is zero), only the ambient. The
+// GE would light it with whatever normal it falls back to, and for compact
+// positions (psppipe.cpp) through a world matrix that also holds the
+// decoding scale: switch the lights off for it, the ambient stays.
+void
+disableDiffuseLights(void)
+{
+	if(lightCache.n != 0){
+		for(int32 i = 0; i < 4; i++)
+			sceGuDisable(GU_LIGHT0+i);
+		lightCache.n = 0;
+	}
+	numGeLights = 0;
 }
 
 static inline uint32

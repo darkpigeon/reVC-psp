@@ -15,7 +15,7 @@ static std::vector<void*> deferred;
 namespace rw { namespace psp {
 void geDeferFree(void *p) { deferred.push_back(p); }
 void evictRaster(rw::Raster*) {}
-static int moved; void bakeTexturesMoved(void) { moved++; }
+static int moved; void bakeInvalidate(void) { moved++; }
 }}
 namespace rw {
 static void *hmalloc(size_t sz, uint32) { return malloc(sz); }
