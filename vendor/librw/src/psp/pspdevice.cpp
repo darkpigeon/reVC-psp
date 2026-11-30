@@ -275,12 +275,31 @@ geDeferFree(void *rwmem)
 }
 
 // an allocation failed: wait for the GE and free everything waiting
+static void kickGE(void);
 bool32
 geFlushFreesNow(void)
 {
 	if(geFreeCount == 0)
 		return 0;
-	geSync();
+	if(frameOpen){
+		// In the middle of a frame the GE waits at the stall address of
+		// a list that has no end yet: a full sync waits for it forever.
+		// The game froze that way entering the Malibu: a model's first
+		// draw needed 212 KB, the memory guard unloaded two models (their
+		// memory came here), and the retry synced. Hand the GE what's
+		// written so far and wait until it has run it.
+		kickGE();
+		uint32 t0 = sceKernelGetSystemTimeLow();
+		for(;;){
+			int st = sceGeListSync(ge_list_executed[0], 1);	// (peek)
+			if(st == PSP_GE_LIST_STALL_REACHED || st == PSP_GE_LIST_DONE || st < 0)
+				break;
+			if(sceKernelGetSystemTimeLow() - t0 > 1000000)
+				return 0;	// not done in 1 s: leave it to the next frame
+			sceKernelDelayThread(100);
+		}
+	}else
+		geSync();
 	geFlushFrees();
 	return 1;
 }
