@@ -4,6 +4,13 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      code_base:
+        description: "the log's 'code base: text ...' line (to look up addresses in this build)"
+        required: false
+      addresses:
+        description: "addresses to look up, hex, separated by spaces"
+        required: false
 
 jobs:
   build:
@@ -34,6 +41,14 @@ jobs:
         run: |
           psp-readelf -SW build-psp/src/reVC | grep -E 'debug_(info|line)'
           psp-addr2line -f -C -e build-psp/src/reVC $(psp-nm build-psp/src/reVC | awk '$3 == "main" { print "0x" $1 }')
+      - name: Look up addresses
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.addresses != '' }}
+        env:
+          CODE_BASE: ${{ inputs.code_base }}
+          ADDRESSES: ${{ inputs.addresses }}
+        run: |
+          printf '%s\n' "$CODE_BASE" > /tmp/log.txt
+          sh tools/crash2line.sh /tmp/log.txt build-psp/src/reVC $ADDRESSES
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
