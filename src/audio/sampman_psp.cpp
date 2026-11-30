@@ -90,6 +90,9 @@ struct CachedSample
 };
 static CachedSample *sampleCache;	// TOTAL_AUDIO_SAMPLES entries
 static uint32 cacheUsed, cacheBudget;
+// sound effects in the cache now, in KB (the PSP-1000's streaming budget
+// leaves the whole cache aside, so the measured game data mustn't count it)
+int pspSfxCacheUsedKB(void) { return (int)(cacheUsed/1024); }
 static uint32 cacheClock;
 
 static uint8 *pedSlotData;		// MAX_PEDSFX * PED_BLOCKSIZE

@@ -226,6 +226,10 @@ PSPSDK_INC=$PSPDEV/psp/sdk/include tools/tests/vertices/run.sh   # 16 bit world 
 `compact_vertices = 0` in `psp_settings.txt` (a testing aid, like `cpu_clip`) switches the 16 bit
 world vertices off, to compare on the PSP.
 
+PSP-1000: the fixed game data is measured while the game loads (the `memory: fixed game data
+measured` line in the log) and the streaming gets what's left. `fixed_data_kb = 7200` (testing aid)
+uses a fixed value instead; 7200 is the old estimate.
+
 ## Known limitations
 
 - Textures must be converted with `pspconv.exe`: unconverted PC data loads slowly and runs out

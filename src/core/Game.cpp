@@ -522,6 +522,7 @@ bool CGame::Initialise(const char* datFile)
 	CWaterLevel::Initialise("DATA\\WATER.DAT");
 #ifdef PSP_LITE
 	pspMemMark("water");
+	pspMeasureFixedData(0);
 #endif
 	TheConsole.Init();
 	CDraw::SetFOV(120.0f);
@@ -540,8 +541,12 @@ bool CGame::Initialise(const char* datFile)
 
 	LoadingScreen("Loading the Game", "Load animations", GetRandomSplashScreen());
 	PUSH_MEMID(MEMID_ANIMATION);
+#ifdef PSP_LITE
+	pspMeasureFixedData(1);
+#endif
 	CAnimManager::LoadAnimFiles();
 #ifdef PSP_LITE
+	pspMeasureFixedData(2);
 	pspMemMark("anim files");
 	debug("POOLS used/size: ptrnodes %d/%d entryinfo %d/%d buildings %d/%d dummies %d/%d objects %d/%d colmodels %d/%d\n",
 		CPools::GetPtrNodePool()->GetNoOfUsedSpaces(), CPools::GetPtrNodePool()->GetSize(),

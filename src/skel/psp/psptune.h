@@ -42,6 +42,8 @@ extern int pspFpsShown;	// frames per second for the on-screen counter	// share 
 void pspLoadTune(void);
 int pspStreamingBudget(void);	// bytes for streamed models
 void pspMemMark(const char *what);	// logs heap use
+void pspMeasureFixedData(int step);	// PSP-1000: measures the fixed game data while loading (psp.cpp)
+int pspSfxCacheUsedKB(void);	// sound effects in the cache (sampman_psp.cpp)
 
 // Frame profiler (ms per frame in reVC_log.txt), slots:
 //  0 process 1 renderlist 2 scene 3 effects 4 2d 5 menus 6 endframe 7 horizon

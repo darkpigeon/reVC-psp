@@ -379,13 +379,32 @@ int pspFpsShown;
 
 // streamed models get what's left after audio
 static int pspHeapTotalKB;
+#ifdef PSP_LITE
+// The PSP-1000's fixed game data (pools, the map's collision, paths,
+// animations, the textures that stay loaded...) used to be a constant
+// 7200 KB, measured in game before the compressed animations and collision.
+// Now the game measures it while loading (pspMeasureFixedData): heap in
+// use before the initial streaming, minus what's streamed by then and the
+// sound effects in the cache, plus what the animation files take (nothing
+// is streamed while they load), plus an allowance for what playing
+// allocates outside streaming (people, cars, missions). Smaller data then
+// gives the streaming more room by itself.
+#define FIXED_DATA_ESTIMATE_KB 7200	// the old constant: until the measurement, or when it fails
+#define GAMEPLAY_ALLOWANCE_KB 1024
+static int pspFixedDataKB;	// measured, with the allowance and the memory guard's reserve (0: not yet)
+static int pspFixedDataOverrideKB;	// testing aid: fixed_data_kb in psp_settings.txt (7200 = the old budget)
+int pspBudgetEpoch;	// changes when the budget is measured again (the memory guard's full budget)
+#endif
 int
 pspStreamingBudget(void)
 {
 #ifdef PSP_LITE
-	// what's left after the fixed game data (about 7.2 MB in game), the free
-	// memory the memory guard keeps, its reserve and the sound effects cache
-	int budget = (pspHeapTotalKB - 7200 - 1536 - 512) * 1024;
+	// what's left after the fixed game data, the free memory the memory
+	// guard keeps, its reserve (512 KB, in the measured value: it's in the
+	// heap) and the sound effects cache
+	int fixedKB = pspFixedDataOverrideKB > 0 ? pspFixedDataOverrideKB + 512 :
+		pspFixedDataKB > 0 ? pspFixedDataKB : FIXED_DATA_ESTIMATE_KB + 512;
+	int budget = (pspHeapTotalKB - fixedKB - 1536) * 1024;
 	if(pspTune.audio)
 		budget -= pspTune.sfxCacheKB * 1024;
 #else
@@ -510,6 +529,9 @@ pspLoadTune(void)
 			else if(strcmp(key, "cpu_clip") == 0){ rw::psp::clipEnabled = (int)val; found--; }	// testing aid
 			else if(strcmp(key, "bake") == 0){ rw::psp::bakeEnabled = (int)val; found--; }	// testing aid: recorded building commands
 			else if(strcmp(key, "compact_vertices") == 0){ rw::psp::compactVertices = (int)val; found--; }	// testing aid: 16 bit world vertices
+#ifdef PSP_LITE
+			else if(strcmp(key, "fixed_data_kb") == 0){ pspFixedDataOverrideKB = (int)val; found--; }	// testing aid: fixed game data instead of the measured one
+#endif
 #endif
 			else if(strcmp(key, "car_reflections") == 0) pspTune.carReflections = (int)val;
 			else if(strcmp(key, "crash_log") == 0) ;	// (read at the start: crashLogSetting)
@@ -953,6 +975,37 @@ pspMemMark(const char *what)
 	last = kb;
 }
 
+#ifdef PSP_LITE
+// step 0: before the initial streaming, 1: before the animation files,
+// 2: after them (then the budget is set from the measurement)
+void
+pspMeasureFixedData(int step)
+{
+	static int beforeStreamingKB = -1, animStartKB = -1;
+	struct mallinfo mi = mallinfo();
+	int heapKB = (int)(mi.uordblks/1024);
+	int streamedKB = (int)(CStreaming::ms_memoryUsed/1024);
+	if(step == 0)
+		beforeStreamingKB = heapKB - streamedKB - pspSfxCacheUsedKB();
+	else if(step == 1)
+		animStartKB = heapKB;
+	else if(step == 2 && beforeStreamingKB > 0 && animStartKB > 0){
+		int animKB = heapKB - animStartKB;
+		int fixedKB = beforeStreamingKB + (animKB > 0 ? animKB : 0) + GAMEPLAY_ALLOWANCE_KB;
+		int oldBudget = pspStreamingBudget();
+		pspFixedDataKB = fixedKB;
+		CStreaming::ms_memoryAvailable = pspStreamingBudget();
+		pspBudgetEpoch++;
+		char b[256];
+		snprintf(b, sizeof(b), "memory: fixed game data measured %d KB (%d KB before streaming, animations %d KB, +%d KB for playing; was %d KB estimated), streaming budget %d KB (was %d KB)%s\n",
+			fixedKB, beforeStreamingKB, animKB, GAMEPLAY_ALLOWANCE_KB, FIXED_DATA_ESTIMATE_KB + 512,
+			(int)(pspStreamingBudget()/1024), oldBudget/1024,
+			pspFixedDataOverrideKB > 0 ? " - fixed_data_kb in the settings is used instead" : "");
+		pspLog(b);
+	}
+}
+#endif
+
 int
 pspFreeHeapKB(void)
 {
@@ -1386,6 +1439,13 @@ memoryMaintenance(void)
 	static int lastFailures;
 	static int calmFrames;
 	static int fullBudget;
+#ifdef PSP_LITE
+	static int budgetEpoch = -1;
+	if(budgetEpoch != pspBudgetEpoch){	// (measured while loading)
+		budgetEpoch = pspBudgetEpoch;
+		fullBudget = 0;
+	}
+#endif
 	if(fullBudget == 0)
 		fullBudget = pspStreamingBudget();
 	batches = 0;
