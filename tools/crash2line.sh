@@ -11,8 +11,8 @@
 #                code addresses found on the stack are looked up
 # address...     or addresses as hex, e.g. the PC in PPSSPP's crash message
 #
-# Needs psp-addr2line and psp-readelf (pspdev), or ADDR2LINE / READELF set to
-# a binutils that reads MIPS ELF files.
+# Needs psp-addr2line, psp-nm and psp-readelf (pspdev), or ADDR2LINE / NM /
+# READELF set to a binutils that reads MIPS ELF files.
 set -e
 if [ $# -lt 3 ]; then
 	sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
@@ -30,9 +30,20 @@ fi
 base=$(echo "$line" | sed 's/.*code base: text \([0-9a-fA-F]*\) size \([0-9a-fA-F]*\).*/\1/')
 size=$(echo "$line" | sed 's/.*code base: text \([0-9a-fA-F]*\) size \([0-9a-fA-F]*\).*/\2/')
 echo "$line" | sed 's/^/log: /'
-# the ELF address the module's text starts at (0 for a PRX)
-elfbase=$($READELF -lW "$ELF" | awk '$1 == "LOAD" { print $3; exit }')
-elfbase=${elfbase:-0x0}
+# Anchor: logCodeBase's address in the log and in the ELF. (The module's
+# "text" address isn't where the ELF's first byte lands: PPSSPP's is 0x20 past
+# it, and every lookup came out 0x20 short.) Without it, the ELF's first
+# LOAD segment (0 for a PRX) is taken to be at the text address.
+NM=${NM:-$(echo "$ADDR2LINE" | sed 's/addr2line$/nm/')}
+lcb=$(echo "$line" | sed -n 's/.*logCodeBase at \([0-9a-fA-F]*\).*/\1/p')
+elflcb=$($NM "$ELF" 2>/dev/null | awk '$3 ~ /logCodeBase/ { print $1; exit }')
+if [ -n "$lcb" ] && [ -n "$elflcb" ]; then
+	shift_by=$(( $(printf '%d' "0x$elflcb") - $(printf '%d' "0x$lcb") ))
+else
+	elfbase=$($READELF -lW "$ELF" | awk '$1 == "LOAD" { print $3; exit }')
+	shift_by=$(( $(printf '%d' "${elfbase:-0x0}") - $(printf '%d' "0x$base") ))
+	echo "(no logCodeBase anchor: assuming the text starts at the ELF's first byte)"
+fi
 
 lookup() {	# $1: label, $2: hex address (no 0x)
 	a=$(printf '%d' "0x$2")
@@ -42,7 +53,7 @@ lookup() {	# $1: label, $2: hex address (no 0x)
 		[ "$1" = "stack" ] || echo "$1 $2: not in the game's code"
 		return
 	fi
-	off=$(printf '0x%x' $((a - b + elfbase)))
+	off=$(printf '0x%x' $((a + shift_by)))
 	echo "$1 $2 (ELF $off):"
 	$ADDR2LINE -f -C -i -e "$ELF" "$off" | sed 's/^/    /'
 }
