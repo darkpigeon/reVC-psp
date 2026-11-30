@@ -235,6 +235,11 @@ an allocation fails (then it stays down for 30 s). The `memory: streaming budget
 show it. `fixed_data_kb = 7200` (testing aid) uses a fixed value instead, without the following;
 7200 is the old estimate.
 
+PSP-1000 heap: 15,360 KB (it was 14,336 KB). The main thread's stack is 64 KB (its peak is 7 KB) and
+192 KB plus a 256 KB piece above the stack stay outside the heap, for the other threads and the
+system. The log's `memory outside the heap` line says how much of that is left, and a thread that
+can't be created gets a `thread ...: can't be created` line.
+
 ## Known limitations
 
 - Textures must be converted with `pspconv.exe`: unconverted PC data loads slowly and runs out

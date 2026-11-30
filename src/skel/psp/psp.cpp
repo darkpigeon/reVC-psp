@@ -46,13 +46,19 @@
 PSP_MODULE_INFO("reVC", PSP_MODULE_USER, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 #ifdef PSP_LITE
-PSP_MAIN_THREAD_STACK_SIZE_KB(256);	// peak use is a few KB
+PSP_MAIN_THREAD_STACK_SIZE_KB(64);	// peak use is 7 KB (the STACK lines in the log)
 #else
 PSP_MAIN_THREAD_STACK_SIZE_KB(512);
 #endif
 // leave some memory outside the heap for thread stacks and the kernel
 #ifdef PSP_LITE
-PSP_HEAP_THRESHOLD_SIZE_KB(1024);
+// PSP-1000: 1 MB more heap than with 1024 here and a 256 KB stack (15,360
+// KB instead of 14,336). What stays outside: these 192 KB plus a 256 KB
+// piece the loader leaves above the main thread's stack, for the other
+// threads' stacks (about 100 KB) and the system's modules. The log's
+// "memory outside the heap" line shows what's left of it; a thread that
+// can't be created is logged.
+PSP_HEAP_THRESHOLD_SIZE_KB(192);
 #else
 PSP_HEAP_THRESHOLD_SIZE_KB(1536);
 #endif
@@ -1018,6 +1024,9 @@ pspMeasureFixedData(int step)
 			fixedKB, beforeStreamingKB, animKB, GAMEPLAY_ALLOWANCE_KB, FIXED_DATA_ESTIMATE_KB + 512,
 			(int)(pspStreamingBudget()/1024), oldBudget/1024,
 			pspFixedDataOverrideKB > 0 ? " - fixed_data_kb in the settings is used instead" : "");
+		pspLog(b);
+		snprintf(b, sizeof(b), "memory outside the heap: %d KB free, largest piece %d KB (heap %d KB)\n",
+			(int)(sceKernelTotalFreeMemSize()/1024), (int)(sceKernelMaxFreeMemSize()/1024), pspHeapTotalKB);
 		pspLog(b);
 	}
 }
@@ -2053,7 +2062,7 @@ psCameraShowRaster(RwCamera *camera)
 #else
 			asm volatile("move %0, $sp" : "=r"(csp));
 #endif
-			debug("STACK main thread peak %d KB of 512 KB (now %d KB)\n", pspStackUsedKB(), (int)((stackTop - csp)/1024));
+			debug("STACK main thread peak %d KB of %d KB (now %d KB)\n", pspStackUsedKB(), (int)((stackTop - stackLow + 256)/1024), (int)((stackTop - csp)/1024));
 		}
 		uint32 dt = now - lastTime;
 		if(dt == 0) dt = 1;
@@ -3348,7 +3357,14 @@ extern "C" SceUID __real_sceKernelCreateThread(const char *name, SceKernelThread
 extern "C" SceUID
 __wrap_sceKernelCreateThread(const char *name, SceKernelThreadEntry entry, int initPriority, int stackSize, SceUInt attr, SceKernelThreadOptParam *option)
 {
-	return __real_sceKernelCreateThread(name, (SceKernelThreadEntry)cachedAddr((uint32)entry), initPriority, stackSize, attr, option);
+	SceUID th = __real_sceKernelCreateThread(name, (SceKernelThreadEntry)cachedAddr((uint32)entry), initPriority, stackSize, attr, option);
+	if(th < 0){
+		char b[160];
+		snprintf(b, sizeof(b), "thread %s: can't be created (%08x), stack %d KB, %d KB free outside the heap\n",
+			name, (unsigned)th, stackSize/1024, (int)(sceKernelTotalFreeMemSize()/1024));
+		pspLog(b);
+	}
+	return th;
 }
 
 static int realMain(int argc, char *argv[]);
@@ -3372,7 +3388,11 @@ main(int argc, char *argv[])
 		gMainArgc = argc;
 		gMainArgv = argv;
 		SceUID th = __real_sceKernelCreateThread("user_main_cached", (SceKernelThreadEntry)cachedAddr((uint32)cachedMainThread),
+#ifdef PSP_LITE
+			0x20, 64*1024, THREAD_ATTR_USER | THREAD_ATTR_VFPU, NULL);	// (as the main thread's)
+#else
 			0x20, 512*1024, THREAD_ATTR_USER | THREAD_ATTR_VFPU, NULL);
+#endif
 		if(th >= 0 && sceKernelStartThread(th, 0, NULL) >= 0){
 			sceKernelWaitThreadEnd(th, NULL);
 			sceKernelExitGame();
