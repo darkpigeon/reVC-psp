@@ -1428,6 +1428,81 @@ pspMakeRoomForCutscene(int needKB)
 #ifdef N3DS
 extern "C" unsigned long linearSpaceFree(void);	// libctru
 #endif
+
+#ifdef PSP_LITE
+// The PSP-1000's streaming budget follows the memory that's really free.
+// A fixed budget had to leave room for the whole sound effects cache and
+// guesses: with sound on it was 1.5 MB smaller (4.3 MB) while 2.8-3.7 MB of
+// the heap stayed unused, too small for what's in view at 150 m, so the
+// streamer kept making room (MakeSpaceFor: unused models, then the RwObjects
+// behind the camera) for models it needed again a moment later: buildings
+// and people popping in and out.
+//
+// Every 2 s: what's free beyond the memory guard's minimum, the room the
+// sound cache may still fill and a margin is spare. Spare memory raises the
+// budget (only while streaming uses most of it, at most FOLLOW_STEP_KB at a
+// time, at most FOLLOW_MAX_EXTRA_KB over the measured budget); memory
+// running short lowers it, and the streamer gives models back on its next
+// loads. A failed allocation lowers it by 1 MB and stops the raising for
+// 30 s. Not during cutscenes (they make their own room), not with
+// fixed_data_kb (the old fixed budget).
+enum {
+	FOLLOW_EVERY = 60,	// frames
+	FOLLOW_MARGIN_KB = 256,
+	FOLLOW_STEP_KB = 512,
+	FOLLOW_DOWN_KB = 1024,
+	FOLLOW_MAX_EXTRA_KB = 3072,
+	FOLLOW_HOLD_FRAMES = 900,
+	FOLLOW_MIN_KB = 4096,	// as pspStreamingBudget's lowest
+};
+
+static void
+followFreeMemory(bool failed)
+{
+	static int frame, hold, lastLoggedKB;
+	if(pspFixedDataOverrideKB > 0 || pspFixedDataKB == 0 || pspHeapTotalKB == 0)
+		return;
+	int curKB = (int)(CStreaming::ms_memoryAvailable/1024);
+	int nextKB = curKB;
+	const char *why = nil;
+	if(failed){
+		nextKB = curKB - FOLLOW_DOWN_KB;
+		hold = FOLLOW_HOLD_FRAMES;
+		why = "an allocation failed";
+	}else{
+		if(hold > 0)
+			hold--;	// (only lowering meanwhile)
+		if(++frame < FOLLOW_EVERY || CCutsceneMgr::IsRunning())
+			return;
+		frame = 0;
+		int cacheRoomKB = pspTune.audio ? Max(pspTune.sfxCacheKB - pspSfxCacheUsedKB(), 0) : 0;
+		int spareKB = pspFreeHeapKB() - MIN_FREE_KB - cacheRoomKB - FOLLOW_MARGIN_KB;
+		int usedKB = (int)(CStreaming::ms_memoryUsed/1024);
+		if(hold == 0 && spareKB > 128 && usedKB > curKB*9/10){
+			nextKB = curKB + Min(spareKB, (int)FOLLOW_STEP_KB);
+			why = "free memory";
+		}else if(spareKB < 0){
+			nextKB = curKB - Min(-spareKB, (int)FOLLOW_DOWN_KB);
+			why = "memory running short";
+		}
+	}
+	int maxKB = pspStreamingBudget()/1024 + FOLLOW_MAX_EXTRA_KB;
+	if(nextKB > maxKB) nextKB = maxKB;
+	if(nextKB < FOLLOW_MIN_KB) nextKB = FOLLOW_MIN_KB;
+	if(nextKB == curKB)
+		return;
+	CStreaming::ms_memoryAvailable = (size_t)nextKB*1024;
+	// (logged when it moved by 512 KB or more since the last line, or went down)
+	if(nextKB < curKB || nextKB - lastLoggedKB >= 512 || lastLoggedKB - nextKB >= 512){
+		lastLoggedKB = nextKB;
+		char b[160];
+		snprintf(b, sizeof(b), "memory: streaming budget %d KB (%s: %d KB free, sound cache %d KB)\n",
+			nextKB, why, pspFreeHeapKB(), pspTune.audio ? pspSfxCacheUsedKB() : 0);
+		pspLog(b);
+	}
+}
+#endif
+
 static void
 memoryMaintenance(void)
 {
@@ -1470,13 +1545,20 @@ memoryMaintenance(void)
 		// we ran dry: stream less for a while
 		lastFailures = memFailures;
 		calmFrames = 0;
+#ifdef PSP_LITE
+		followFreeMemory(true);
+#else
 		if(CStreaming::ms_memoryAvailable > 12*1024*1024)
 			CStreaming::ms_memoryAvailable -= 2*1024*1024;
 		char b[96];
 		snprintf(b, sizeof(b), "memory: streaming budget lowered to %d KB\n", (int)(CStreaming::ms_memoryAvailable/1024));
 		pspLog(b);
+#endif
 		pspEnsureFreeMemory(MIN_FREE_KB + RESERVE_SIZE/1024);
 	}else{
+#ifdef PSP_LITE
+		followFreeMemory(false);
+#endif
 		if((++frame % 10) == 0)
 			pspEnsureFreeMemory(MIN_FREE_KB);
 		if((frame % 30) == 15 && !CCutsceneMgr::IsRunning()){
@@ -1498,6 +1580,8 @@ memoryMaintenance(void)
 			}
 		}
 		// 90 s without trouble: give 1 MB back, up to the normal budget
+		// (the PSP-1000's follows the free memory instead: followFreeMemory)
+#ifndef PSP_LITE
 		if(++calmFrames >= 2700 && CStreaming::ms_memoryAvailable < fullBudget){
 			calmFrames = 0;
 #ifdef N3DS
@@ -1513,6 +1597,7 @@ memoryMaintenance(void)
 				pspLog(b);
 			}
 		}
+#endif
 	}
 	if(emergencyReserve == nil)
 		emergencyReserve = __real_malloc(RESERVE_SIZE);

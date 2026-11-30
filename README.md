@@ -227,8 +227,13 @@ PSPSDK_INC=$PSPDEV/psp/sdk/include tools/tests/vertices/run.sh   # 16 bit world 
 world vertices off, to compare on the PSP.
 
 PSP-1000: the fixed game data is measured while the game loads (the `memory: fixed game data
-measured` line in the log) and the streaming gets what's left. `fixed_data_kb = 7200` (testing aid)
-uses a fixed value instead; 7200 is the old estimate.
+measured` line in the log) and the streaming gets what's left. In play the streaming budget then
+follows the memory that's really free: every 2 s it goes up by up to 512 KB while streaming uses
+most of it and the heap has room beyond the memory guard's 1.5 MB (and beyond what the sound cache
+may still fill), up to 3 MB over the measured budget, and goes down when free memory runs short or
+an allocation fails (then it stays down for 30 s). The `memory: streaming budget` lines in the log
+show it. `fixed_data_kb = 7200` (testing aid) uses a fixed value instead, without the following;
+7200 is the old estimate.
 
 ## Known limitations
 
