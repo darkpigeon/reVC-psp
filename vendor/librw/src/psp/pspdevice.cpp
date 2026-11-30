@@ -621,6 +621,19 @@ evictRaster(Raster *raster)
 		ge.texRaster = nil;
 }
 
+// Cutouts, from the Dreamcast port's punch-through list: the game sets an
+// alpha test reference of 128 or more for the models whose texture alpha
+// only cuts out shapes (trees, fences; CutoutModels.cpp in the game). Those
+// are drawn with the alpha test and no blending: the GE doesn't read the
+// frame buffer for them and they write depth like solid geometry. Only
+// when the alpha comes from the texture alone: vertex or material alpha
+// (a model fading in) still blends.
+static inline int32
+isCutout(void)
+{
+	return rs.textureAlpha && !rs.vertexAlpha && rs.alphaRef >= 128;
+}
+
 // Bring GE state in line with the RW state
 void
 flushRenderState(void)
@@ -669,6 +682,10 @@ flushRenderState(void)
 	if(doState){
 	// blending
 		int32 blend = rs.vertexAlpha || rs.textureAlpha;
+		// cutout (see isCutout): texture alpha only, drawn with alpha test
+		int32 cutout = isCutout();
+		if(cutout)
+			blend = 0;
 		if(force || blend != ge.blend){
 			if(blend) sceGuEnable(GU_BLEND);
 			else sceGuDisable(GU_BLEND);
@@ -689,14 +706,15 @@ flushRenderState(void)
 		}
 
 		// alpha test, only together with blending like the other backends
-		int32 at = blend && rs.alphaFunc != ALPHAALWAYS;
+		// (and for cutouts, which replace the blending with it)
+		int32 at = cutout || (blend && rs.alphaFunc != ALPHAALWAYS);
 		if(force || at != ge.alphaTest){
 			if(at) sceGuEnable(GU_ALPHA_TEST);
 			else sceGuDisable(GU_ALPHA_TEST);
 			ge.alphaTest = at;
 		}
 		if(at){
-			int32 func = alphaFuncMap[rs.alphaFunc];
+			int32 func = cutout ? GU_GEQUAL : alphaFuncMap[rs.alphaFunc];
 			int32 ref = rs.alphaRef;
 			if(force || func != ge.alphaFunc || ref != ge.alphaRef){
 				sceGuAlphaFunc(func, ref, 0xFF);
@@ -832,7 +850,7 @@ describeDrawState(char *buf, int32 len)
 bool32
 getAlphaBlend(void)
 {
-	return rs.vertexAlpha || rs.textureAlpha;
+	return (rs.vertexAlpha || rs.textureAlpha) && !isCutout();
 }
 
 static void *getRenderState(int32 state);

@@ -25,6 +25,7 @@
 #include "ZoneCull.h"
 #include "CdStream.h"
 #include "FileLoader.h"
+#include "CutoutModels.h"
 #include "MemoryHeap.h"
 #include "Streaming.h"
 #include "ColStore.h"
@@ -704,6 +705,11 @@ SetModelInfoFlags(CSimpleModelInfo *mi, uint32 flags)
 	mi->m_ignoreDrawDist =	!!(flags & 0x100);
 	mi->m_isCodeGlass =	!!(flags & 0x200);
 	mi->m_isArtistGlass =	!!(flags & 0x400);
+#ifdef PSP
+	mi->m_isCutout = IsCutoutModelName(mi->GetModelName());
+#else
+	mi->m_isCutout = false;
+#endif
 }
 
 int
