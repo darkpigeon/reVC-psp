@@ -1537,15 +1537,21 @@ extern "C" unsigned long linearSpaceFree(void);	// libctru
 //   view to get under it and loaded them again right away, free memory
 //   didn't change, and the budget slid from 5.3 MB to 4 MB with the room
 //   popping in and out.
-// Between the two (the margin) it stays. A failed allocation also holds it
-// at what's loaded and stops the raising for 30 s. Not during cutscenes
-// (they make their own room), not with fixed_data_kb (the old fixed budget).
+// Between the two (the margin) it stays. A failed allocation with less than
+// that free also holds it at what's loaded and stops the raising for 10 s;
+// one with more than that free failed because the free memory is in small
+// pieces, and a smaller budget doesn't help (the second cutscene of the
+// first mission with music on: a 377 KB block failed with 2.7 MB free, the
+// budget was held at 4.3 MB for 30 s with 3.4 MB free, and the streets and
+// the cutscene's room popped in and out all that time): the budget stays.
+// Not during cutscenes (they make their own room), not with fixed_data_kb
+// (the old fixed budget).
 enum {
 	FOLLOW_EVERY = 60,	// frames
 	FOLLOW_MARGIN_KB = 256,
 	FOLLOW_STEP_KB = 512,
 	FOLLOW_MAX_EXTRA_KB = 3072,
-	FOLLOW_HOLD_FRAMES = 900,
+	FOLLOW_HOLD_FRAMES = 300,
 	FOLLOW_MIN_KB = 4096,	// as pspStreamingBudget's lowest
 };
 
@@ -1560,6 +1566,20 @@ followFreeMemory(bool failed)
 	int nextKB = curKB;
 	const char *why = nil;
 	if(failed){
+		int cacheRoomKB = pspTune.audio ? Max(pspSfxCacheMemKB() - pspSfxCacheUsedKB(), 0) : 0;
+		int freeKB = pspFreeHeapKB();
+		if(freeKB >= MIN_FREE_KB + cacheRoomKB){
+			static uint32 lastLog;
+			uint32 now = CTimer::GetTimeInMillisecondsPauseMode();
+			if(now - lastLog > 5000){
+				lastLog = now;
+				char b[128];
+				snprintf(b, sizeof(b), "memory: an allocation failed with %d KB free (in small pieces), streaming budget kept at %d KB\n",
+					freeKB, curKB);
+				pspLog(b);
+			}
+			return;
+		}
 		nextKB = Min(curKB, usedKB);
 		hold = FOLLOW_HOLD_FRAMES;
 		why = "an allocation failed";
