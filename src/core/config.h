@@ -582,6 +582,13 @@ static_assert(false, "SUPPORT_XBOX_SCRIPT and SUPPORT_MOBILE_SCRIPT are mutually
 	#undef PS2_AUDIO_PATHS
 	#undef MISSION_REPLAY		// mobile feature: saves at every mission start (crashed on the PSP)
 	#undef USE_MISSION_REPLAY_OVERRIDE_FOR_NON_MOBILE_SCRIPT
+	// From the Dreamcast port (dca3): collision vertices as 16 bit fixed
+	// point (a third of the float size, the whole map's collision stays
+	// loaded) and the reVC option that spreads the population, bullet and
+	// zone updates over several frames. The defines SQUEEZE_PERFORMANCE
+	// takes out above are already taken out for the PSP.
+	#define COMPRESSED_COL_VECTORS
+	#define SQUEEZE_PERFORMANCE
 #endif
 
 #endif // VANILLA_DEFINES
