@@ -184,9 +184,10 @@ Set `crash_log = 1` in `psp_settings.txt` and play to the crash again. The game 
 switch). On a real PSP a crash also shows a red screen and writes `reVC_crash.txt` with the
 registers and the stack. Send both files with the report, and say which EBOOT (CI run) it was.
 
-- **PPSSPP** can't run the crash catcher, so there's no `reVC_crash.txt`; the log is written line
-  by line instead. Note the address PPSSPP shows (or find it in PPSSPP's own log, *Tools >
-  Developer tools > Logging*) and send it with `reVC_log.txt`.
+- **PPSSPP**: use `crash_log = 2` (every line written at once; costs next to nothing there).
+  PPSSPP can't run the crash catcher, so there's no `reVC_crash.txt`: note the address PPSSPP
+  shows (or find it in PPSSPP's own log, *Tools > Developer tools > Logging*) and send it with
+  `reVC_log.txt`.
 - `crash_log = 2` writes every log line at once on a PSP too (slower, nothing is lost).
 
 To find the place in the code: get the `-elf` artifact of the same CI run (its build matches the
