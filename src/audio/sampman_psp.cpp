@@ -161,7 +161,14 @@ updateChannelVolume(cSampleManager *sm, MixChannel *c, uint8 effectsVol, uint8 f
 // Streams
 //
 
-#define STREAM_RING	(64*1024)	// stereo frames: 1.5 s of 44.1 kHz, room for a slow memory stick read
+// The decoded ring holds stereo frames at the output rate (OUT_RATE: the
+// decoder converts while it fills it), music_buffer_ms of them rounded up to
+// a power of two: what plays while the decoder thread waits for a slow
+// memory stick read. It used to hold 64K frames at the file's own rate
+// (1.5 - 2 s) in all three streams: 768 KB of the PSP-1000's 15 MB, now
+// 96 KB there (8K frames, 0.5 s of 16 kHz).
+static uint32 ringFrames = 64*1024;
+#define STREAM_RING ringFrames
 #define STREAM_READBUF	(16*1024)
 #define MP3_MAX_FRAME	2881
 
@@ -187,17 +194,22 @@ struct MixStream
 	bool opened, decoding, eof, loop;
 	volatile bool playing, paused;
 	uint32 startMS;		// position of the first decoded sample
-	uint64 framesPlayed;	// output position in source sample frames
+	uint64 framesPlayed;	// frames played, at OUT_RATE
 	// codec
 	unsigned long codec[65] __attribute__((aligned(64)));
 	bool codecReady;
 	uint8 *inBuf;		// compressed data window
 	uint32 inLen, inOff;
 	int16 *pcmFrame;	// one decoded frame, stereo
-	// decoded ring (stereo frames at sampleRate)
+	// decoded ring (stereo frames at OUT_RATE)
 	int16 *ring;
 	volatile uint32 ringWrite, ringRead;	// in frames, wrap at STREAM_RING
 	uint32 frac;
+	// rate conversion on the way into the ring (decoder thread)
+	uint32 rsStep;		// source frames per output frame, 16.16
+	uint32 rsPos;
+	int32 rsAccL, rsAccR, rsN;	// (fewer out than in: frames being averaged)
+	int32 rsPrevL, rsPrevR;		// (more out than in: the last source frame)
 	int32 volL, volR;
 	uint32 volume, pan;
 	bool effectFlag;
@@ -211,6 +223,7 @@ struct MixStream
 	volatile bool pending;	// a request is waiting (game view: "opening")
 };
 enum { REQ_OPEN = 1, REQ_CLOSE = 2 };
+static void resetResampler(MixStream *s);
 static MixStream streams[MAX_STREAMS];
 static uint32 nStreamLength[TOTAL_STREAMED_SOUNDS];
 static bool8 nStreamLoopedFlag[MAX_STREAMS];
@@ -540,6 +553,7 @@ openStream(MixStream *s, uint32 track)
 	s->framesPlayed = 0;
 	s->ringRead = s->ringWrite = 0;
 	s->frac = 0;
+	resetResampler(s);
 	s->eof = false;
 	s->paused = false;
 	s->decoding = true;
@@ -571,6 +585,7 @@ seekStreamMS(MixStream *s, uint32 ms)
 	seekBytes(s, pos);
 	s->ringRead = s->ringWrite = 0;
 	s->frac = 0;
+	resetResampler(s);
 	s->startMS = ms;
 	s->framesPlayed = 0;
 	unlockMix();
@@ -640,11 +655,64 @@ ringFill(MixStream *s)
 }
 
 static inline void
+ringPutOut(MixStream *s, uint32 &w, int32 l, int32 r)
+{
+	s->ring[w*2] = (int16)l;
+	s->ring[w*2+1] = (int16)r;
+	w = (w + 1) & (STREAM_RING - 1);
+}
+
+static void
+resetResampler(MixStream *s)
+{
+	s->rsStep = s->sampleRate ? (uint32)(((uint64)s->sampleRate << 16) / OUT_RATE) : 0x10000;
+	if(s->rsStep == 0) s->rsStep = 1;
+	s->rsPos = 0;
+	s->rsAccL = s->rsAccR = s->rsN = 0;
+	s->rsPrevL = s->rsPrevR = 0;
+}
+
+// one decoded source frame into the ring, converted to OUT_RATE
+static inline void
 ringPut(MixStream *s, uint32 &w, int16 l, int16 r)
 {
-	s->ring[w*2] = l;
-	s->ring[w*2+1] = r;
-	w = (w + 1) & (STREAM_RING - 1);
+	uint32 step = s->rsStep;
+	if(step == 0x10000){
+		ringPutOut(s, w, l, r);
+	}else if(step >= 0x18000){
+		// far fewer frames out than in (32 or 44.1 kHz music to 16 kHz): each
+		// output frame is the average of the source frames it covers (a
+		// little low-pass against the high notes coming back as noise)
+		s->rsAccL += l;
+		s->rsAccR += r;
+		s->rsN++;
+		s->rsPos += 0x10000;
+		if(s->rsPos >= step){
+			s->rsPos -= step;
+			ringPutOut(s, w, s->rsAccL / s->rsN, s->rsAccR / s->rsN);
+			s->rsAccL = s->rsAccR = s->rsN = 0;
+		}
+	}else{
+		// more out than in, or nearly as many (48 -> 44.1 kHz: averaging 1 or
+		// 2 frames by turns would wobble): blended between the last source
+		// frame and this one
+		while(s->rsPos < 0x10000){
+			int32 t = s->rsPos >> 1;	// 0..32767
+			ringPutOut(s, w, s->rsPrevL + (((l - s->rsPrevL) * t) >> 15),
+				s->rsPrevR + (((r - s->rsPrevR) * t) >> 15));
+			s->rsPos += step;
+		}
+		s->rsPos -= 0x10000;
+		s->rsPrevL = l;
+		s->rsPrevR = r;
+	}
+}
+
+// ring frames that this many source frames can turn into
+static inline uint32
+ringRoomFor(MixStream *s, uint32 srcFrames)
+{
+	return (uint32)(((uint64)srcFrames << 16) / s->rsStep) + 2;
 }
 
 static const int imaSteps[89] = {
@@ -870,7 +938,7 @@ static void
 decodeWav(MixStream *s)
 {
 	if(s->type == STREAM_WAV_IMA){
-		while(STREAM_RING - 1 - ringFill(s) >= s->samplesPerBlock){
+		while(STREAM_RING - 1 - ringFill(s) >= ringRoomFor(s, s->samplesPerBlock)){
 			if(s->inLen - s->inOff < s->blockAlign)
 				refill(s);
 			if(s->inLen - s->inOff < s->blockAlign){
@@ -884,7 +952,7 @@ decodeWav(MixStream *s)
 		}
 	}else{
 		uint32 frameBytes = 2*s->channels;
-		while(STREAM_RING - 1 - ringFill(s) >= 1024){
+		while(STREAM_RING - 1 - ringFill(s) >= ringRoomFor(s, 1024)){
 			if(s->inLen - s->inOff < frameBytes)
 				refill(s);
 			uint32 avail = (s->inLen - s->inOff) / frameBytes;
@@ -919,7 +987,7 @@ decodeStream(MixStream *s)
 		decodeWav(s);
 		return;
 	}
-	while(STREAM_RING - 1 - ringFill(s) >= 1152){
+	while(STREAM_RING - 1 - ringFill(s) >= ringRoomFor(s, 1152)){
 		Mp3Header h;
 		if(!syncFrame(s, &h)){
 			if(rewindForLoop(s))
@@ -1099,33 +1167,18 @@ mixChannelAdpcm(MixChannel *c)
 static void
 mixStream(MixStream *s)
 {
-	uint32 step = (s->sampleRate << 16) / OUT_RATE;
-	uint32 frac = s->frac;
+	// (the ring is at OUT_RATE already: one frame per output sample; an
+	// underrun just leaves the rest of the block silent)
 	uint32 r = s->ringRead;
-	uint32 avail = ringFill(s);
+	uint32 n = Min(ringFill(s), (uint32)MIX_SAMPLES);
 	int32 vl = s->volL, vr = s->volR;
-	uint32 used = 0;
-	for(int i = 0; i < MIX_SAMPLES; i++){
-		if(used >= avail)
-			break;	// underrun: decoder will catch up
+	for(uint32 i = 0; i < n; i++){
 		mixBuf[i*2] += s->ring[r*2] * vl;
 		mixBuf[i*2+1] += s->ring[r*2+1] * vr;
-		frac += step;
-		uint32 adv = frac >> 16;
-		frac &= 0xFFFF;
-		// Never step past what's decoded: a 44.1 kHz stream advances 2-3
-		// frames per output sample, and overshooting the write position by
-		// even one frame made the ring look full: the mixer then played the
-		// whole ring again, the last 0.7 s once more (a line said twice in a
-		// cutscene, whenever the decoder fell behind for a moment).
-		if(used + adv > avail)
-			adv = avail - used;
-		r = (r + adv) & (STREAM_RING - 1);
-		used += adv;
+		r = (r + 1) & (STREAM_RING - 1);
 	}
 	s->ringRead = r;
-	s->frac = frac;
-	s->framesPlayed += used;
+	s->framesPlayed += n;
 }
 
 static int statInit, statInitOk, statStart;
@@ -1253,6 +1306,35 @@ cSampleManager::Initialise(void)
 		return FALSE;
 	}
 
+	if(pspTune.audioRate != 44100){
+		// lower output rates (LCS/VCS-like sound) mix fewer samples:
+		// blocks of about 23 ms, a multiple of 64 samples
+		OUT_RATE = pspTune.audioRate;
+		MIX_SAMPLES = OUT_RATE == 22050 ? 512 : OUT_RATE == 16000 ? 384 : 256;
+		int r = sceAudioSRCChReserve(MIX_SAMPLES, OUT_RATE, 2);
+		if(r >= 0){
+			useSRC = true;
+			hwChannel = 0;
+		}else{
+			logf("audio: no low rate channel (%08x), using 44100 Hz\n", r);
+			OUT_RATE = 44100;
+			MIX_SAMPLES = 1024;
+		}
+	}
+	if(!useSRC)
+		hwChannel = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, MIX_SAMPLES, PSP_AUDIO_FORMAT_STEREO);
+	if(hwChannel < 0){
+		logf("audio: no hardware channel (%08x)\n", hwChannel);
+		return FALSE;
+	}
+	// the stream rings: music_buffer_ms at the output rate (see ringFrames)
+	{
+		uint32 want = (uint32)((uint64)OUT_RATE * pspTune.musicBufferMs / 1000);
+		if(want < 8192) want = 8192;
+		ringFrames = 1;
+		while(ringFrames < want)
+			ringFrames <<= 1;
+	}
 	// MP3 decoding on the Media Engine
 	if(pspTune.music){
 		int r = sceUtilityLoadModule(PSP_MODULE_AV_AVCODEC);
@@ -1302,27 +1384,6 @@ cSampleManager::Initialise(void)
 				dumpFd = sceIoOpen("audio_dump.raw", PSP_O_WRONLY|PSP_O_CREAT|PSP_O_TRUNC, 0777);
 		}
 	}
-	if(pspTune.audioRate != 44100){
-		// lower output rates (LCS/VCS-like sound) mix fewer samples:
-		// blocks of about 23 ms, a multiple of 64 samples
-		OUT_RATE = pspTune.audioRate;
-		MIX_SAMPLES = OUT_RATE == 22050 ? 512 : OUT_RATE == 16000 ? 384 : 256;
-		int r = sceAudioSRCChReserve(MIX_SAMPLES, OUT_RATE, 2);
-		if(r >= 0){
-			useSRC = true;
-			hwChannel = 0;
-		}else{
-			logf("audio: no low rate channel (%08x), using 44100 Hz\n", r);
-			OUT_RATE = 44100;
-			MIX_SAMPLES = 1024;
-		}
-	}
-	if(!useSRC)
-		hwChannel = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, MIX_SAMPLES, PSP_AUDIO_FORMAT_STEREO);
-	if(hwChannel < 0){
-		logf("audio: no hardware channel (%08x)\n", hwChannel);
-		return FALSE;
-	}
 	mixLock = sceKernelCreateSema("mixlock", 0, 1, 1, NULL);
 	streamLock = sceKernelCreateSema("streamlock", 0, 1, 1, NULL);
 	reqLock = sceKernelCreateSema("streamreq", 0, 1, 1, NULL);
@@ -1336,9 +1397,10 @@ cSampleManager::Initialise(void)
 	_bSampmanInitialised = TRUE;
 	{
 		char b[160];
-		snprintf(b, sizeof(b), "audio: ready, %d Hz, sfx cache %d KB, speech slots %d KB, %s samples, music %d\n",
+		snprintf(b, sizeof(b), "audio: ready, %d Hz, sfx cache %d KB, speech slots %d KB, %s samples, music %d (buffers %d ms, %d KB each)\n",
 			OUT_RATE, (int)(cacheBudget/1024), (int)((pedSlotBytes*MAX_PEDSFX + storedSize(gPlayerTalkDataSize))/1024),
-			sfxAdpcm ? "4-bit ADPCM" : "16-bit", (int)codecModuleLoaded);
+			sfxAdpcm ? "4-bit ADPCM" : "16-bit", (int)codecModuleLoaded,
+			(int)((uint64)ringFrames * 1000 / OUT_RATE), (int)((ringFrames*4 + STREAM_READBUF + MP3_MAX_FRAME + 1152*4)/1024));
 		pspLog(b);
 	}
 	return TRUE;
@@ -1808,7 +1870,7 @@ cSampleManager::GetStreamedFilePosition(uint8 nStream)
 		return s->reqOp == REQ_OPEN ? s->reqPos : 0;
 	if(!s->opened || s->sampleRate == 0)
 		return 0;
-	uint32 ms = s->startMS + (uint32)(s->framesPlayed * 1000 / s->sampleRate);
+	uint32 ms = s->startMS + (uint32)(s->framesPlayed * 1000 / OUT_RATE);
 	if(s->loop && s->lengthMS)
 		ms %= s->lengthMS;
 	return ms;

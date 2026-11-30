@@ -32,6 +32,7 @@ struct PspTune
 	int motionBlur;		// 0 off, 1 VCS-like trails when driving fast, 2 stronger
 	int sfxAdpcm;		// 1: sound effects and speech kept as 4-bit ADPCM (a quarter of the memory)
 	int ramCounter;		// 1: memory in use at the top left of the screen
+	int musicBufferMs;	// decoded music/speech each stream keeps ahead (memory: 64 KB a second at 16 kHz)
 };
 
 extern PspTune pspTune;

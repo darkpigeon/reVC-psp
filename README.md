@@ -170,6 +170,7 @@ delete it to get the defaults back) and restart the game.
 | `audio_rate` | 16000 | Sound output rate: 11025, 16000 (like LCS/VCS), 22050 or 44100. |
 | `sfx_cache_kb` | 3072 | Memory for sound effects. |
 | `sfx_adpcm` | 0 (PSP-1000: 1) | 1 = sound effects and speech are kept as 4-bit ADPCM, encoded as they're read from SFX.RAW (no file conversion): a quarter of the memory, a little hiss. `sfx_cache_kb` then holds as much as before in about a quarter of it. |
+| `music_buffer_ms` | 1000 (PSP-1000: 500) | How much decoded music/speech is kept ready per stream (500–3000 ms). It's stored at the output rate (16 kHz on the PSP-1000), so 500 ms is 32 KB per stream instead of the old 256 KB. Raise it if music or cutscene speech stutters. |
 | `ram_counter` | 0 | 1 = memory in use at the top left of the screen, in KB: `RAM` is the heap (in use / its size), `streaming` the streamed models (loaded / the budget). Updated 4 times a second. |
 | `near_clip` | 1.25 | Camera near plane in metres (higher = less flicker far away). |
 | `road_bias`, `decal_bias` | 6, 3 | Keep distant roads and ground details from flickering (0 = off). |
@@ -224,6 +225,7 @@ tools/tests/anim/run.sh        # delta-compressed animations (PSP-1000 build)
 tools/tests/textures/run.sh    # shared textures
 PSPSDK_INC=$PSPDEV/psp/sdk/include tools/tests/vertices/run.sh   # 16 bit world vertices
 tools/tests/sfxadpcm/run.sh     # 4-bit sound effects (sfx_adpcm)
+tools/tests/streamrate/run.sh   # music rate conversion while decoding
 ```
 
 `compact_vertices = 0` in `psp_settings.txt` (a testing aid, like `cpu_clip`) switches the 16 bit

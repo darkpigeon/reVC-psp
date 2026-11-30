@@ -317,6 +317,7 @@ static const PspTune pspTuneDefaults = {
 	0,	// motionBlur: off on the 3DS (its copy of the picture came out shifted)
 	0,	// sfxAdpcm: plenty of memory
 	0,	// ramCounter
+	1000,	// musicBufferMs
 };
 #elif defined(PSP_LITE)
 // PSP-1000 (32 MB): very short draw distance, few people and cars, no music
@@ -348,6 +349,7 @@ static const PspTune pspTuneDefaults = {
 	1,	// motionBlur
 	1,	// sfxAdpcm: 4-bit sound, ~1 MB less memory with the speech slots
 	0,	// ramCounter
+	500,	// musicBufferMs: 3 streams x 32 KB
 };
 #else
 static const PspTune pspTuneDefaults = {
@@ -378,6 +380,7 @@ static const PspTune pspTuneDefaults = {
 	1,	// motionBlur
 	0,	// sfxAdpcm: 16-bit sound, there's memory for it
 	0,	// ramCounter
+	1000,	// musicBufferMs
 };
 #endif
 PspTune pspTune = pspTuneDefaults;
@@ -463,6 +466,8 @@ static const char *tuneHelp =
 	"#   memory (sfx_cache_kb then holds as much, in about a quarter), a little hiss\n"
 	"# ram_counter: 1 = memory in use at the top left of the screen (RAM: the heap,\n"
 	"#   streaming: the streamed models and their budget), in KB\n"
+	"# music_buffer_ms: music and speech decoded ahead, per stream (500 - 3000); more\n"
+	"#   rides over slower memory stick reads, costs 64 KB a second at 16 kHz x 3 streams\n"
 	"# near_clip: camera near plane in metres (0.9 - 2.0), higher = less flickering\n"
 	"#   of distant roads and buildings, but walls close to the camera get cut\n"
 	"# road_bias / decal_bias: pull roads and ground decals (markings, shadows) in front of\n"
@@ -557,6 +562,7 @@ pspLoadTune(void)
 			else if(strcmp(key, "sfx_cache_kb") == 0) pspTune.sfxCacheKB = Clamp((int)val, 512, 16384);
 			else if(strcmp(key, "sfx_adpcm") == 0) pspTune.sfxAdpcm = (int)val != 0;
 			else if(strcmp(key, "ram_counter") == 0) pspTune.ramCounter = (int)val != 0;
+			else if(strcmp(key, "music_buffer_ms") == 0) pspTune.musicBufferMs = Clamp((int)val, 500, 3000);
 			else if(strcmp(key, "ground_fix") == 0) pspTune.groundFix = val <= 0.0f ? 0.0f : Clamp(val, 1.0f, 50.0f);
 			else if(strcmp(key, "road_bias") == 0) pspTune.roadDepthBias = Clamp((int)val, 0, 32);
 			else if(strcmp(key, "decal_bias") == 0) pspTune.decalDepthBias = Clamp((int)val, 0, 32);
@@ -666,21 +672,21 @@ pspLoadTune(void)
 #endif
 	// new file, or settings added by a newer version missing: (re)write it
 	// with the current values so every setting is listed
-	if(found < 27 || version < SETTINGS_VERSION || limited || oldName){	// (limited: the file shows what's used)
+	if(found < 28 || version < SETTINGS_VERSION || limited || oldName){	// (limited: the file shows what's used)
 		f = fopen(SETTINGS_FILE, "w");
 		if(f){
 			fputs(tuneHelp, f);
 			fprintf(f, "draw_distance=%d\nlod_scale=%.2f\nped_density=%.2f\ncar_density=%.2f\n"
 				"shadows=%d\nparticles=%d\ndetail_water=%d\nshow_fps=%d\ncar_reflections=%d\nground_fix=%.1f\n"
 				"audio=%d\nmusic=%d\nsfx_cache_kb=%d\nnear_clip=%.2f\nroad_bias=%d\ndecal_bias=%d\naudio_rate=%d\n"
-				"auto_quality=%d\nmin_draw_distance=%d\nfps_target=%d\nfast_hud=%d\ncolour_filter=%d\nmotion_blur=%d\ncrash_log=%d\nsfx_adpcm=%d\nram_counter=%d\nsettings_version=%d\n",
+				"auto_quality=%d\nmin_draw_distance=%d\nfps_target=%d\nfast_hud=%d\ncolour_filter=%d\nmotion_blur=%d\ncrash_log=%d\nsfx_adpcm=%d\nram_counter=%d\nmusic_buffer_ms=%d\nsettings_version=%d\n",
 				(int)pspTune.drawDistance, pspTune.lodScale, pspTune.pedDensity, pspTune.carDensity,
 				pspTune.shadows, pspTune.particles, pspTune.detailWater, pspTune.showFps,
 				pspTune.carReflections, pspTune.groundFix,
 				pspTune.audio, pspTune.music, pspTune.sfxCacheKB, pspTune.nearClip,
 				pspTune.roadDepthBias, pspTune.decalDepthBias, pspTune.audioRate,
 				pspTune.autoQuality, (int)pspTune.minDrawDistance, pspTune.fpsTarget, pspTune.halfRateHud,
-				pspTune.colourFilter, pspTune.motionBlur, pspCrashLog, pspTune.sfxAdpcm, pspTune.ramCounter, SETTINGS_VERSION);
+				pspTune.colourFilter, pspTune.motionBlur, pspCrashLog, pspTune.sfxAdpcm, pspTune.ramCounter, pspTune.musicBufferMs, SETTINGS_VERSION);
 			if(pspHeapLimitKB)
 				fprintf(f, "heap_limit_kb=%d\n", pspHeapLimitKB);
 			if(!pspVectorUnit)
