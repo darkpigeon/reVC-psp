@@ -622,16 +622,23 @@ evictRaster(Raster *raster)
 }
 
 // Cutouts, from the Dreamcast port's punch-through list: the game sets an
-// alpha test reference of 128 or more for the models whose texture alpha
-// only cuts out shapes (trees, fences; CutoutModels.cpp in the game). Those
-// are drawn with the alpha test and no blending: the GE doesn't read the
-// frame buffer for them and they write depth like solid geometry. Only
-// when the alpha comes from the texture alone: vertex or material alpha
-// (a model fading in) still blends.
+// alpha test reference of 128 + its reference for the models whose texture
+// alpha only cuts out shapes (trees, fences; CutoutModels.cpp in the game).
+// Those are drawn with the alpha test at half and no blending: the GE
+// doesn't read the frame buffer for them and they write depth like solid
+// geometry. Only when the alpha comes from the texture alone: with vertex
+// or material alpha (a model fading in) they blend as before, with the
+// game's reference from the low 7 bits (alphaRefInUse).
+enum { CUTOUT_MARK = 128, CUTOUT_REF = 128 };
 static inline int32
 isCutout(void)
 {
-	return rs.textureAlpha && !rs.vertexAlpha && rs.alphaRef >= 128;
+	return rs.textureAlpha && !rs.vertexAlpha && rs.alphaRef >= CUTOUT_MARK;
+}
+static inline int32
+alphaRefInUse(void)
+{
+	return rs.alphaRef >= CUTOUT_MARK ? rs.alphaRef - CUTOUT_MARK : rs.alphaRef;
 }
 
 // Bring GE state in line with the RW state
@@ -715,7 +722,7 @@ flushRenderState(void)
 		}
 		if(at){
 			int32 func = cutout ? GU_GEQUAL : alphaFuncMap[rs.alphaFunc];
-			int32 ref = rs.alphaRef;
+			int32 ref = cutout ? CUTOUT_REF : alphaRefInUse();
 			if(force || func != ge.alphaFunc || ref != ge.alphaRef){
 				sceGuAlphaFunc(func, ref, 0xFF);
 				ge.alphaFunc = func;

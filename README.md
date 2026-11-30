@@ -193,6 +193,17 @@ The PSP code is mostly in `src/skel/psp` (platform, input, saves, cheat menu, GP
 are in `src/core/config.h`, section "Sony PSP". The XMB pictures are `res/psp/ICON0.PNG` and
 `res/psp/PIC1.PNG` (you can put your own there).
 
+### Host tests (PC, no game files)
+
+```
+tools/tests/anim/run.sh        # delta-compressed animations (PSP-1000 build)
+tools/tests/textures/run.sh    # shared textures
+PSPSDK_INC=$PSPDEV/psp/sdk/include tools/tests/vertices/run.sh   # 16 bit world vertices
+```
+
+`compact_vertices = 0` in `psp_settings.txt` (a testing aid, like `cpu_clip`) switches the 16 bit
+world vertices off, to compare on the PSP.
+
 ## Known limitations
 
 - Textures must be converted with `pspconv.exe`: unconverted PC data loads slowly and runs out

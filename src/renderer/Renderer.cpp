@@ -220,15 +220,17 @@ CRenderer::RenderOneNonRoad(CEntity *e)
 	}
 #if defined(PSP) && !defined(N3DS)
 	// Trees, fences, bushes (CutoutModels.cpp): an alpha test reference of
-	// 128 or more tells the PSP backend to draw their texture alpha as a
-	// cutout, with blending off (like the punch-through list of the
-	// Dreamcast port). The game itself only uses references of 0 and 3.
+	// 128 + the reference in use tells the PSP backend to draw their texture
+	// alpha as a cutout, with blending off (like the punch-through list of
+	// the Dreamcast port); draws of them that still blend (vertex or
+	// material alpha) keep the reference in the low 7 bits. The game itself
+	// only uses references of 0 and 3.
 	CBaseModelInfo *cutoutMi = CModelInfo::GetModelInfo(e->GetModelIndex());
 	bool cutout = cutoutMi->IsSimple() && ((CSimpleModelInfo*)cutoutMi)->m_isCutout;
 	int32 savedAlphaRef = 0;
 	if(cutout){
 		savedAlphaRef = rw::GetRenderState(rw::ALPHATESTREF);
-		rw::SetRenderState(rw::ALPHATESTREF, 129);
+		rw::SetRenderState(rw::ALPHATESTREF, 128 + (savedAlphaRef & 127));
 	}
 	e->Render();
 	if(cutout)
