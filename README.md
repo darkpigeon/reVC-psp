@@ -173,8 +173,29 @@ delete it to get the defaults back) and restart the game.
 | `road_bias`, `decal_bias` | 6, 3 | Keep distant roads and ground details from flickering (0 = off). |
 | `ground_fix` | 0 | Leave at 0. |
 | `show_fps` | 1 | Timing lines in the log (only written while testing). |
+| `crash_log` | 0 | 1 = write `reVC_log.txt` (and `reVC_crash.txt` on a PSP) for crash reports, see below. 2 = every log line at once. |
 
 If the game is slow, lower `min_draw_distance` first (300, then 200), then the densities.
+
+## If the game crashes
+
+Set `crash_log = 1` in `psp_settings.txt` and play to the crash again. The game then writes
+`reVC_log.txt` next to `EBOOT.PBP` (written every frame, so it survives the crash or the power
+switch). On a real PSP a crash also shows a red screen and writes `reVC_crash.txt` with the
+registers and the stack. Send both files with the report, and say which EBOOT (CI run) it was.
+
+- **PPSSPP** can't run the crash catcher, so there's no `reVC_crash.txt`; the log is written line
+  by line instead. Note the address PPSSPP shows (or find it in PPSSPP's own log, *Tools >
+  Developer tools > Logging*) and send it with `reVC_log.txt`.
+- `crash_log = 2` writes every log line at once on a PSP too (slower, nothing is lost).
+
+To find the place in the code: get the `-elf` artifact of the same CI run (its build matches the
+`code base:` line of the log) and run, with pspdev installed:
+
+```
+tools/crash2line.sh reVC_log.txt reVC reVC_crash.txt     # a PSP's report
+tools/crash2line.sh reVC_log.txt reVC 0x08a1b2c4          # an address, e.g. from PPSSPP
+```
 
 ## Building from source
 

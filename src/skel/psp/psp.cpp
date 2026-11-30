@@ -86,16 +86,50 @@ static int *pspLogLenPtr;
 static int pspLogBufSize;
 static void pspLogLocked(const char *str, char *logBuf, int logSize, int &logLen);
 
-// the log is only written while testing (an autostart.txt next to the EBOOT)
+// The log is only written while testing (an autostart.txt next to the
+// EBOOT), or with crash_log = 1 in psp_settings.txt: the log and the crash
+// catcher without the testing aids, for players to send in when the game
+// crashes. In that mode the log is written every frame and the file closed
+// after every write, so what's in it survives a crash or the power switch;
+// crash_log = 2 (and 1 where the crash catcher can't work, PPSSPP) writes
+// every line at once, so nothing at all is lost.
+int pspCrashLog;	// crash_log from the settings (read before they're loaded: crashLogSetting)
+static bool pspLogEveryLine;
+static bool pspLogStarted;	// the file was emptied at the start of this run
+static int crashLogSetting(void);
 static bool
 pspLogOn(void)
 {
 	static int on = -1;
 	if(on < 0){
 		struct stat st;
-		on = stat("autostart.txt", &st) == 0;
+		pspCrashLog = crashLogSetting();
+		pspLogEveryLine = pspCrashLog >= 2;
+		on = stat("autostart.txt", &st) == 0 || pspCrashLog;
 	}
 	return on;
+}
+
+static SceUID
+openLog(void)
+{
+	SceUID fd = sceIoOpen(LOG_FILE, PSP_O_WRONLY | PSP_O_CREAT | (pspLogStarted ? PSP_O_APPEND : PSP_O_TRUNC), 0777);
+	if(fd >= 0)
+		pspLogStarted = true;
+	return fd;
+}
+
+// crash_log: close after every write, the file's size is only on the
+// Memory Stick once it's closed
+static void
+logWritten(void)
+{
+#ifndef N3DS	// (the 3DS has its own log writer thread)
+	if(pspCrashLog && logFd >= 0){
+		sceIoClose(logFd);
+		logFd = -1;
+	}
+#endif
 }
 
 void
@@ -130,10 +164,11 @@ pspLogLocked(const char *str, char *logBuf, int logSize, int &logLen)
 	if(str == nil){
 		if(logLen > 0){
 			if(logFd < 0)
-				logFd = sceIoOpen(LOG_FILE, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+				logFd = openLog();
 			if(logFd >= 0)
 				sceIoWrite(logFd, logBuf, logLen);
 			logLen = 0;
+			logWritten();
 		}
 		return;
 	}
@@ -142,13 +177,18 @@ pspLogLocked(const char *str, char *logBuf, int logSize, int &logLen)
 		pspLogLocked(nil, logBuf, logSize, logLen);
 	if(n > logSize){
 		if(logFd < 0)
-			logFd = sceIoOpen(LOG_FILE, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+			logFd = openLog();
 		if(logFd >= 0)
 			sceIoWrite(logFd, str, n);
+		logWritten();
 		return;
 	}
 	memcpy(logBuf + logLen, str, n);
 	logLen += n;
+#ifndef N3DS
+	if(pspLogEveryLine)
+		pspLogLocked(nil, logBuf, logSize, logLen);
+#endif
 }
 
 void
@@ -216,9 +256,10 @@ pspLogWriteNow(const char *str)
 	if(!pspLogOn())
 		return;
 	if(logFd < 0)
-		logFd = sceIoOpen(LOG_FILE, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
+		logFd = openLog();
 	if(logFd >= 0)
 		sceIoWrite(logFd, str, strlen(str));
+	logWritten();
 }
 
 static int pspHeapLimitKB;
@@ -401,7 +442,27 @@ static const char *tuneHelp =
 	"# fast_hud: 1 = the HUD is redrawn every other frame (saves 2-3 ms per frame), 0 = every frame\n"
 	"# colour_filter: the time-of-day colour grading: 2 = VCS-like (bright, warm days,\n"
 	"#   default), 3 = exactly the PS2 version's filter (stronger tint), 1 = PC, 0 = off\n"
-	"# motion_blur: 1 = trails when driving fast, like VCS (default), 2 = stronger, 0 = off\n";
+	"# motion_blur: 1 = trails when driving fast, like VCS (default), 2 = stronger, 0 = off\n"
+	"# crash_log: 1 = write reVC_log.txt, and reVC_crash.txt when the game crashes on a PSP,\n"
+	"#   to send in with a crash report (a little slower); 2 = also every line at once; 0 = off\n";
+
+// crash_log from the settings file, read on its own: the log starts before
+// the settings are loaded (pspLoadTune)
+static int
+crashLogSetting(void)
+{
+	FILE *f = fopen(SETTINGS_FILE, "r");
+	if(f == nil)
+		return 0;
+	char line[128], key[64];
+	float val;
+	int v = 0;
+	while(fgets(line, sizeof(line), f))
+		if(line[0] != '#' && sscanf(line, " %63[^= ] = %f", key, &val) == 2 && strcmp(key, "crash_log") == 0)
+			v = (int)val;
+	fclose(f);
+	return v < 0 ? 0 : v > 2 ? 2 : v;
+}
 
 unsigned int
 pspTimeUs(void)
@@ -451,6 +512,7 @@ pspLoadTune(void)
 			else if(strcmp(key, "compact_vertices") == 0){ rw::psp::compactVertices = (int)val; found--; }	// testing aid: 16 bit world vertices
 #endif
 			else if(strcmp(key, "car_reflections") == 0) pspTune.carReflections = (int)val;
+			else if(strcmp(key, "crash_log") == 0) ;	// (read at the start: crashLogSetting)
 			else if(strcmp(key, "audio") == 0) pspTune.audio = (int)val;
 			else if(strcmp(key, "near_clip") == 0) pspTune.nearClip = Clamp(val, 0.5f, 3.0f);
 			else if(strcmp(key, "music") == 0) pspTune.music = (int)val;
@@ -564,21 +626,21 @@ pspLoadTune(void)
 #endif
 	// new file, or settings added by a newer version missing: (re)write it
 	// with the current values so every setting is listed
-	if(found < 24 || version < SETTINGS_VERSION || limited || oldName){	// (limited: the file shows what's used)
+	if(found < 25 || version < SETTINGS_VERSION || limited || oldName){	// (limited: the file shows what's used)
 		f = fopen(SETTINGS_FILE, "w");
 		if(f){
 			fputs(tuneHelp, f);
 			fprintf(f, "draw_distance=%d\nlod_scale=%.2f\nped_density=%.2f\ncar_density=%.2f\n"
 				"shadows=%d\nparticles=%d\ndetail_water=%d\nshow_fps=%d\ncar_reflections=%d\nground_fix=%.1f\n"
 				"audio=%d\nmusic=%d\nsfx_cache_kb=%d\nnear_clip=%.2f\nroad_bias=%d\ndecal_bias=%d\naudio_rate=%d\n"
-				"auto_quality=%d\nmin_draw_distance=%d\nfps_target=%d\nfast_hud=%d\ncolour_filter=%d\nmotion_blur=%d\nsettings_version=%d\n",
+				"auto_quality=%d\nmin_draw_distance=%d\nfps_target=%d\nfast_hud=%d\ncolour_filter=%d\nmotion_blur=%d\ncrash_log=%d\nsettings_version=%d\n",
 				(int)pspTune.drawDistance, pspTune.lodScale, pspTune.pedDensity, pspTune.carDensity,
 				pspTune.shadows, pspTune.particles, pspTune.detailWater, pspTune.showFps,
 				pspTune.carReflections, pspTune.groundFix,
 				pspTune.audio, pspTune.music, pspTune.sfxCacheKB, pspTune.nearClip,
 				pspTune.roadDepthBias, pspTune.decalDepthBias, pspTune.audioRate,
 				pspTune.autoQuality, (int)pspTune.minDrawDistance, pspTune.fpsTarget, pspTune.halfRateHud,
-				pspTune.colourFilter, pspTune.motionBlur, SETTINGS_VERSION);
+				pspTune.colourFilter, pspTune.motionBlur, pspCrashLog, SETTINGS_VERSION);
 			if(pspHeapLimitKB)
 				fprintf(f, "heap_limit_kb=%d\n", pspHeapLimitKB);
 			if(!pspVectorUnit)
@@ -988,6 +1050,7 @@ n3dsCrashReport(const char *what)
 // loaded at start; on a PSP that doesn't allow it the game runs without.
 #ifndef N3DS
 #include "revccrash_prx.h"
+#include "GitSHA1.h"
 // where a crashed thread is sent (it can't go back to what crashed); the
 // crash catcher's own thread writes the report meanwhile
 static void __attribute__((noinline))
@@ -995,6 +1058,25 @@ pspCrashPark(void)
 {
 	for(;;)
 		__asm__ volatile("nop");
+}
+
+// Where the game's code is: crash addresses (reVC_crash.txt, or the PC in
+// PPSSPP's crash message) minus this are addresses in the reVC ELF of the
+// same build (tools/crash2line.sh)
+static void
+logCodeBase(void)
+{
+	SceKernelModuleInfo mi;
+	memset(&mi, 0, sizeof(mi));
+	mi.size = sizeof(mi);
+	SceUID mod = sceKernelGetModuleIdByAddress((void*)&logCodeBase);
+	char b[200];
+	if(mod >= 0 && sceKernelQueryModuleInfo(mod, &mi) >= 0)
+		snprintf(b, sizeof(b), "code base: text %08x size %08x (module %s, logCodeBase at %08x, build %s)\n",
+			mi.text_addr, mi.text_size, mi.name, (unsigned)(uintptr)&logCodeBase, g_GIT_SHA1);
+	else
+		snprintf(b, sizeof(b), "code base: unknown, logCodeBase at %08x (build %s)\n", (unsigned)(uintptr)&logCodeBase, g_GIT_SHA1);
+	pspLog(b);
 }
 
 static void
@@ -1024,9 +1106,17 @@ startCrashCatcher(void)
 		memcpy(args + len, &park, 4);
 		r = sceKernelStartModule(mod, len + 4, args, &status, nil);
 	}
+	bool working = r >= 0 && status >= 0;
 	char b[256];
-	snprintf(b, sizeof(b), "crash catcher: %s (module %x, handler %x)\n", r >= 0 && status >= 0 ? "on" : "not working on this PSP", (unsigned)r, (unsigned)status);
+	snprintf(b, sizeof(b), "crash catcher: %s (module %x, handler %x)\n", working ? "on" : "not working on this PSP", (unsigned)r, (unsigned)status);
 	pspLog(b);
+	if(!working && pspCrashLog){
+		// no reVC_crash.txt then (PPSSPP shows the crash itself: its address
+		// goes with the code base below): every log line goes out at once
+		pspLogEveryLine = true;
+		pspLog("crash log: every line written at once (no crash catcher)\n");
+	}
+	logCodeBase();
 }
 #endif
 
@@ -1756,7 +1846,7 @@ psCameraShowRaster(RwCamera *camera)
 		n3dsLogWriterStart();
 	}
 #else
-	if((frames % 15) == 14)
+	if((frames % 15) == 14 || pspCrashLog)	// (crash_log: lose at most this frame)
 		pspLogFlush();
 #endif
 #ifdef N3DS

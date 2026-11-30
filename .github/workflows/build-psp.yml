@@ -22,10 +22,24 @@ jobs:
         run: apk add --no-cache cmake ninja git
       - uses: actions/checkout@v4
       - name: Build
+        # -g: line numbers in the ELF for tools/crash2line.sh; it doesn't
+        # change the code, and the PRX in the EBOOT has no debug sections
+        env:
+          CFLAGS: -g
+          CXXFLAGS: -g
         run: |
           psp-cmake -S . -B build-psp -G Ninja -DCMAKE_BUILD_TYPE=Release -DREVC_PSP_LITE=${{ matrix.lite }}
           cmake --build build-psp
+      - name: Check the ELF has line numbers
+        run: |
+          psp-readelf -SW build-psp/src/reVC | grep -E 'debug_(info|line)'
+          psp-addr2line -f -C -e build-psp/src/reVC $(psp-nm build-psp/src/reVC | awk '$3 == "main" { print "0x" $1 }')
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
           path: build-psp/src/EBOOT.PBP
+      # the ELF of this build, for tools/crash2line.sh with a crash's log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}-elf
+          path: build-psp/src/reVC
