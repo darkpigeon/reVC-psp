@@ -63,23 +63,22 @@ free16(void *a)
 // isn't drawn this frame; psp.cpp makes room at the end of the frame and it
 // tries again. For a second after a failure the tries are quiet (no memory
 // guard, no log line per model per frame).
-extern "C" volatile int pspMallocQuiet;	// psp.cpp
-int32 instanceStarved;
-uint32 instanceFailedBytes, instanceFailures;
+InstanceStarve instanceStarve;
 
 static void*
 instMalloc(uint32 size)
 {
-	if(instanceStarved > 0)
-		pspMallocQuiet++;
+	bool quiet = instanceStarve.starved > 0;
+	if(quiet)
+		instanceStarve.mallocQuiet++;
 	void *p = rwMalloc(size, MEMDUR_EVENT | ID_GEOMETRY);
-	if(instanceStarved > 0)
-		pspMallocQuiet--;
+	if(quiet)
+		instanceStarve.mallocQuiet--;
 	if(p == nil && size){
-		if(instanceStarved == 0)
-			instanceFailedBytes = size;
-		instanceStarved = 30;
-		instanceFailures++;
+		if(!quiet)
+			instanceStarve.failedBytes = size;
+		instanceStarve.starved = 30;
+		instanceStarve.failures++;
 	}
 	return p;
 }

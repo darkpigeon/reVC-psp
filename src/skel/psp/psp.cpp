@@ -898,7 +898,12 @@ int pspLargestFreeKB(int capKB);
 int pspFreeHeapKB(void);
 void pspStreamName(int id, char *b, int n);
 static void *memFailedCaller;	// (who asked: for crash2line.sh)
-static bool streetsLetGo;	// the memory guard's last step was taken this frame
+// (one struct: separate small statics overflowed the 64 KB small-data area)
+static struct {
+	bool streetsLetGo;	// the memory guard's last step was taken this frame
+	uint32 lastCharClean;	// pspMakeRoomForCutsceneCharacter
+	uint32 lastInstLetGo;	// memoryMaintenance, a model's first draw starved
+} memState;
 
 // The buildings and dummies of the whole map give their models back (the
 // game streams in again what's in view), then the unused models go: the one
@@ -977,9 +982,9 @@ memFailed(size_t size, int attempt)
 	// clean-up: OUT OF MEMORY on CSmerc2.txd in The Party). While a model
 	// is being loaded (not while drawing), let the streets go as a cutscene
 	// does, once a frame, before the reserve.
-	if(pspMainThread >= 0 && sceKernelGetThreadId() == pspMainThread && !inRelease && !streetsLetGo &&
+	if(pspMainThread >= 0 && sceKernelGetThreadId() == pspMainThread && !inRelease && !memState.streetsLetGo &&
 	   pspConvertingModel >= 0){
-		streetsLetGo = true;
+		memState.streetsLetGo = true;
 		inRelease = true;
 		int freeKB = pspFreeHeapKB(), largest = pspLargestFreeKB(1024);
 		pspLetStreetsGo();
@@ -1039,19 +1044,19 @@ memRetried(size_t size, int tries, void *p)
 	pspLogFlush();
 }
 
-// > 0: an allocation that may fail without the memory guard stepping in
-// (a model's first-draw GE copy, retried each frame: psppipe.cpp)
-extern "C" volatile int pspMallocQuiet;
-volatile int pspMallocQuiet;
-
 extern "C" void*
 __wrap_malloc(size_t size)
 {
 	pspAllocDepth++;
 	void *p = __real_malloc(size);
 	pspAllocDepth--;
-	if(p || pspMallocQuiet)
+	if(p)
 		return p;
+#ifndef N3DS
+	// (a model's first-draw GE copy, retried each frame: may fail quietly)
+	if(rw::psp::instanceStarve.mallocQuiet > 0)
+		return nil;
+#endif
 	memFailedCaller = __builtin_return_address(0);
 	int k;
 	for(k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
@@ -1603,11 +1608,10 @@ pspMakeRoomForCutsceneCharacter(const char *name)
 		return;
 	if(!((name[0] == 'c' || name[0] == 'C') && (name[1] == 's' || name[1] == 'S')))
 		return;
-	static uint32 last;
 	uint32 now = CTimer::GetTimeInMilliseconds();
-	if(last != 0 && now - last < 5000)
+	if(memState.lastCharClean != 0 && now - memState.lastCharClean < 5000)
 		return;
-	last = now;
+	memState.lastCharClean = now;
 	char why[40];
 	snprintf(why, sizeof(why), "cutscene characters (%.8s)", name);
 	pspDeepClean(why, true);
@@ -1793,17 +1797,16 @@ memoryMaintenance(void)
 	if(fullBudget == 0)
 		fullBudget = pspStreamingBudget();
 	batches = 0;
-	streetsLetGo = false;
+	memState.streetsLetGo = false;
 #ifndef N3DS
 	// a model got no memory for its first draw (not drawn yet, tried again
 	// each frame): make room now, between frames, where the buildings may go
-	if(rw::psp::instanceFailedBytes){
-		static uint32 lastLetGo;
+	if(rw::psp::instanceStarve.failedBytes){
 		uint32 now = CTimer::GetTimeInMilliseconds();
 		int freeKB = pspFreeHeapKB(), largest = pspLargestFreeKB(1024);
-		bool letGo = lastLetGo == 0 || now - lastLetGo > 3000;
+		bool letGo = memState.lastInstLetGo == 0 || now - memState.lastInstLetGo > 3000;
 		if(letGo){
-			lastLetGo = now;
+			memState.lastInstLetGo = now;
 			pspLetStreetsGo();
 		}
 		int n = 0;
@@ -1811,14 +1814,14 @@ memoryMaintenance(void)
 			n++;
 		char b[224];
 		snprintf(b, sizeof(b), "memory: a model found no %u bytes for its first draw (put off, %u times so far)%s, %d models unloaded; %d KB free (largest %d KB) -> %d KB free (largest %d KB)\n",
-			(unsigned)rw::psp::instanceFailedBytes, (unsigned)rw::psp::instanceFailures, letGo ? ": the streets let go" : "",
+			(unsigned)rw::psp::instanceStarve.failedBytes, (unsigned)rw::psp::instanceStarve.failures, letGo ? ": the streets let go" : "",
 			n, freeKB, largest, pspFreeHeapKB(), pspLargestFreeKB(1024));
 		pspLog(b);
 		pspLogFlush();
-		rw::psp::instanceFailedBytes = 0;
+		rw::psp::instanceStarve.failedBytes = 0;
 	}
-	if(rw::psp::instanceStarved > 0)
-		rw::psp::instanceStarved--;
+	if(rw::psp::instanceStarve.starved > 0)
+		rw::psp::instanceStarve.starved--;
 #endif
 	if(memFailures != lastFailures){
 		// we ran dry: stream less for a while

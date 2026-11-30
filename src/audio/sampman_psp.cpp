@@ -76,9 +76,9 @@ static inline void lockMix(void) { if(mixLock >= 0) sceKernelWaitSema(mixLock, 1
 static inline void unlockMix(void) { if(mixLock >= 0) sceKernelSignalSema(mixLock, 1); }
 // the effects cache: the decoder thread loads and evicts, the game thread
 // may empty it (pspSfxCacheFlush) before a cutscene
-static SceUID cacheLock = -1;
-static inline void lockCache(void) { if(cacheLock >= 0) sceKernelWaitSema(cacheLock, 1, NULL); }
-static inline void unlockCache(void) { if(cacheLock >= 0) sceKernelSignalSema(cacheLock, 1); }
+static SceUID cacheLock[2] = { -1, -1 };	// ([0]; an array: the 64 KB small-data area is full)
+static inline void lockCache(void) { if(cacheLock[0] >= 0) sceKernelWaitSema(cacheLock[0], 1, NULL); }
+static inline void unlockCache(void) { if(cacheLock[0] >= 0) sceKernelSignalSema(cacheLock[0], 1); }
 
 //
 // Sample data
@@ -1390,7 +1390,7 @@ cSampleManager::Initialise(void)
 		}
 	}
 	mixLock = sceKernelCreateSema("mixlock", 0, 1, 1, NULL);
-	cacheLock = sceKernelCreateSema("sfxcache", 0, 1, 1, NULL);
+	cacheLock[0] = sceKernelCreateSema("sfxcache", 0, 1, 1, NULL);
 	streamLock = sceKernelCreateSema("streamlock", 0, 1, 1, NULL);
 	reqLock = sceKernelCreateSema("streamreq", 0, 1, 1, NULL);
 	audioRunning = true;
