@@ -54,6 +54,51 @@ struct PspLoadMark {
 };
 #endif
 #include "main.h"
+#if defined(PSP) && !defined(N3DS)
+#include "SimpleModelInfo.h"
+// A cutscene's models made ready for the GE as soon as they're loaded, not
+// at their first draw: by the first frame of The Party's yacht cutscene the
+// yacht and 1.3 MB of animations had used up the big free pieces, and some
+// characters never found the 100+ KB they needed to be drawn. Right after
+// loading, the pieces the clean-up made are still there.
+bool pspPreInstanceWanted(int32 id);	// psp.cpp
+extern void pspLog(const char *str);
+static RpAtomic*
+pspPreInstanceAtomic(RpAtomic *atomic, void *data)
+{
+	rw::Atomic *a = (rw::Atomic*)atomic;
+	if(a->geometry && a->geometry->instData == nil){
+		a->getPipeline()->instance(a);
+		if(a->geometry->instData == nil)
+			(*(int*)data)++;	// no memory: at its first draw then
+	}
+	return atomic;
+}
+static void
+pspPreInstance(int32 id)
+{
+	if(id >= STREAM_OFFSET_TXD || !pspPreInstanceWanted(id))
+		return;
+	CBaseModelInfo *mi = CModelInfo::GetModelInfo(id);
+	RwObject *obj = mi->GetRwObject();
+	if(obj == nil)
+		return;
+	int failed = 0;
+	if(RwObjectGetType(obj) == rpCLUMP)
+		RpClumpForAllAtomics((RpClump*)obj, pspPreInstanceAtomic, &failed);
+	else if(mi->GetModelType() == MITYPE_SIMPLE || mi->GetModelType() == MITYPE_TIME || mi->GetModelType() == MITYPE_WEAPON){
+		CSimpleModelInfo *smi = (CSimpleModelInfo*)mi;
+		for(int i = 0; i < smi->m_numAtomics; i++)
+			if(smi->m_atomics[i])
+				pspPreInstanceAtomic(smi->m_atomics[i], &failed);
+	}
+	if(failed){
+		char b[96];
+		snprintf(b, sizeof(b), "memory: %s not ready to draw (%d parts found no memory): at its first draw\n", mi->GetModelName(), failed);
+		pspLog(b);
+	}
+}
+#endif
 #ifdef PSP
 #define PSP_MIN_TRAFFIC_MODELS 4
 static bool
@@ -757,6 +802,10 @@ CStreaming::ConvertBufferToObject(int8 *buf, int32 streamId)
 #endif
 	}
 
+#if defined(PSP) && !defined(N3DS)
+	if(ms_aInfoForModel[streamId].m_loadState == STREAMSTATE_LOADED)
+		pspPreInstance(streamId);
+#endif
 	endTime = CTimer::GetCurrentTimeInCycles() / CTimer::GetCyclesPerMillisecond();
 	timeDiff = endTime - startTime;
 #if defined(PSP) && !defined(N3DS)
@@ -849,6 +898,9 @@ CStreaming::FinishLoadingLargeFile(int8 *buf, int32 streamId)
 	}
 
 	UpdateMemoryUsed();
+#if defined(PSP) && !defined(N3DS)
+	pspPreInstance(streamId);
+#endif
 
 	endTime = CTimer::GetCurrentTimeInCycles() / CTimer::GetCyclesPerMillisecond();
 	timeDiff = endTime - startTime;

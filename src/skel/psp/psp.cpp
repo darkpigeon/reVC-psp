@@ -903,6 +903,8 @@ static struct {
 	bool streetsLetGo;	// the memory guard's last step was taken this frame
 	uint32 lastCharClean;	// pspMakeRoomForCutsceneCharacter
 	uint32 lastInstLetGo;	// memoryMaintenance, a model's first draw starved
+	uint32 lastStarveLog, loggedFailures;	// models still put off (quiet tries)
+	uint32 prepUntil;	// cutscene models made ready to draw as they load until then
 } memState;
 
 // The buildings and dummies of the whole map give their models back (the
@@ -1612,6 +1614,7 @@ pspMakeRoomForCutsceneCharacter(const char *name)
 	if(memState.lastCharClean != 0 && now - memState.lastCharClean < 5000)
 		return;
 	memState.lastCharClean = now;
+	memState.prepUntil = now + 30000;
 	char why[40];
 	snprintf(why, sizeof(why), "cutscene characters (%.8s)", name);
 	pspDeepClean(why, true, false);	// (off-screen cars only: the people stay)
@@ -1629,6 +1632,23 @@ pspMakeRoomForCutsceneCharacter(const char *name)
 	}
 }
 
+// Streaming.cpp: make this model ready for the GE right after loading?
+// Cutscene characters and objects always; anything while a cutscene is
+// being prepared (from its characters' clean-up until it runs: the yacht)
+bool
+pspPreInstanceWanted(int32 id)
+{
+	if((id >= MI_SPECIAL01 && id <= MI_SPECIAL21) || (id >= MI_CUTOBJ01 && id <= MI_CUTOBJ05))
+		return true;
+	if(memState.prepUntil == 0)
+		return false;
+	if(CCutsceneMgr::IsRunning() || CTimer::GetTimeInMilliseconds() > memState.prepUntil){
+		memState.prepUntil = 0;
+		return false;
+	}
+	return true;
+}
+
 int pspCutsceneForceFree;	// testing aid: "cutscene NAME force"
 void
 pspMakeRoomForCutscene(int needKB)
@@ -1636,6 +1656,7 @@ pspMakeRoomForCutscene(int needKB)
 	if(pspHeapTotalKB == 0)
 		return;
 	pspDeepClean("the cutscene", false, true);
+	memState.prepUntil = CTimer::GetTimeInMilliseconds() + 30000;
 	pspEnsureFreeMemory(needKB);
 	int largest = pspLargestFreeKB(8192);
 	int freeKB = pspFreeHeapKB();
@@ -1819,6 +1840,19 @@ memoryMaintenance(void)
 		pspLog(b);
 		pspLogFlush();
 		rw::psp::instanceStarve.failedBytes = 0;
+	}
+	// still failing quietly (each failure restarts the quiet second, so a
+	// model that never fits wrote nothing more): a line every 3 s
+	if(rw::psp::instanceStarve.starved > 0 && rw::psp::instanceStarve.failures != memState.loggedFailures){
+		uint32 now = CTimer::GetTimeInMilliseconds();
+		if(now - memState.lastStarveLog >= 3000){
+			memState.lastStarveLog = now;
+			memState.loggedFailures = rw::psp::instanceStarve.failures;
+			char b[160];
+			snprintf(b, sizeof(b), "memory: models still waiting to be drawn (%u tries put off so far), %d KB free (largest %d KB)\n",
+				(unsigned)rw::psp::instanceStarve.failures, pspFreeHeapKB(), pspLargestFreeKB(1024));
+			pspLog(b);
+		}
 	}
 	if(rw::psp::instanceStarve.starved > 0)
 		rw::psp::instanceStarve.starved--;
