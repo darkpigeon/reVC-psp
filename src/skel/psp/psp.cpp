@@ -1542,13 +1542,13 @@ pspAutosaveTick(void)
 }
 
 // Before a cutscene, or a mission loading its cutscene characters: what the
-// models' clean-up can't reach. The street people and cars go (all of them
-// for the cutscene, the ones off screen for the characters), and with them
+// models' clean-up can't reach. The street people and cars go for the
+// cutscene (for the characters only the cars off screen), and with them
 // their models; the sound effects cache is emptied (small samples all over
 // the heap). Unloading models alone left 4 MB free in pieces of 68 KB at most
 // in The Party: the small things between the gaps stayed.
 static void
-pspDeepClean(const char *why, bool offScreenOnly)
+pspDeepClean(const char *why, bool offScreenOnly, bool people)
 {
 	int freeKB = pspFreeHeapKB(), largest = pspLargestFreeKB(4096);
 	CVehicle *playerCar = FindPlayerVehicle();
@@ -1579,7 +1579,7 @@ pspDeepClean(const char *why, bool offScreenOnly)
 		delete v;
 		cars++;
 	}
-	for(int i = CPools::GetPedPool()->GetSize() - 1; i >= 0; i--){
+	for(int i = people ? CPools::GetPedPool()->GetSize() - 1 : -1; i >= 0; i--){
 		CPed *p = CPools::GetPedPool()->GetSlot(i);
 		if(p == nil || p->IsPlayer() || !p->CanBeDeleted() || p->CharCreatedBy == MISSION_CHAR ||
 		   (p->m_leader && p->m_leader->IsPlayer()) ||	// (the player's gang)
@@ -1614,7 +1614,7 @@ pspMakeRoomForCutsceneCharacter(const char *name)
 	memState.lastCharClean = now;
 	char why[40];
 	snprintf(why, sizeof(why), "cutscene characters (%.8s)", name);
-	pspDeepClean(why, true);
+	pspDeepClean(why, true, false);	// (off-screen cars only: the people stay)
 	// still no big pieces: the buildings' models too, as the memory guard
 	// would do in the middle of loading them anyway
 	if(pspLargestFreeKB(1024) < 512){
@@ -1635,7 +1635,7 @@ pspMakeRoomForCutscene(int needKB)
 {
 	if(pspHeapTotalKB == 0)
 		return;
-	pspDeepClean("the cutscene", false);
+	pspDeepClean("the cutscene", false, true);
 	pspEnsureFreeMemory(needKB);
 	int largest = pspLargestFreeKB(8192);
 	int freeKB = pspFreeHeapKB();
