@@ -2212,9 +2212,9 @@ psCameraShowRaster(RwCamera *camera)
 			if(pl){
 				CVector p = pl->GetPosition();
 				CVehicle *v = FindPlayerVehicle();
-				debug("WHERE player %d %d %d vehicle %d cutscene %d, people %d of %d wanted (%d models), cars %d of %d\n", (int)p.x, (int)p.y, (int)p.z,
+				debug("WHERE player %d %d %d vehicle %d cutscene %d, people %d of %d wanted (%d models, %d in memory), cars %d of %d\n", (int)p.x, (int)p.y, (int)p.z,
 					v ? v->GetModelIndex() : -1, CCutsceneMgr::IsRunning() ? 1 : 0,
-					(int)CPopulation::ms_nTotalPeds, (int)pspPedsWanted, (int)CStreaming::ms_numPedsLoaded,
+					(int)CPopulation::ms_nTotalPeds, (int)pspPedsWanted, (int)CStreaming::ms_numPedsLoaded, CStreaming::PspZonePedsInMemory(),
 					(int)CCarCtrl::NumRandomCars, (int)(CWorld::Players[0].m_nTrafficMultiplier * CCarCtrl::CarDensityMultiplier * pspTune.carDensity * pspDynDensity));
 				// the traffic's car models: how many are loaded, how many kinds drive around
 				int kinds = 0, seen[16];

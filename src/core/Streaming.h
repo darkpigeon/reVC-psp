@@ -165,6 +165,7 @@ public:
 #ifdef PSP
 	static bool RemoveLeastUsedLodModel(void);
 	static bool RemoveModelForMemory(void);
+	static int PspZonePedsInMemory(void);
 	static int32 ms_numLodsRemovedForMemory;
 #endif
 	static void RemoveAllUnusedModels(void);

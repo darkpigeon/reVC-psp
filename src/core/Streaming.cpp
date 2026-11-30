@@ -1200,6 +1200,19 @@ CStreaming::RemoveModel(int32 id)
 #endif
 
 	if(ms_aInfoForModel[id].m_loadState == STREAMSTATE_LOADED){
+#ifdef PSP
+		// a ped of this area's group unloaded by any path (least used, memory
+		// guard...): mark its place free so StreamZoneModels loads another
+		// one, instead of believing 8 are still in memory
+		if(id < STREAM_OFFSET_TXD && ms_currentPedGrp != -1)
+			for(i = 0; i < NUMMODELSPERPEDGROUP; i++)
+				if(ms_bIsPedFromPedGroupLoaded[i] &&
+				   CPopulation::ms_pPedGroups[ms_currentPedGrp].models[i] == id){
+					ms_bIsPedFromPedGroupLoaded[i] = false;
+					if(ms_numPedsLoaded > 0)
+						ms_numPedsLoaded--;
+				}
+#endif
 		if(id < STREAM_OFFSET_TXD)
 			CModelInfo::GetModelInfo(id)->DeleteRwObject();
 		else if(id >= STREAM_OFFSET_TXD && id < STREAM_OFFSET_COL)
@@ -1563,6 +1576,19 @@ CStreaming::RemoveLeastUsedLodModel(void)
 }
 
 // one model or txd to make room in the heap: an unused LOD first
+int
+CStreaming::PspZonePedsInMemory(void)
+{
+	int n = 0;
+	if(ms_currentPedGrp != -1)
+		for(int i = 0; i < NUMMODELSPERPEDGROUP; i++){
+			int mi = CPopulation::ms_pPedGroups[ms_currentPedGrp].models[i];
+			if(mi != -1 && HasModelLoaded(mi))
+				n++;
+		}
+	return n;
+}
+
 bool
 CStreaming::RemoveModelForMemory(void)
 {
@@ -1607,8 +1633,10 @@ CStreaming::RemoveLoadedZoneModel(void)
 		   HasModelLoaded(mi) &&  CanRemoveModel(mi) &&
 		   CModelInfo::GetModelInfo(mi)->GetNumRefs() == 0){
 			RemoveModel(CPopulation::ms_pPedGroups[ms_currentPedGrp].models[i]);
+#ifndef PSP	// (RemoveModel did this)
 			ms_numPedsLoaded--;
 			ms_bIsPedFromPedGroupLoaded[i] = false;
+#endif
 			return true;
 		}
 	}
@@ -1978,11 +2006,17 @@ CStreaming::StreamZoneModels(const CVector &pos)
 		timeBeforeNextLoad = 300;
 	}
 
+#ifdef PSP
+	// fewer than 8 in memory (some were unloaded for room): bring the next one
+	// in after 2 s, not after the 10-12 s of the usual swap
+	if(ms_numPedsLoaded < MAXZONEPEDSLOADED && timeBeforeNextLoad > 50)
+		timeBeforeNextLoad = 50;
+#endif
 	if(timeBeforeNextLoad >= 0)
 		timeBeforeNextLoad--;
 	else{
 		// Switch a ped
-		int oldMI;
+		int oldMI = -1;
 		// Find a ped to unload
 		for(i = 0; i < NUMMODELSPERPEDGROUP; i++)
 			if(ms_bIsPedFromPedGroupLoaded[i]){
