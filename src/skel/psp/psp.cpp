@@ -895,8 +895,27 @@ static SceUID pspMainThread = -1;
 extern volatile int pspConvertingModel, pspLastRemovedModel;	// Streaming.cpp
 extern volatile int pspLastLap;
 int pspLargestFreeKB(int capKB);
+int pspFreeHeapKB(void);
 void pspStreamName(int id, char *b, int n);
 static void *memFailedCaller;	// (who asked: for crash2line.sh)
+static bool streetsLetGo;	// the memory guard's last step was taken this frame
+
+// The buildings and dummies of the whole map give their models back (the
+// game streams in again what's in view), then the unused models go: the one
+// way to get big pieces of memory when the heap is cut up into small gaps.
+static void
+pspLetStreetsGo(void)
+{
+	for(int x = 0; x < NUMSECTORS_X; x++)
+		for(int y = 0; y < NUMSECTORS_Y; y++){
+			CSector *sect = CWorld::GetSector(x, y);
+			CStreaming::DeleteRwObjectsInSectorList(sect->m_lists[ENTITYLIST_BUILDINGS]);
+			CStreaming::DeleteRwObjectsInSectorList(sect->m_lists[ENTITYLIST_BUILDINGS_OVERLAP]);
+			CStreaming::DeleteRwObjectsInSectorList(sect->m_lists[ENTITYLIST_DUMMIES]);
+			CStreaming::DeleteRwObjectsInSectorList(sect->m_lists[ENTITYLIST_DUMMIES_OVERLAP]);
+		}
+}
+
 static bool
 memFailed(size_t size, int attempt)
 {
@@ -952,6 +971,31 @@ memFailed(size_t size, int attempt)
 			batches++;
 			return true;
 		}
+	}
+	// Nothing unused left, and the free memory is in pieces too small (a
+	// mission loading its cutscene characters before the cutscene's own
+	// clean-up: OUT OF MEMORY on CSmerc2.txd in The Party). While a model
+	// is being loaded (not while drawing), let the streets go as a cutscene
+	// does, once a frame, before the reserve.
+	if(pspMainThread >= 0 && sceKernelGetThreadId() == pspMainThread && !inRelease && !streetsLetGo &&
+	   pspConvertingModel >= 0){
+		streetsLetGo = true;
+		inRelease = true;
+		int freeKB = pspFreeHeapKB(), largest = pspLargestFreeKB(1024);
+		pspLetStreetsGo();
+		int n = 0;
+		while(n < 256 && CStreaming::RemoveModelForMemory())
+			n++;
+		inRelease = false;
+		batches = 0;
+		char b[192];
+		char loading[40];
+		pspStreamName(pspConvertingModel, loading, sizeof(loading));
+		snprintf(b, sizeof(b), "memory: nothing unused left for %s: the streets let go, %d models unloaded, %d KB free (largest %d KB) -> %d KB free (largest %d KB)\n",
+			loading, n, freeKB, largest, pspFreeHeapKB(), pspLargestFreeKB(1024));
+		pspLog(b);
+		pspLogFlush();
+		return true;
 	}
 	batches = 0;
 	if(emergencyReserve){
@@ -1498,15 +1542,7 @@ pspMakeRoomForCutscene(int needKB)
 	int freeKB = pspFreeHeapKB();
 	char b[160];
 	if(freeKB < needKB || largest < 4096 || pspCutsceneForceFree){
-		int x, y;
-		for(x = 0; x < NUMSECTORS_X; x++)
-			for(y = 0; y < NUMSECTORS_Y; y++){
-				CSector *sect = CWorld::GetSector(x, y);
-				CStreaming::DeleteRwObjectsInSectorList(sect->m_lists[ENTITYLIST_BUILDINGS]);
-				CStreaming::DeleteRwObjectsInSectorList(sect->m_lists[ENTITYLIST_BUILDINGS_OVERLAP]);
-				CStreaming::DeleteRwObjectsInSectorList(sect->m_lists[ENTITYLIST_DUMMIES]);
-				CStreaming::DeleteRwObjectsInSectorList(sect->m_lists[ENTITYLIST_DUMMIES_OVERLAP]);
-			}
+		pspLetStreetsGo();
 		pspEnsureFreeMemory(needKB + 6*1024);
 		snprintf(b, sizeof(b), "memory for the cutscene: %d KB free, largest block %d KB; the streets let go: %d KB free, largest block %d KB\n",
 			freeKB, largest, pspFreeHeapKB(), pspLargestFreeKB(8192));
@@ -1662,6 +1698,7 @@ memoryMaintenance(void)
 	if(fullBudget == 0)
 		fullBudget = pspStreamingBudget();
 	batches = 0;
+	streetsLetGo = false;
 	if(memFailures != lastFailures){
 		// we ran dry: stream less for a while
 		lastFailures = memFailures;
@@ -1692,8 +1729,12 @@ memoryMaintenance(void)
 					n++;
 					if((n & 7) == 0) largest = pspLargestFreeKB(1024);
 				}
-				static int logged;
-				if(logged++ < 40){
+				// (every time, at most once in 5 s: a cap of 40 lines ran
+				// out long before the crash it would have explained)
+				static uint32 lastLog;
+				uint32 now = CTimer::GetTimeInMilliseconds();
+				if(now - lastLog >= 5000 || lastLog == 0){
+					lastLog = now;
 					char b[128];
 					snprintf(b, sizeof(b), "memory: free memory in small pieces, unloaded %d models, largest block now %d KB\n", n, pspLargestFreeKB(1024));
 					pspLog(b);
