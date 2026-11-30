@@ -1398,8 +1398,14 @@ loadSampleIo(tSample *samples, uint32 nSfx)
 		free(old);
 		cacheUsed -= samples[oldest].nSize;
 	}
-	int16 *data = (int16*)malloc(size);
+	// (no room: skip it, see pspTryMalloc; it's asked for again next time)
+	int16 *data = (int16*)pspTryMalloc(size);
 	if(data == nil){
+		static uint32 lastNoMem;
+		if(now - lastNoMem > 5000){
+			lastNoMem = now;
+			logf("audio: no memory for sample %d (%d KB), skipped\n", nSfx, size/1024);
+		}
 		cs->loading = 0;
 		return;
 	}

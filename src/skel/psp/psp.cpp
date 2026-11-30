@@ -916,6 +916,23 @@ memFailed(size_t size, int attempt)
 }
 
 volatile int pspAllocDepth;	// > 0: some thread is inside the allocator (freeze watchdog)
+
+// An allocation that may simply fail: no waiting, no unloading of models,
+// no emergency reserve. For the sound thread's effect samples: when the
+// heap is tight a sample that doesn't fit is skipped (the game asks for it
+// again the next time it plays). Through malloc, a failed sample took the
+// emergency reserve and the memory guard then unloaded models to get it
+// back, on top of what streaming needed (models popping in and out on the
+// PSP-1000 with sound on).
+void*
+pspTryMalloc(size_t size)
+{
+	pspAllocDepth++;
+	void *p = __real_malloc(size);
+	pspAllocDepth--;
+	return p;
+}
+
 extern "C" void*
 __wrap_malloc(size_t size)
 {
