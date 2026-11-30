@@ -1579,6 +1579,7 @@ Render2dStuff(void)
 #ifdef PSP
 	extern void pspCheatMenuDraw(void);
 	pspCheatMenuDraw();
+	pspRamCounterDraw();
 #endif
 	POP_RENDERGROUP();
 }

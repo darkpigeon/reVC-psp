@@ -31,6 +31,7 @@ struct PspTune
 	int colourFilter;	// 0 off, 1 PC (flat tint), 2 VCS (PS2 brightness, half its tint), 3 PS2 (exact console filter)
 	int motionBlur;		// 0 off, 1 VCS-like trails when driving fast, 2 stronger
 	int sfxAdpcm;		// 1: sound effects and speech kept as 4-bit ADPCM (a quarter of the memory)
+	int ramCounter;		// 1: memory in use at the top left of the screen
 };
 
 extern PspTune pspTune;
@@ -48,7 +49,10 @@ int pspStreamingBudget(void);	// bytes for streamed models
 void pspMemMark(const char *what);	// logs heap use
 void pspMeasureFixedData(int step);	// PSP-1000: measures the fixed game data while loading (psp.cpp)
 int pspSfxCacheUsedKB(void);	// sound effects in the cache (sampman_psp.cpp)
-void *pspTryMalloc(size_t size);	// malloc that just fails when there's no room (psp.cpp; free() it)
+void *pspTryMalloc(size_t size);
+int pspHeapUsedKB(void);	// memory in use / the heap's size (psp.cpp)
+int pspHeapSizeKB(void);
+void pspRamCounterDraw(void);	// the on-screen memory counter (pspcheats.cpp)	// malloc that just fails when there's no room (psp.cpp; free() it)
 
 // Frame profiler (ms per frame in reVC_log.txt), slots:
 //  0 process 1 renderlist 2 scene 3 effects 4 2d 5 menus 6 endframe 7 horizon

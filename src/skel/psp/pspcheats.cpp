@@ -423,4 +423,39 @@ pspCheatMenuDraw(void)
 	CFont::DrawFonts();
 	CFont::SetDropShadowPosition(0);
 }
+
+// The memory counter (ram_counter=1 in psp_settings.txt), top left:
+//   RAM 13583 / 15360 KB         the heap: in use / its size
+//   streaming 5184 / 5241 KB     streamed models: loaded / the budget
+// Worked out 4 times a second (the heap's numbers walk its free lists).
+void
+pspRamCounterDraw(void)
+{
+	if(!pspTune.ramCounter || pspHeapSizeKB() == 0)
+		return;
+	static char line1[48], line2[48];
+	static uint32 lastMs;
+	uint32 now = CTimer::GetTimeInMillisecondsPauseMode();
+	if(line1[0] == '\0' || now - lastMs >= 250){
+		lastMs = now;
+		snprintf(line1, sizeof(line1), "RAM %d / %d KB", pspHeapUsedKB(), pspHeapSizeKB());
+		snprintf(line2, sizeof(line2), "streaming %d / %d KB",
+			(int)(CStreaming::ms_memoryUsed/1024), (int)(CStreaming::ms_memoryAvailable/1024));
+	}
+	CFont::SetBackgroundOff();
+	CFont::SetPropOn();
+	CFont::SetJustifyOff();
+	CFont::SetRightJustifyOff();
+	CFont::SetCentreOff();
+	CFont::SetWrapx(SCREEN_WIDTH);
+	CFont::SetFontStyle(FONT_STANDARD);
+	CFont::SetDropShadowPosition(1);
+	CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+	CFont::SetScale(SCREEN_SCALE_X(0.35f), SCREEN_SCALE_Y(0.7f));
+	float x = SCREEN_SCALE_X(4.0f), y = SCREEN_SCALE_Y(3.0f);
+	printLine(x, y, line1, CRGBA(120, 230, 120, 255));
+	printLine(x, y + SCREEN_SCALE_Y(13.0f), line2, CRGBA(120, 230, 120, 255));
+	CFont::DrawFonts();
+	CFont::SetDropShadowPosition(0);
+}
 #endif
