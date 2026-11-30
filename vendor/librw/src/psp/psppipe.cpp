@@ -1476,7 +1476,7 @@ clipTriangle(InstanceDataHeader *header, uint16 i0, uint16 i1, uint16 i2, uint32
 	static ClipPoly pool[24];	// the 3 corners + the new ones
 	ClipPoly *bufA[10], *bufB[10];
 	ClipPoly **in = bufA, **res = bufB;
-	uint32 stride = header->stride, vtype = header->vertexType;
+	uint32 stride = header->stride;
 	uint16 idx[3] = { i0, i1, i2 };
 	for(int k = 0; k < 3; k++){
 		ClipVert *c = &clipCache[idx[k]];
