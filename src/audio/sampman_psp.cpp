@@ -74,6 +74,11 @@ fixPath(char *dst, const char *src, int size)
 static SceUID mixLock = -1;
 static inline void lockMix(void) { if(mixLock >= 0) sceKernelWaitSema(mixLock, 1, NULL); }
 static inline void unlockMix(void) { if(mixLock >= 0) sceKernelSignalSema(mixLock, 1); }
+// the effects cache: the decoder thread loads and evicts, the game thread
+// may empty it (pspSfxCacheFlush) before a cutscene
+static SceUID cacheLock = -1;
+static inline void lockCache(void) { if(cacheLock >= 0) sceKernelWaitSema(cacheLock, 1, NULL); }
+static inline void unlockCache(void) { if(cacheLock >= 0) sceKernelSignalSema(cacheLock, 1); }
 
 //
 // Sample data
@@ -1385,6 +1390,7 @@ cSampleManager::Initialise(void)
 		}
 	}
 	mixLock = sceKernelCreateSema("mixlock", 0, 1, 1, NULL);
+	cacheLock = sceKernelCreateSema("sfxcache", 0, 1, 1, NULL);
 	streamLock = sceKernelCreateSema("streamlock", 0, 1, 1, NULL);
 	reqLock = sceKernelCreateSema("streamreq", 0, 1, 1, NULL);
 	audioRunning = true;
@@ -1609,8 +1615,17 @@ getSample(cSampleManager *sm, tSample *samples, uint32 nSfx)
 }
 
 // decoder thread: load one effects sample into the cache
+static void loadSampleIoLocked(tSample *samples, uint32 nSfx);
 static void
 loadSampleIo(tSample *samples, uint32 nSfx)
+{
+	lockCache();
+	loadSampleIoLocked(samples, nSfx);
+	unlockCache();
+}
+
+static void
+loadSampleIoLocked(tSample *samples, uint32 nSfx)
 {
 	CachedSample *cs = &sampleCache[nSfx];
 	uint32 size = storedSize(samples[nSfx].nSize);
@@ -1681,6 +1696,44 @@ loadSampleIo(tSample *samples, uint32 nSfx)
 	__sync_synchronize();
 	cs->data = data;
 	cs->loading = 0;
+}
+
+// Game thread, before a cutscene: drop every cached effect that isn't playing
+// (they're read again when next asked for). The samples are small pieces all
+// over the heap, between the models; gone, the gaps around them join up.
+// Returns the KB freed.
+int
+pspSfxCacheFlush(void)
+{
+	if(sampleCache == nil || gSamples == nil)
+		return 0;
+	uint32 freed = 0;
+	lockCache();
+	for(int32 i = 0; i < SAMPLEBANK_MAX; i++){
+		CachedSample *cs = &sampleCache[i];
+		if(cs->data == nil || cs->loading)
+			continue;
+		lockMix();
+		int16 *old = nil;
+		if(!sampleInUse(cs->data)){
+			for(int c = 0; c < NUM_CHANNELS; c++)
+				if(channels[c].data == cs->data){
+					channels[c].playing = false;
+					channels[c].data = nil;
+				}
+			old = cs->data;
+			cs->data = nil;
+		}
+		unlockMix();
+		if(old){
+			free(old);
+			uint32 size = storedSize(gSamples[i].nSize);
+			cacheUsed -= size;
+			freed += size;
+		}
+	}
+	unlockCache();
+	return (int)(freed/1024);
 }
 
 bool8

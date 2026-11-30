@@ -315,6 +315,11 @@ void disableDiffuseLights(void);	// ambient only (models without normals, compac
 void bakeInvalidate(void);	// a texture or vertex buffer address changed: recorded draws are out of date
 bool32 geFlushFreesNow(void);	// (low memory) wait for the GE and free them now
 extern uint32 vertsDrawn;
+// a model whose GE copy found no memory is drawn later (psp.cpp makes room
+// at the end of the frame): starved = frames to retry quietly, failedBytes =
+// the last request, set when it happens
+extern int32 instanceStarved;
+extern uint32 instanceFailedBytes, instanceFailures;
 extern uint32 instanceBudgetUs, instanceUsedUs, instanceDeferred;	// first-draw conversion time per frame	// vertices sent to the GE this frame
 extern uint32 geWaitUs;	// time the CPU waited for the GE to finish the previous frame (accumulates)
 extern uint32 lastFrameVerts, lastFrameDraws;

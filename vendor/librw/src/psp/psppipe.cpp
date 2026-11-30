@@ -57,6 +57,44 @@ free16(void *a)
 		rwFree(((void**)a)[-1]);
 }
 
+// Making a model ready for the GE (its first draw) needs one big piece of
+// memory: 100-450 KB for a cutscene character. With the heap cut up into
+// small gaps that failed, and the game crashed (The Party). Now the model
+// isn't drawn this frame; psp.cpp makes room at the end of the frame and it
+// tries again. For a second after a failure the tries are quiet (no memory
+// guard, no log line per model per frame).
+extern "C" volatile int pspMallocQuiet;	// psp.cpp
+int32 instanceStarved;
+uint32 instanceFailedBytes, instanceFailures;
+
+static void*
+instMalloc(uint32 size)
+{
+	if(instanceStarved > 0)
+		pspMallocQuiet++;
+	void *p = rwMalloc(size, MEMDUR_EVENT | ID_GEOMETRY);
+	if(instanceStarved > 0)
+		pspMallocQuiet--;
+	if(p == nil && size){
+		if(instanceStarved == 0)
+			instanceFailedBytes = size;
+		instanceStarved = 30;
+		instanceFailures++;
+	}
+	return p;
+}
+
+static void*
+instMalloc16(uint32 size)
+{
+	uint8 *p = (uint8*)instMalloc(size + 16 + sizeof(void*));
+	if(p == nil)
+		return nil;
+	uint8 *a = (uint8*)(((uintptr)p + sizeof(void*) + 15) & ~(uintptr)15);
+	((void**)a)[-1] = p;
+	return a;
+}
+
 // for buffers the GE reads
 static void
 geFree16(void *a)
@@ -134,7 +172,9 @@ instanceMesh(rw::ObjPipeline *rwpipe, Geometry *geo, bool setGeo = true)
 	header->inst = rwNewT(InstanceData, header->numMeshes, MEMDUR_EVENT | ID_GEOMETRY);
 	memset(header->inst, 0, header->numMeshes*sizeof(InstanceData));
 
-	header->indexBuffer = (uint16*)malloc16(header->totalNumIndex*2 + 2);
+	header->indexBuffer = (uint16*)instMalloc16(header->totalNumIndex*2 + 2);
+	if(header->indexBuffer == nil)
+		return header;	// (instance() gives up on it)
 	InstanceData *inst = header->inst;
 	Mesh *mesh = meshh->getMeshes();
 	uint32 offset = 0;
@@ -366,7 +406,15 @@ instance(rw::ObjPipeline *rwpipe, Atomic *atomic)
 		bool split = tessMaxEdge > 0.0f && (geo->flags & 0x40000000) &&
 		   pipe->instanceCB == defaultInstanceCB && geo->numMorphTargets == 1;
 		header = instanceMesh(rwpipe, geo);
-		pipe->instanceCB(geo, header, 0);
+		if(header->indexBuffer)
+			pipe->instanceCB(geo, header, 0);
+		if(header->indexBuffer == nil || header->vertexBuffer == nil){
+			// no memory for it: not drawn this frame, tried again later
+			// (the source data stays)
+			geo->instData = nil;
+			freeHeaderNow(header);
+			return;
+		}
 		if(split)
 			tessQueue(rwpipe, geo, header);
 		else{
@@ -375,8 +423,13 @@ instance(rw::ObjPipeline *rwpipe, Atomic *atomic)
 			if(geo->flags & 0x40000000)
 				freeSourceData(geo);
 		}
-	}else if(geo->lockedSinceInst && geo->morphTargets[0].vertices)
+	}else if(geo->lockedSinceInst && geo->morphTargets[0].vertices){
 		pipe->instanceCB(geo, header, 1);
+		if(header->vertexBuffer == nil){
+			freeInstanceData(geo);	// (made again from scratch later)
+			return;
+		}
+	}
 	geo->lockedSinceInst = 0;
 }
 
@@ -1203,7 +1256,9 @@ defaultInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 	}
 	applyLayout(header, &l);
 	if(!reinstance){
-		header->vertexBuffer = (uint8*)malloc16(header->totalNumVertex*l.stride);
+		header->vertexBuffer = (uint8*)instMalloc16(header->totalNumVertex*l.stride);
+		if(header->vertexBuffer == nil)
+			return;	// (instance() gives up on it)
 		if(l.compactPos || l.compactUV){
 			VertLayout fl;
 			makeLayout(&fl, geo, 0, false);
@@ -2018,14 +2073,27 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 	for(uint32 i = 0; i < meshh->numMeshes; i++)
 		maxTriIdx += strip ? (mesh[i].numIndices > 2 ? (mesh[i].numIndices-2)*3 : 0) : mesh[i].numIndices;
 
-	uint16 *tris = rwNewT(uint16, maxTriIdx + 3, MEMDUR_FUNCTION | ID_GEOMETRY);
-	uint16 *outIdx = rwNewT(uint16, maxTriIdx + 3, MEMDUR_FUNCTION | ID_GEOMETRY);
-	uint8 *outVerts = rwNewT(uint8, (maxTriIdx + 3)*l.stride, MEMDUR_FUNCTION | ID_GEOMETRY);
-	int32 *remap = rwNewT(int32, geo->numVertices, MEMDUR_FUNCTION | ID_GEOMETRY);
+	// (these may fail with the heap cut up: then the model isn't drawn yet,
+	// see instMalloc; rwNewT ended the game)
 	uint32 maxBatches = maxTriIdx/3 + header->numMeshes + 1;
-	SkinBatch *batches = rwNewT(SkinBatch, maxBatches, MEMDUR_FUNCTION | ID_GEOMETRY);
-	uint32 *batchIndexStart = rwNewT(uint32, maxBatches, MEMDUR_FUNCTION | ID_GEOMETRY);
-	uint32 *batchIndexCount = rwNewT(uint32, maxBatches, MEMDUR_FUNCTION | ID_GEOMETRY);
+	uint16 *tris = (uint16*)instMalloc((maxTriIdx + 3)*sizeof(uint16));
+	uint16 *outIdx = (uint16*)instMalloc((maxTriIdx + 3)*sizeof(uint16));
+	uint8 *outVerts = (uint8*)instMalloc((maxTriIdx + 3)*l.stride);
+	int32 *remap = (int32*)instMalloc(geo->numVertices*sizeof(int32));
+	SkinBatch *batches = (SkinBatch*)instMalloc(maxBatches*sizeof(SkinBatch));
+	uint32 *batchIndexStart = (uint32*)instMalloc(maxBatches*sizeof(uint32));
+	uint32 *batchIndexCount = (uint32*)instMalloc(maxBatches*sizeof(uint32));
+	if(!tris || !outIdx || !outVerts || !remap || !batches || !batchIndexStart || !batchIndexCount){
+		if(tris) rwFree(tris);
+		if(outIdx) rwFree(outIdx);
+		if(outVerts) rwFree(outVerts);
+		if(remap) rwFree(remap);
+		if(batches) rwFree(batches);
+		if(batchIndexStart) rwFree(batchIndexStart);
+		if(batchIndexCount) rwFree(batchIndexCount);
+		header->vertexBuffer = nil;	// (instance() gives up on it)
+		return;
+	}
 
 	uint32 numBatches = 0;
 	uint32 numOutVerts = 0;
@@ -2178,11 +2246,23 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 	applyLayout(header, &l);	// (skinned: never compact, weights)
 	header->primType = GU_TRIANGLES;
 	free16(header->indexBuffer);
-	header->indexBuffer = (uint16*)malloc16(numOutIdx*2 + 2);
+	header->indexBuffer = (uint16*)instMalloc16(numOutIdx*2 + 2);
+	header->vertexBuffer = header->indexBuffer ? (uint8*)instMalloc16(numOutVerts*l.stride + 16) : nil;
+	header->batches = header->vertexBuffer ? (SkinBatch*)instMalloc((numBatches ? numBatches : 1)*sizeof(SkinBatch)) : nil;
+	if(header->batches == nil){
+		free16(header->vertexBuffer);
+		header->vertexBuffer = nil;	// (instance() gives up on it)
+		rwFree(tris);
+		rwFree(outIdx);
+		rwFree(outVerts);
+		rwFree(remap);
+		rwFree(batches);
+		rwFree(batchIndexStart);
+		rwFree(batchIndexCount);
+		return;
+	}
 	memcpy(header->indexBuffer, outIdx, numOutIdx*2);
-	header->vertexBuffer = (uint8*)malloc16(numOutVerts*l.stride + 16);
 	memcpy(header->vertexBuffer, outVerts, numOutVerts*l.stride);
-	header->batches = rwNewT(SkinBatch, numBatches ? numBatches : 1, MEMDUR_EVENT | ID_GEOMETRY);
 	for(uint32 i = 0; i < numBatches; i++){
 		header->batches[i] = batches[i];
 		// reuse numVertices of the batch as index count, vertexOffset stays

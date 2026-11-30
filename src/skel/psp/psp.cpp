@@ -1039,13 +1039,18 @@ memRetried(size_t size, int tries, void *p)
 	pspLogFlush();
 }
 
+// > 0: an allocation that may fail without the memory guard stepping in
+// (a model's first-draw GE copy, retried each frame: psppipe.cpp)
+extern "C" volatile int pspMallocQuiet;
+volatile int pspMallocQuiet;
+
 extern "C" void*
 __wrap_malloc(size_t size)
 {
 	pspAllocDepth++;
 	void *p = __real_malloc(size);
 	pspAllocDepth--;
-	if(p)
+	if(p || pspMallocQuiet)
 		return p;
 	memFailedCaller = __builtin_return_address(0);
 	int k;
@@ -1531,12 +1536,102 @@ pspAutosaveTick(void)
 #endif
 }
 
+// Before a cutscene, or a mission loading its cutscene characters: what the
+// models' clean-up can't reach. The street people and cars go (all of them
+// for the cutscene, the ones off screen for the characters), and with them
+// their models; the sound effects cache is emptied (small samples all over
+// the heap). Unloading models alone left 4 MB free in pieces of 68 KB at most
+// in The Party: the small things between the gaps stayed.
+static void
+pspDeepClean(const char *why, bool offScreenOnly)
+{
+	int freeKB = pspFreeHeapKB(), largest = pspLargestFreeKB(4096);
+	CVehicle *playerCar = FindPlayerVehicle();
+	int cars = 0, peds = 0;
+	for(int i = CPools::GetVehiclePool()->GetSize() - 1; i >= 0; i--){
+		CVehicle *v = CPools::GetVehiclePool()->GetSlot(i);
+		if(v == nil || v == playerCar || v->bIsLocked || !v->CanBeDeleted() ||
+		   v->VehicleCreatedBy == MISSION_VEHICLE || (offScreenOnly && v->GetIsOnScreen()))
+			continue;
+		bool player = v->pDriver && v->pDriver->IsPlayer();
+		for(int j = 0; j < v->m_nNumMaxPassengers; j++)
+			if(v->pPassengers[j] && v->pPassengers[j]->IsPlayer())
+				player = true;
+		if(player)
+			continue;
+		if(v->pDriver){
+			CPopulation::RemovePed(v->pDriver);
+			v->pDriver = nil;
+		}
+		for(int j = 0; j < v->m_nNumMaxPassengers; j++)
+			if(v->pPassengers[j]){
+				CPopulation::RemovePed(v->pPassengers[j]);
+				v->pPassengers[j] = nil;
+				v->m_nNumPassengers--;
+			}
+		CCarCtrl::RemoveFromInterestingVehicleList(v);
+		CWorld::Remove(v);
+		delete v;
+		cars++;
+	}
+	for(int i = CPools::GetPedPool()->GetSize() - 1; i >= 0; i--){
+		CPed *p = CPools::GetPedPool()->GetSlot(i);
+		if(p == nil || p->IsPlayer() || !p->CanBeDeleted() || p->CharCreatedBy == MISSION_CHAR ||
+		   (p->m_leader && p->m_leader->IsPlayer()) ||	// (the player's gang)
+		   (offScreenOnly && p->GetIsOnScreen()))
+			continue;
+		CPopulation::RemovePed(p);
+		peds++;
+	}
+	int sfxKB = pspTune.audio ? pspSfxCacheFlush() : 0;
+	int n = 0;
+	while(n < 512 && CStreaming::RemoveModelForMemory())	// (what they used, LODs first)
+		n++;
+	char b[224];
+	snprintf(b, sizeof(b), "memory: clean-up for %s: %d cars and %d people removed, %d KB of sound effects, %d models unloaded; %d KB free (largest %d KB) -> %d KB free (largest %d KB)\n",
+		why, cars, peds, sfxKB, n, freeKB, largest, pspFreeHeapKB(), pspLargestFreeKB(4096));
+	pspLog(b);
+	pspLogFlush();
+}
+
+// A mission script loading a cutscene character ("cs..."): once for the
+// batch (the first of them, then not again for 5 s)
+void
+pspMakeRoomForCutsceneCharacter(const char *name)
+{
+	if(pspHeapTotalKB == 0 || CCutsceneMgr::IsRunning())
+		return;
+	if(!((name[0] == 'c' || name[0] == 'C') && (name[1] == 's' || name[1] == 'S')))
+		return;
+	static uint32 last;
+	uint32 now = CTimer::GetTimeInMilliseconds();
+	if(last != 0 && now - last < 5000)
+		return;
+	last = now;
+	char why[40];
+	snprintf(why, sizeof(why), "cutscene characters (%.8s)", name);
+	pspDeepClean(why, true);
+	// still no big pieces: the buildings' models too, as the memory guard
+	// would do in the middle of loading them anyway
+	if(pspLargestFreeKB(1024) < 512){
+		pspLetStreetsGo();
+		int n = 0;
+		while(n < 512 && CStreaming::RemoveModelForMemory())
+			n++;
+		char b[128];
+		snprintf(b, sizeof(b), "memory: the streets let go for the characters: %d models unloaded, %d KB free (largest %d KB)\n",
+			n, pspFreeHeapKB(), pspLargestFreeKB(4096));
+		pspLog(b);
+	}
+}
+
 int pspCutsceneForceFree;	// testing aid: "cutscene NAME force"
 void
 pspMakeRoomForCutscene(int needKB)
 {
 	if(pspHeapTotalKB == 0)
 		return;
+	pspDeepClean("the cutscene", false);
 	pspEnsureFreeMemory(needKB);
 	int largest = pspLargestFreeKB(8192);
 	int freeKB = pspFreeHeapKB();
@@ -1699,6 +1794,32 @@ memoryMaintenance(void)
 		fullBudget = pspStreamingBudget();
 	batches = 0;
 	streetsLetGo = false;
+#ifndef N3DS
+	// a model got no memory for its first draw (not drawn yet, tried again
+	// each frame): make room now, between frames, where the buildings may go
+	if(rw::psp::instanceFailedBytes){
+		static uint32 lastLetGo;
+		uint32 now = CTimer::GetTimeInMilliseconds();
+		int freeKB = pspFreeHeapKB(), largest = pspLargestFreeKB(1024);
+		bool letGo = lastLetGo == 0 || now - lastLetGo > 3000;
+		if(letGo){
+			lastLetGo = now;
+			pspLetStreetsGo();
+		}
+		int n = 0;
+		while(n < 256 && CStreaming::RemoveModelForMemory())
+			n++;
+		char b[224];
+		snprintf(b, sizeof(b), "memory: a model found no %u bytes for its first draw (put off, %u times so far)%s, %d models unloaded; %d KB free (largest %d KB) -> %d KB free (largest %d KB)\n",
+			(unsigned)rw::psp::instanceFailedBytes, (unsigned)rw::psp::instanceFailures, letGo ? ": the streets let go" : "",
+			n, freeKB, largest, pspFreeHeapKB(), pspLargestFreeKB(1024));
+		pspLog(b);
+		pspLogFlush();
+		rw::psp::instanceFailedBytes = 0;
+	}
+	if(rw::psp::instanceStarved > 0)
+		rw::psp::instanceStarved--;
+#endif
 	if(memFailures != lastFailures){
 		// we ran dry: stream less for a while
 		lastFailures = memFailures;

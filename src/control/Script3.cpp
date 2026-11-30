@@ -705,6 +705,14 @@ int8 CRunningScript::ProcessCommands500To599(int32 command)
 		strncpy(name, (char*)&CTheScripts::ScriptSpace[m_nIp], KEY_LENGTH_IN_SCRIPT);
 		for (int i = 0; i < KEY_LENGTH_IN_SCRIPT; i++)
 			name[i] = tolower(name[i]);
+#ifdef PSP
+		{
+			// cutscene characters come in a batch, all loaded at once: make
+			// room before the first (The Party ran out of memory)
+			extern void pspMakeRoomForCutsceneCharacter(const char *name);
+			pspMakeRoomForCutsceneCharacter(name);
+		}
+#endif
 		CStreaming::RequestSpecialChar(ScriptParams[0] - 1, name, STREAMFLAGS_DEPENDENCY | STREAMFLAGS_SCRIPTOWNED);
 		m_nIp += KEY_LENGTH_IN_SCRIPT;
 		return 0;
