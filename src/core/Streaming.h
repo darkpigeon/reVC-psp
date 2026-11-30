@@ -162,6 +162,11 @@ public:
 	static void RemoveBigBuildings(eLevelName level);
 	static bool RemoveLoadedVehicle(void);
 	static bool RemoveLeastUsedModel(uint32 excludeMask);
+#ifdef PSP
+	static bool RemoveLeastUsedLodModel(void);
+	static bool RemoveModelForMemory(void);
+	static int32 ms_numLodsRemovedForMemory;
+#endif
 	static void RemoveAllUnusedModels(void);
 	static void RemoveUnusedModelsInLoadedList(void);
 	static bool RemoveLoadedZoneModel(void);

@@ -240,6 +240,10 @@ PSP-1000 heap: 15,360 KB (it was 14,336 KB). The main thread's stack is 64 KB (i
 system. The log's `memory outside the heap` line says how much of that is left, and a thread that
 can't be created gets a `thread ...: can't be created` line.
 
+When the heap runs short (an allocation fails, or free memory or its largest piece gets too small),
+unused LOD models and LOD texture dictionaries (names starting with "LOD") are unloaded first, then
+other unused models. The streaming budget's own making room is unchanged.
+
 ## Known limitations
 
 - Textures must be converted with `pspconv.exe`: unconverted PC data loads slowly and runs out

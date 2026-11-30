@@ -917,7 +917,7 @@ memFailed(size_t size, int attempt)
 		b[0] = '\0';
 		for(;;){
 			pspLastRemovedModel = -1;
-			if(n >= 24 || !CStreaming::RemoveLeastUsedModel(0))
+			if(n >= 24 || !CStreaming::RemoveModelForMemory())	// (LODs first)
 				break;
 			n++;
 			if(len < (int)sizeof(b) - 48){
@@ -1278,12 +1278,14 @@ pspEnsureFreeMemory(int minKB)
 	if(pspHeapTotalKB == 0)
 		return;
 	int n = 0;
+	int lods = CStreaming::ms_numLodsRemovedForMemory;
 	while(pspFreeHeapKB() < minKB && n++ < 400)
-		if(!CStreaming::RemoveLeastUsedModel(0))
+		if(!CStreaming::RemoveModelForMemory())	// (LODs first)
 			break;
 	if(n > 0){
-		char b[96];
-		snprintf(b, sizeof(b), "memory: unloaded %d models, %d KB free\n", n, pspFreeHeapKB());
+		char b[112];
+		snprintf(b, sizeof(b), "memory: unloaded %d models (%d LOD), %d KB free\n", n,
+			CStreaming::ms_numLodsRemovedForMemory - lods, pspFreeHeapKB());
 		pspLog(b);
 	}
 }
@@ -1634,7 +1636,7 @@ memoryMaintenance(void)
 			int largest = pspLargestFreeKB(1024);
 			if(largest < 768){
 				int n = 0;
-				while(n < 32 && largest < 1024 && CStreaming::RemoveLeastUsedModel(0)){
+				while(n < 32 && largest < 1024 && CStreaming::RemoveModelForMemory()){	// (LODs first)
 					n++;
 					if((n & 7) == 0) largest = pspLargestFreeKB(1024);
 				}

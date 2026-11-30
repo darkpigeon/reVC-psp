@@ -1515,6 +1515,61 @@ CStreaming::RemoveLeastUsedModel(uint32 excludeMask)
 #endif
 }
 
+#ifdef PSP
+// When the heap runs short (the memory guard, the free-memory checks in
+// psp.cpp): unused LOD models and LOD texture dictionaries go first, the
+// least recently used of them first. "Unused" as for RemoveLeastUsedModel:
+// nothing has an RwObject of the model (so nothing draws it now), no
+// loaded model uses the txd. They are only drawn far away, are quick to
+// load again, and the memory goes to what's about to be drawn close by
+// (a building's or an interior's first draw) instead of to the oldest
+// model in the list, which is often one of those close by.
+int32 CStreaming::ms_numLodsRemovedForMemory;
+
+static bool
+IsLodName(const char *name)
+{
+	return name && (name[0] == 'L' || name[0] == 'l') && (name[1] == 'O' || name[1] == 'o') &&
+	       (name[2] == 'D' || name[2] == 'd');
+}
+
+bool
+CStreaming::RemoveLeastUsedLodModel(void)
+{
+	CStreamingInfo *si;
+	int streamId;
+
+	for(si = ms_endLoadedList.m_prev; si != &ms_startLoadedList; si = si->m_prev){
+		streamId = si - ms_aInfoForModel;
+		if(streamId < STREAM_OFFSET_TXD){
+			CBaseModelInfo *mi = CModelInfo::GetModelInfo(streamId);
+			if(mi && mi->IsBuilding() && IsLodName(mi->GetModelName()) &&
+			   mi->GetNumRefs() == 0){
+				RemoveModel(streamId);
+				ms_numLodsRemovedForMemory++;
+				return true;
+			}
+		}else if(streamId < STREAM_OFFSET_COL){
+			int txd = streamId - STREAM_OFFSET_TXD;
+			if(IsLodName(CTxdStore::GetTxdName(txd)) && CTxdStore::GetNumRefs(txd) == 0 &&
+			   !IsTxdUsedByRequestedModels(txd)){
+				RemoveModel(streamId);
+				ms_numLodsRemovedForMemory++;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+// one model or txd to make room in the heap: an unused LOD first
+bool
+CStreaming::RemoveModelForMemory(void)
+{
+	return RemoveLeastUsedLodModel() || RemoveLeastUsedModel(0);
+}
+#endif
+
 void
 CStreaming::RemoveAllUnusedModels(void)
 {
