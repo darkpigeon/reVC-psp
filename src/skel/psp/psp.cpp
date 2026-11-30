@@ -332,7 +332,7 @@ static const PspTune pspTuneDefaults = {
 	0,	// carReflections
 	0.0f,	// groundFix: the split polygons cost memory the PSP-1000 doesn't have
 	1,	// audio
-	0,	// music
+	1,	// music
 	512,	// sfxCacheKB
 	1.25f,	// nearClip
 	6,	// roadDepthBias
@@ -650,7 +650,7 @@ pspLoadTune(void)
 	LITE_MAX(carDensity, 0.35f);
 	LITE_MAX(groundFix, 0.0f);
 	LITE_MAX(sfxCacheKB, 768);
-	LITE_MAX(music, 0);
+	LITE_MAX(music, 1);
 	LITE_MAX(shadows, 1);
 	LITE_MAX(particles, 0);
 	LITE_MAX(detailWater, 0);
