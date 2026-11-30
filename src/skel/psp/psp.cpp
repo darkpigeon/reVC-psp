@@ -1507,19 +1507,27 @@ extern "C" unsigned long linearSpaceFree(void);	// libctru
 // behind the camera) for models it needed again a moment later: buildings
 // and people popping in and out.
 //
-// Every 2 s: what's free beyond the memory guard's minimum, the room the
-// sound cache may still fill and a margin is spare. Spare memory raises the
-// budget (only while streaming uses most of it, at most FOLLOW_STEP_KB at a
-// time, at most FOLLOW_MAX_EXTRA_KB over the measured budget); memory
-// running short lowers it, and the streamer gives models back on its next
-// loads. A failed allocation lowers it by 1 MB and stops the raising for
-// 30 s. Not during cutscenes (they make their own room), not with
-// fixed_data_kb (the old fixed budget).
+// Every 2 s, against what must stay free (the memory guard's minimum and the
+// room the sound cache may still fill):
+// - more than that plus a margin is free: the budget goes up (only while
+//   streaming uses most of it, at most FOLLOW_STEP_KB at a time, at most
+//   FOLLOW_MAX_EXTRA_KB over the measured budget);
+// - less than that is free: the budget goes down to what's loaded, no lower,
+//   so nothing more gets loaded. The unused models among those are unloaded
+//   by the free-memory check (pspEnsureFreeMemory), and the budget follows
+//   them down. It used to go down by the shortfall every time, below what
+//   was loaded: in the Malibu everything loaded was in use (the club's
+//   rooms, 36 people), so the streamer deleted the walls and furniture in
+//   view to get under it and loaded them again right away, free memory
+//   didn't change, and the budget slid from 5.3 MB to 4 MB with the room
+//   popping in and out.
+// Between the two (the margin) it stays. A failed allocation also holds it
+// at what's loaded and stops the raising for 30 s. Not during cutscenes
+// (they make their own room), not with fixed_data_kb (the old fixed budget).
 enum {
 	FOLLOW_EVERY = 60,	// frames
 	FOLLOW_MARGIN_KB = 256,
 	FOLLOW_STEP_KB = 512,
-	FOLLOW_DOWN_KB = 1024,
 	FOLLOW_MAX_EXTRA_KB = 3072,
 	FOLLOW_HOLD_FRAMES = 900,
 	FOLLOW_MIN_KB = 4096,	// as pspStreamingBudget's lowest
@@ -1532,10 +1540,11 @@ followFreeMemory(bool failed)
 	if(pspFixedDataOverrideKB > 0 || pspFixedDataKB == 0 || pspHeapTotalKB == 0)
 		return;
 	int curKB = (int)(CStreaming::ms_memoryAvailable/1024);
+	int usedKB = (int)(CStreaming::ms_memoryUsed/1024);
 	int nextKB = curKB;
 	const char *why = nil;
 	if(failed){
-		nextKB = curKB - FOLLOW_DOWN_KB;
+		nextKB = Min(curKB, usedKB);
 		hold = FOLLOW_HOLD_FRAMES;
 		why = "an allocation failed";
 	}else{
@@ -1545,14 +1554,15 @@ followFreeMemory(bool failed)
 			return;
 		frame = 0;
 		int cacheRoomKB = pspTune.audio ? Max(pspTune.sfxCacheKB - pspSfxCacheUsedKB(), 0) : 0;
-		int spareKB = pspFreeHeapKB() - MIN_FREE_KB - cacheRoomKB - FOLLOW_MARGIN_KB;
-		int usedKB = (int)(CStreaming::ms_memoryUsed/1024);
+		int needKB = MIN_FREE_KB + cacheRoomKB;
+		int freeKB = pspFreeHeapKB();
+		int spareKB = freeKB - needKB - FOLLOW_MARGIN_KB;
 		if(hold == 0 && spareKB > 128 && usedKB > curKB*9/10){
 			nextKB = curKB + Min(spareKB, (int)FOLLOW_STEP_KB);
 			why = "free memory";
-		}else if(spareKB < 0){
-			nextKB = curKB - Min(-spareKB, (int)FOLLOW_DOWN_KB);
-			why = "memory running short";
+		}else if(freeKB < needKB && usedKB < curKB){
+			nextKB = usedKB;
+			why = "memory running short, held at what's loaded";
 		}
 	}
 	int maxKB = pspStreamingBudget()/1024 + FOLLOW_MAX_EXTRA_KB;
