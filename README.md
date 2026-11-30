@@ -169,6 +169,7 @@ delete it to get the defaults back) and restart the game.
 | `music` | 1 | 0 = sound effects only (no radio, cutscene music or speech). |
 | `audio_rate` | 16000 | Sound output rate: 11025, 16000 (like LCS/VCS), 22050 or 44100. |
 | `sfx_cache_kb` | 3072 | Memory for sound effects. |
+| `sfx_adpcm` | 0 (PSP-1000: 1) | 1 = sound effects and speech are kept as 4-bit ADPCM, encoded as they're read from SFX.RAW (no file conversion): a quarter of the memory, a little hiss. `sfx_cache_kb` then holds as much as before in about a quarter of it. |
 | `near_clip` | 1.25 | Camera near plane in metres (higher = less flicker far away). |
 | `road_bias`, `decal_bias` | 6, 3 | Keep distant roads and ground details from flickering (0 = off). |
 | `ground_fix` | 0 | Leave at 0. |
@@ -221,6 +222,7 @@ are in `src/core/config.h`, section "Sony PSP". The XMB pictures are `res/psp/IC
 tools/tests/anim/run.sh        # delta-compressed animations (PSP-1000 build)
 tools/tests/textures/run.sh    # shared textures
 PSPSDK_INC=$PSPDEV/psp/sdk/include tools/tests/vertices/run.sh   # 16 bit world vertices
+tools/tests/sfxadpcm/run.sh     # 4-bit sound effects (sfx_adpcm)
 ```
 
 `compact_vertices = 0` in `psp_settings.txt` (a testing aid, like `cpu_clip`) switches the 16 bit

@@ -30,9 +30,13 @@ struct PspTune
 	int fpsCounter;		// 1: "FPS : 30" at the bottom right of the screen
 	int colourFilter;	// 0 off, 1 PC (flat tint), 2 VCS (PS2 brightness, half its tint), 3 PS2 (exact console filter)
 	int motionBlur;		// 0 off, 1 VCS-like trails when driving fast, 2 stronger
+	int sfxAdpcm;		// 1: sound effects and speech kept as 4-bit ADPCM (a quarter of the memory)
 };
 
 extern PspTune pspTune;
+// memory the sound effects cache takes: sfx_cache_kb is what it holds as
+// plain 16-bit samples, ADPCM takes 68 bytes for every 128 samples (256 bytes)
+static inline int pspSfxCacheMemKB(void) { return pspTune.sfxAdpcm ? pspTune.sfxCacheKB * 68 / 256 : pspTune.sfxCacheKB; }
 extern float pspDynDrawDistance;	// draw distance in use (auto quality)
 extern float pspDynLodScale;	// lod scale in use
 extern float pspDynDensity;	// people/traffic multiplier in use (auto quality, 0.6 - 1)

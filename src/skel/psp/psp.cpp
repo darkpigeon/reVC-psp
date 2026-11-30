@@ -315,6 +315,7 @@ static const PspTune pspTuneDefaults = {
 	1,	// fpsCounter
 	1,	// colourFilter
 	0,	// motionBlur: off on the 3DS (its copy of the picture came out shifted)
+	0,	// sfxAdpcm: plenty of memory
 };
 #elif defined(PSP_LITE)
 // PSP-1000 (32 MB): very short draw distance, few people and cars, no music
@@ -344,6 +345,7 @@ static const PspTune pspTuneDefaults = {
 	1,	// fpsCounter
 	2,	// colourFilter
 	1,	// motionBlur
+	1,	// sfxAdpcm: 4-bit sound, ~1 MB less memory with the speech slots
 };
 #else
 static const PspTune pspTuneDefaults = {
@@ -372,6 +374,7 @@ static const PspTune pspTuneDefaults = {
 	1,	// fpsCounter
 	2,	// colourFilter
 	1,	// motionBlur
+	0,	// sfxAdpcm: 16-bit sound, there's memory for it
 };
 #endif
 PspTune pspTune = pspTuneDefaults;
@@ -412,11 +415,11 @@ pspStreamingBudget(void)
 		pspFixedDataKB > 0 ? pspFixedDataKB : FIXED_DATA_ESTIMATE_KB + 512;
 	int budget = (pspHeapTotalKB - fixedKB - 1536) * 1024;
 	if(pspTune.audio)
-		budget -= pspTune.sfxCacheKB * 1024;
+		budget -= pspSfxCacheMemKB() * 1024;
 #else
 	int budget = PSP_STREAMING_MEMORY;
 	if(pspTune.audio)
-		budget -= (pspTune.sfxCacheKB + 1536) * 1024;
+		budget -= (pspSfxCacheMemKB() + 1536) * 1024;
 	// the split ground polygons live outside the streaming budget
 	if(pspTune.groundFix > 0.0f)
 		budget -= 2*1024*1024;
@@ -453,6 +456,8 @@ static const char *tuneHelp =
 	"# audio: 1 sound on, 0 off (needs the AUDIO folder of the game)\n"
 	"# music: 1 radio, cutscene and mission speech, 0 sound effects only\n"
 	"# sfx_cache_kb: memory for sound effects (1024 - 8192)\n"
+	"# sfx_adpcm: 1 = keep sound effects and speech as 4-bit ADPCM: a quarter of the\n"
+	"#   memory (sfx_cache_kb then holds as much, in about a quarter), a little hiss\n"
 	"# near_clip: camera near plane in metres (0.9 - 2.0), higher = less flickering\n"
 	"#   of distant roads and buildings, but walls close to the camera get cut\n"
 	"# road_bias / decal_bias: pull roads and ground decals (markings, shadows) in front of\n"
@@ -545,6 +550,7 @@ pspLoadTune(void)
 			else if(strcmp(key, "near_clip") == 0) pspTune.nearClip = Clamp(val, 0.5f, 3.0f);
 			else if(strcmp(key, "music") == 0) pspTune.music = (int)val;
 			else if(strcmp(key, "sfx_cache_kb") == 0) pspTune.sfxCacheKB = Clamp((int)val, 512, 16384);
+			else if(strcmp(key, "sfx_adpcm") == 0) pspTune.sfxAdpcm = (int)val != 0;
 			else if(strcmp(key, "ground_fix") == 0) pspTune.groundFix = val <= 0.0f ? 0.0f : Clamp(val, 1.0f, 50.0f);
 			else if(strcmp(key, "road_bias") == 0) pspTune.roadDepthBias = Clamp((int)val, 0, 32);
 			else if(strcmp(key, "decal_bias") == 0) pspTune.decalDepthBias = Clamp((int)val, 0, 32);
@@ -654,21 +660,21 @@ pspLoadTune(void)
 #endif
 	// new file, or settings added by a newer version missing: (re)write it
 	// with the current values so every setting is listed
-	if(found < 25 || version < SETTINGS_VERSION || limited || oldName){	// (limited: the file shows what's used)
+	if(found < 26 || version < SETTINGS_VERSION || limited || oldName){	// (limited: the file shows what's used)
 		f = fopen(SETTINGS_FILE, "w");
 		if(f){
 			fputs(tuneHelp, f);
 			fprintf(f, "draw_distance=%d\nlod_scale=%.2f\nped_density=%.2f\ncar_density=%.2f\n"
 				"shadows=%d\nparticles=%d\ndetail_water=%d\nshow_fps=%d\ncar_reflections=%d\nground_fix=%.1f\n"
 				"audio=%d\nmusic=%d\nsfx_cache_kb=%d\nnear_clip=%.2f\nroad_bias=%d\ndecal_bias=%d\naudio_rate=%d\n"
-				"auto_quality=%d\nmin_draw_distance=%d\nfps_target=%d\nfast_hud=%d\ncolour_filter=%d\nmotion_blur=%d\ncrash_log=%d\nsettings_version=%d\n",
+				"auto_quality=%d\nmin_draw_distance=%d\nfps_target=%d\nfast_hud=%d\ncolour_filter=%d\nmotion_blur=%d\ncrash_log=%d\nsfx_adpcm=%d\nsettings_version=%d\n",
 				(int)pspTune.drawDistance, pspTune.lodScale, pspTune.pedDensity, pspTune.carDensity,
 				pspTune.shadows, pspTune.particles, pspTune.detailWater, pspTune.showFps,
 				pspTune.carReflections, pspTune.groundFix,
 				pspTune.audio, pspTune.music, pspTune.sfxCacheKB, pspTune.nearClip,
 				pspTune.roadDepthBias, pspTune.decalDepthBias, pspTune.audioRate,
 				pspTune.autoQuality, (int)pspTune.minDrawDistance, pspTune.fpsTarget, pspTune.halfRateHud,
-				pspTune.colourFilter, pspTune.motionBlur, pspCrashLog, SETTINGS_VERSION);
+				pspTune.colourFilter, pspTune.motionBlur, pspCrashLog, pspTune.sfxAdpcm, SETTINGS_VERSION);
 			if(pspHeapLimitKB)
 				fprintf(f, "heap_limit_kb=%d\n", pspHeapLimitKB);
 			if(!pspVectorUnit)
@@ -1553,7 +1559,7 @@ followFreeMemory(bool failed)
 		if(++frame < FOLLOW_EVERY || CCutsceneMgr::IsRunning())
 			return;
 		frame = 0;
-		int cacheRoomKB = pspTune.audio ? Max(pspTune.sfxCacheKB - pspSfxCacheUsedKB(), 0) : 0;
+		int cacheRoomKB = pspTune.audio ? Max(pspSfxCacheMemKB() - pspSfxCacheUsedKB(), 0) : 0;
 		int needKB = MIN_FREE_KB + cacheRoomKB;
 		int freeKB = pspFreeHeapKB();
 		int spareKB = freeKB - needKB - FOLLOW_MARGIN_KB;
