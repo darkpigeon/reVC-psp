@@ -874,6 +874,11 @@ memLog(const char *what, size_t size)
 
 // called when an allocation failed; returns whether it's worth retrying
 static SceUID pspMainThread = -1;
+extern volatile int pspConvertingModel, pspLastRemovedModel;	// Streaming.cpp
+extern volatile int pspLastLap;
+int pspLargestFreeKB(int capKB);
+void pspStreamName(int id, char *b, int n);
+static void *memFailedCaller;	// (who asked: for crash2line.sh)
 static bool
 memFailed(size_t size, int attempt)
 {
@@ -898,15 +903,35 @@ memFailed(size_t size, int attempt)
 	static bool inRelease;
 	if(pspMainThread >= 0 && sceKernelGetThreadId() == pspMainThread && !inRelease && batches < 12){
 		inRelease = true;
+		// (the names of what goes, and what was loading: the line is
+		// written before anything is unloaded, in case that goes wrong)
+		char loading[40];
+		pspStreamName(pspConvertingModel, loading, sizeof(loading));
+		char b[320];
+		snprintf(b, sizeof(b), "memory: %u bytes failed (asked at %08x, loading %s, part %d, largest free %d KB), unloading:",
+			(unsigned)size, (unsigned)(uintptr)memFailedCaller, loading, pspLastLap, pspLargestFreeKB(1024));
+		pspLog(b);
+		pspLogFlush();
 		int n = 0;
-		while(n < 24 && CStreaming::RemoveLeastUsedModel(0))
+		int len = 0;
+		b[0] = '\0';
+		for(;;){
+			pspLastRemovedModel = -1;
+			if(n >= 24 || !CStreaming::RemoveLeastUsedModel(0))
+				break;
 			n++;
+			if(len < (int)sizeof(b) - 48){
+				char name[40];
+				pspStreamName(pspLastRemovedModel, name, sizeof(name));
+				len += snprintf(b + len, sizeof(b) - len, " %s", name);
+			}
+		}
 		inRelease = false;
+		snprintf(b + len, sizeof(b) - len, " (%d), trying again\n", n);
+		pspLog(n > 0 ? b : " nothing\n");
+		pspLogFlush();
 		if(n > 0){
 			batches++;
-			char b[96];
-			snprintf(b, sizeof(b), "memory: %u bytes failed, unloaded %d models, trying again\n", (unsigned)size, n);
-			pspLog(b);
 			return true;
 		}
 	}
@@ -939,14 +964,32 @@ pspTryMalloc(size_t size)
 	return p;
 }
 
+// after the memory guard had to step in: did it work?
+static void
+memRetried(size_t size, int tries, void *p)
+{
+	if(tries == 0 || sceKernelGetThreadId() != pspMainThread)
+		return;
+	char b[96];
+	snprintf(b, sizeof(b), p ? "memory: %u bytes found after %d tries\n" : "memory: %u bytes still not found after %d tries\n",
+		(unsigned)size, tries);
+	pspLog(b);
+	pspLogFlush();
+}
+
 extern "C" void*
 __wrap_malloc(size_t size)
 {
 	pspAllocDepth++;
 	void *p = __real_malloc(size);
 	pspAllocDepth--;
-	for(int k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
+	if(p)
+		return p;
+	memFailedCaller = __builtin_return_address(0);
+	int k;
+	for(k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
 		p = __real_malloc(size);
+	memRetried(size, k, p);
 	return p;
 }
 
@@ -954,8 +997,13 @@ extern "C" void*
 __wrap_calloc(size_t n, size_t size)
 {
 	void *p = __real_calloc(n, size);
-	for(int k = 0; p == nil && n*size && k < 16 && memFailed(n*size, k); k++)
+	if(p)
+		return p;
+	memFailedCaller = __builtin_return_address(0);
+	int k;
+	for(k = 0; p == nil && n*size && k < 16 && memFailed(n*size, k); k++)
 		p = __real_calloc(n, size);
+	memRetried(n*size, k, p);
 	return p;
 }
 
@@ -963,8 +1011,13 @@ extern "C" void*
 __wrap_realloc(void *ptr, size_t size)
 {
 	void *p = __real_realloc(ptr, size);
-	for(int k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
+	if(p || size == 0)
+		return p;
+	memFailedCaller = __builtin_return_address(0);
+	int k;
+	for(k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
 		p = __real_realloc(ptr, size);
+	memRetried(size, k, p);
 	return p;
 }
 
@@ -972,8 +1025,13 @@ extern "C" void*
 __wrap_memalign(size_t align, size_t size)
 {
 	void *p = __real_memalign(align, size);
-	for(int k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
+	if(p)
+		return p;
+	memFailedCaller = __builtin_return_address(0);
+	int k;
+	for(k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
 		p = __real_memalign(align, size);
+	memRetried(size, k, p);
 	return p;
 }
 

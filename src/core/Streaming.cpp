@@ -42,6 +42,17 @@ static uint32 pspThreadRunUs(void)
 }
 #endif
 #include "Replay.h"
+#ifdef PSP
+// for the memory guard's log lines (psp.cpp): what was loading when an
+// allocation failed, and what the guard unloaded to make room
+volatile int pspConvertingModel = -1;
+volatile int pspLastRemovedModel = -1;
+struct PspLoadMark {
+	int prev;
+	PspLoadMark(int id) : prev(pspConvertingModel) { pspConvertingModel = id; }
+	~PspLoadMark() { pspConvertingModel = prev; }
+};
+#endif
 #include "main.h"
 #ifdef PSP
 #define PSP_MIN_TRAFFIC_MODELS 4
@@ -575,6 +586,9 @@ CStreaming::ConvertBufferToObject(int8 *buf, int32 streamId)
 	uint32 startTime, endTime, timeDiff;
 	CBaseModelInfo *mi;
 	bool success;
+#ifdef PSP
+	PspLoadMark pspMark(streamId);
+#endif
 
 	startTime = CTimer::GetCurrentTimeInCycles() / CTimer::GetCyclesPerMillisecond();
 #if defined(PSP) && !defined(N3DS)
@@ -768,6 +782,9 @@ CStreaming::FinishLoadingLargeFile(int8 *buf, int32 streamId)
 	uint32 startTime, endTime, timeDiff;
 	CBaseModelInfo *mi;
 	bool success;
+#ifdef PSP
+	PspLoadMark pspMark(streamId);
+#endif
 
 	startTime = CTimer::GetCurrentTimeInCycles() / CTimer::GetCyclesPerMillisecond();
 
@@ -1178,6 +1195,9 @@ CStreaming::RemoveModel(int32 id)
 
 	if(ms_aInfoForModel[id].m_loadState == STREAMSTATE_NOTLOADED)
 		return;
+#ifdef PSP
+	pspLastRemovedModel = id;
+#endif
 
 	if(ms_aInfoForModel[id].m_loadState == STREAMSTATE_LOADED){
 		if(id < STREAM_OFFSET_TXD)
@@ -1720,7 +1740,22 @@ CStreaming::LoadInitialWeapons(void)
 void
 CStreaming::LoadInitialVehicles(void)
 {
+#ifdef PSP
+	// The restart that loads a save comes here with the list still filled:
+	// the count went back to 0 but the slots didn't, and later loads found
+	// no free slot ("ASSERT FAILED ... AddToLoadedVehiclesList"). Keep the
+	// models still loaded in the list, and count them.
 	ms_numVehiclesLoaded = 0;
+	for(int i = 0; i < MAXVEHICLESLOADED; i++){
+		int id = ms_vehiclesLoaded[i];
+		if(id != -1 && ms_aInfoForModel[id].m_loadState == STREAMSTATE_LOADED)
+			ms_numVehiclesLoaded++;
+		else
+			ms_vehiclesLoaded[i] = -1;
+	}
+#else
+	ms_numVehiclesLoaded = 0;
+#endif
 	ms_lastVehicleDeleted = 0;
 
 	RequestModel(MI_POLICE, STREAMFLAGS_DONT_REMOVE);
@@ -3373,3 +3408,21 @@ CStreaming::PrintStreamingBufferState()
 	}
 	CTimer::Update();
 }
+
+#ifdef PSP
+// a streamed file's name, for the log
+void
+pspStreamName(int id, char *b, int n)
+{
+	if(id < 0 || id >= NUMSTREAMINFO)
+		snprintf(b, n, "none");
+	else if(id < STREAM_OFFSET_TXD)
+		snprintf(b, n, "%s", CModelInfo::GetModelInfo(id) ? CModelInfo::GetModelInfo(id)->GetModelName() : "?");
+	else if(id < STREAM_OFFSET_COL)
+		snprintf(b, n, "%s.txd", CTxdStore::GetTxdName(id - STREAM_OFFSET_TXD));
+	else if(id < STREAM_OFFSET_ANIM)
+		snprintf(b, n, "%s.col", CColStore::GetColName(id - STREAM_OFFSET_COL));
+	else
+		snprintf(b, n, "%s.ifp", CAnimManager::GetAnimationBlock(id - STREAM_OFFSET_ANIM)->name);
+}
+#endif
