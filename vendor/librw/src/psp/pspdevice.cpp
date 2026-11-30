@@ -1039,6 +1039,15 @@ bakeFrameStart(void)
 	}
 }
 
+// A texture's data moved (a shared texture got its own copy, psp.cpp): the
+// recorded commands hold texture addresses, so record everything again.
+// The pool isn't touched, the GE may still be reading this frame's replays.
+void
+bakeTexturesMoved(void)
+{
+	bakeEpoch++;
+}
+
 // everything a mesh draw may set, except the matrices, the lights and the
 // fog distances (set outside the recorded commands)
 static void

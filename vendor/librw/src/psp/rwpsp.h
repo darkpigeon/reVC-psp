@@ -14,6 +14,7 @@ struct EngineOpenParams
 
 namespace psp {
 extern uint32 t4Expanded, t4Kept;
+extern uint32 sharedTexHits, sharedTexBytesSaved, sharedTexLive;	// shared textures (psp.cpp)
 extern int32 fxTest;
 extern int32 im2DThrough;
 // baked models
@@ -62,6 +63,7 @@ struct PspRaster
 	uint8 hasAlpha;
 	uint8 ownsData;
 	uint8 vram;		// data lives in VRAM (camera texture)
+	void *shared;		// SharedTexture holding data/palette (ownsData is 0 then), see psp.cpp
 #ifdef N3DS
 	void *c3dTex;		// C3D_Tex made from this raster (3ds/c3draster.cpp)
 	uint8 keepSource;	// don't free the PSP copy after converting
@@ -299,6 +301,7 @@ void geRecover(void);	// cancel a hung GE (watchdog)	// VCS style trails, before
 extern uint32 frameCounter;
 extern uint32 drawCalls;
 void geDeferFree(void *rwmem);	// free once the GE is done with the frames in flight
+void bakeTexturesMoved(void);	// a texture's data address changed: recorded draws are out of date
 bool32 geFlushFreesNow(void);	// (low memory) wait for the GE and free them now
 extern uint32 vertsDrawn;
 extern uint32 instanceBudgetUs, instanceUsedUs, instanceDeferred;	// first-draw conversion time per frame	// vertices sent to the GE this frame

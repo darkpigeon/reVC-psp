@@ -1863,6 +1863,11 @@ psCameraShowRaster(RwCamera *camera)
 				lastT4 = rp::t4Expanded;
 				debug("TEX 4 bit textures made 8 bit: %d, kept (opaque or mipmapped): %d\n", (int)rp::t4Expanded, (int)rp::t4Kept);
 			}
+			static uint32 lastShared = ~0u;
+			if(rp::sharedTexHits != lastShared){
+				lastShared = rp::sharedTexHits;
+				debug("TEX shared: %u reused, %u KB saved so far, %u in the table\n", (unsigned)rp::sharedTexHits, (unsigned)(rp::sharedTexBytesSaved/1024), (unsigned)rp::sharedTexLive);
+			}
 		}
 		{
 			// screen held black outside a cutscene: log what the mission script is waiting for
