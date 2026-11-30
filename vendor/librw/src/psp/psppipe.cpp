@@ -2009,32 +2009,6 @@ struct SkinVertKey
 	uint32 orig;
 };
 
-// get the triangles of a mesh as a list
-static uint32
-meshTriangles(Mesh *mesh, bool strip, uint16 *out)
-{
-	uint32 n = 0;
-	if(!strip){
-		for(uint32 i = 0; i+2 < mesh->numIndices; i += 3){
-			out[n++] = mesh->indices[i];
-			out[n++] = mesh->indices[i+1];
-			out[n++] = mesh->indices[i+2];
-		}
-		return n;
-	}
-	for(uint32 i = 0; i+2 < mesh->numIndices; i++){
-		uint16 a = mesh->indices[i], b = mesh->indices[i+1], c = mesh->indices[i+2];
-		if(a == b || b == c || a == c)
-			continue;
-		if(i & 1){
-			out[n++] = b; out[n++] = a; out[n++] = c;
-		}else{
-			out[n++] = a; out[n++] = b; out[n++] = c;
-		}
-	}
-	return n;
-}
-
 // bones influencing a vertex (weight > 0)
 static int32
 vertexBones(Skin *skin, int32 v, uint8 *bones)
@@ -2052,71 +2026,63 @@ vertexBones(Skin *skin, int32 v, uint8 *bones)
 	return n;
 }
 
-void
-skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
+// The batches and vertices of a skinned model, in two passes over its
+// triangles: the first only counts (o->verts nil), the second writes into
+// buffers of exactly that size. Before, the vertices went into a scratch
+// buffer for the worst case (3 per triangle) and were copied out: 100-450 KB
+// in one piece for a cutscene character, which a cut-up heap didn't have
+// (The Party's characters stayed invisible). Both passes make the same
+// choices, so the counts match.
+struct SkinOut
 {
-	Skin *skin = Skin::get(geo);
-	VertLayout l;
-	makeLayout(&l, geo, 8);
+	uint8 *verts;	// nil: count only
+	uint16 *idx;
+	SkinBatch *batches;
+	uint32 *batchIndexStart, *batchIndexCount;
+	uint32 numVerts, numIdx, numBatches;
+};
+
+static void
+skinBuild(Geometry *geo, InstanceDataHeader *header, Skin *skin, VertLayout *lp, int32 *remap, SkinOut *o)
+{
+	VertLayout &l = *lp;
 	MeshHeader *meshh = geo->meshHeader;
 	bool strip = meshh->flags == MeshHeader::TRISTRIP;
-
-	if(reinstance){
-		// rebuilding the batches is expensive; skinned geometry is never locked in practice
-		return;
-	}
-
-	// worst case: every triangle gets its own vertices
-	uint32 maxTriIdx = 0;
+	bool write = o->verts != nil;
 	Mesh *mesh = meshh->getMeshes();
-	for(uint32 i = 0; i < meshh->numMeshes; i++)
-		maxTriIdx += strip ? (mesh[i].numIndices > 2 ? (mesh[i].numIndices-2)*3 : 0) : mesh[i].numIndices;
-
-	// (these may fail with the heap cut up: then the model isn't drawn yet,
-	// see instMalloc; rwNewT ended the game)
-	uint32 maxBatches = maxTriIdx/3 + header->numMeshes + 1;
-	uint16 *tris = (uint16*)instMalloc((maxTriIdx + 3)*sizeof(uint16));
-	uint16 *outIdx = (uint16*)instMalloc((maxTriIdx + 3)*sizeof(uint16));
-	uint8 *outVerts = (uint8*)instMalloc((maxTriIdx + 3)*l.stride);
-	int32 *remap = (int32*)instMalloc(geo->numVertices*sizeof(int32));
-	SkinBatch *batches = (SkinBatch*)instMalloc(maxBatches*sizeof(SkinBatch));
-	uint32 *batchIndexStart = (uint32*)instMalloc(maxBatches*sizeof(uint32));
-	uint32 *batchIndexCount = (uint32*)instMalloc(maxBatches*sizeof(uint32));
-	if(!tris || !outIdx || !outVerts || !remap || !batches || !batchIndexStart || !batchIndexCount){
-		if(tris) rwFree(tris);
-		if(outIdx) rwFree(outIdx);
-		if(outVerts) rwFree(outVerts);
-		if(remap) rwFree(remap);
-		if(batches) rwFree(batches);
-		if(batchIndexStart) rwFree(batchIndexStart);
-		if(batchIndexCount) rwFree(batchIndexCount);
-		header->vertexBuffer = nil;	// (instance() gives up on it)
-		return;
-	}
-
-	uint32 numBatches = 0;
-	uint32 numOutVerts = 0;
-	uint32 numOutIdx = 0;
+	SkinBatch countBatch;	// (the count pass keeps the current batch here)
+	o->numVerts = o->numIdx = o->numBatches = 0;
 
 	uint8 prevBones[8];	// slots of the previous batch (across meshes)
 	memset(prevBones, 0xFF, 8);
 	InstanceData *inst = header->inst;
 	for(uint32 mi = 0; mi < meshh->numMeshes; mi++, inst++){
-		uint32 ntri = meshTriangles(&mesh[mi], strip, tris);
-		inst->firstBatch = numBatches;
+		Mesh *ms = &mesh[mi];
+		inst->firstBatch = o->numBatches;
 		inst->numBatches = 0;
 		inst->vertexAlpha = 0;
 
 		SkinBatch *b = nil;
 		uint32 batchFirstVert = 0;
 		int32 batchUsed = 0;
-		for(uint32 t = 0; t < ntri; t += 3){
+		// the triangles, read straight from the mesh (no list)
+		for(uint32 i = 0; i+2 < ms->numIndices; i += strip ? 1 : 3){
+			uint16 tri[3];
+			uint16 ia = ms->indices[i], ib = ms->indices[i+1], ic = ms->indices[i+2];
+			if(strip){
+				if(ia == ib || ib == ic || ia == ic)
+					continue;
+				if(i & 1){ tri[0] = ib; tri[1] = ia; tri[2] = ic; }
+				else{ tri[0] = ia; tri[1] = ib; tri[2] = ic; }
+			}else{
+				tri[0] = ia; tri[1] = ib; tri[2] = ic;
+			}
 			// bones this triangle needs
 			uint8 tb[12];
 			int32 ntb = 0;
 			for(int32 k = 0; k < 3; k++){
 				uint8 vb[4];
-				int32 nvb = vertexBones(skin, tris[t+k], vb);
+				int32 nvb = vertexBones(skin, tri[k], vb);
 				for(int32 j = 0; j < nvb; j++){
 					int32 m;
 					for(m = 0; m < ntb; m++)
@@ -2144,16 +2110,18 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 			if(!fits){
 				if(b)
 					memcpy(prevBones, b->bones, 8);
-				b = &batches[numBatches];
-				batchIndexStart[numBatches] = numOutIdx;
-				batchIndexCount[numBatches] = 0;
-				numBatches++;
+				b = write ? &o->batches[o->numBatches] : &countBatch;
+				if(write){
+					o->batchIndexStart[o->numBatches] = o->numIdx;
+					o->batchIndexCount[o->numBatches] = 0;
+				}
+				o->numBatches++;
 				inst->numBatches++;
 				memset(b, 0, sizeof(SkinBatch));
 				memset(b->bones, 0xFF, 8);
 				batchUsed = 0;
-				b->vertexOffset = numOutVerts*l.stride;
-				batchFirstVert = numOutVerts;
+				b->vertexOffset = o->numVerts*l.stride;
+				batchFirstVert = o->numVerts;
 				for(int32 v = 0; v < geo->numVertices; v++)
 					remap[v] = -1;
 			}
@@ -2189,106 +2157,134 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 			}
 			// emit vertices
 			for(int32 k = 0; k < 3; k++){
-				int32 v = tris[t+k];
+				int32 v = tri[k];
 				if(remap[v] < 0){
-					uint8 *dst = outVerts + numOutVerts*l.stride;
-					memset(dst, 0, l.stride);
-					writeVertex(dst, &l, geo, v);
-					// weights into batch slots, 0x80 = 1.0
-					float wsum = 0.0f;
-					float w8[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
-					for(int32 q = 0; q < 4; q++){
-						float w = skin->weights[v*4+q];
-						if(w <= 0.0f) continue;
-						uint8 bone = skin->indices[v*4+q];
-						for(uint32 m = 0; m < b->numBones; m++)
-							if(b->bones[m] == bone){
-								w8[m] += w;
-								wsum += w;
-								break;
-							}
+					if(write){
+						uint8 *dst = o->verts + o->numVerts*l.stride;
+						memset(dst, 0, l.stride);
+						writeVertex(dst, &l, geo, v);
+						// weights into batch slots, 0x80 = 1.0
+						float wsum = 0.0f;
+						float w8[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+						for(int32 q = 0; q < 4; q++){
+							float w = skin->weights[v*4+q];
+							if(w <= 0.0f) continue;
+							uint8 bone = skin->indices[v*4+q];
+							for(uint32 m = 0; m < b->numBones; m++)
+								if(b->bones[m] == bone){
+									w8[m] += w;
+									wsum += w;
+									break;
+								}
+						}
+						if(wsum <= 0.0f){
+							// no influence in this batch: all on the first used slot
+							int32 q0 = 0;
+							while(q0 < 7 && b->bones[q0] == 0xFF) q0++;
+							w8[q0] = 1.0f; wsum = 1.0f;
+						}
+						int32 total = 0;
+						for(int32 q = 0; q < 8; q++){
+							int32 iw = (int32)(w8[q]/wsum*128.0f + 0.5f);
+							dst[l.offWeights+q] = iw;
+							total += iw;
+						}
+						// fix rounding so the weights add up to exactly 1
+						if(total != 128){
+							int32 best = 0;
+							for(int32 q = 1; q < 8; q++)
+								if(dst[l.offWeights+q] > dst[l.offWeights+best]) best = q;
+							dst[l.offWeights+best] += 128 - total;
+						}
+						if(geo->flags & Geometry::PRELIT && geo->colors[v].alpha != 0xFF)
+							inst->vertexAlpha = 1;
 					}
-					if(wsum <= 0.0f){
-						// no influence in this batch: all on the first used slot
-						int32 q0 = 0;
-						while(q0 < 7 && b->bones[q0] == 0xFF) q0++;
-						w8[q0] = 1.0f; wsum = 1.0f;
-					}
-					int32 total = 0;
-					for(int32 q = 0; q < 8; q++){
-						int32 iw = (int32)(w8[q]/wsum*128.0f + 0.5f);
-						dst[l.offWeights+q] = iw;
-						total += iw;
-					}
-					// fix rounding so the weights add up to exactly 1
-					if(total != 128){
-						int32 best = 0;
-						for(int32 q = 1; q < 8; q++)
-							if(dst[l.offWeights+q] > dst[l.offWeights+best]) best = q;
-						dst[l.offWeights+best] += 128 - total;
-					}
-					if(geo->flags & Geometry::PRELIT && geo->colors[v].alpha != 0xFF)
-						inst->vertexAlpha = 1;
-					remap[v] = numOutVerts - batchFirstVert;
-					numOutVerts++;
+					remap[v] = o->numVerts - batchFirstVert;
+					o->numVerts++;
 					b->numVertices++;
 				}
-				outIdx[numOutIdx++] = remap[v];
-				batchIndexCount[numBatches-1]++;
+				if(write){
+					o->idx[o->numIdx] = remap[v];
+					o->batchIndexCount[o->numBatches-1]++;
+				}
+				o->numIdx++;
 			}
 		}
 		if(b)
 			memcpy(prevBones, b->bones, 8);
 	}
+}
 
-	// final buffers
-	applyLayout(header, &l);	// (skinned: never compact, weights)
-	header->primType = GU_TRIANGLES;
-	free16(header->indexBuffer);
-	header->indexBuffer = (uint16*)instMalloc16(numOutIdx*2 + 2);
-	header->vertexBuffer = header->indexBuffer ? (uint8*)instMalloc16(numOutVerts*l.stride + 16) : nil;
-	header->batches = header->vertexBuffer ? (SkinBatch*)instMalloc((numBatches ? numBatches : 1)*sizeof(SkinBatch)) : nil;
-	if(header->batches == nil){
-		free16(header->vertexBuffer);
-		header->vertexBuffer = nil;	// (instance() gives up on it)
-		rwFree(tris);
-		rwFree(outIdx);
-		rwFree(outVerts);
-		rwFree(remap);
-		rwFree(batches);
-		rwFree(batchIndexStart);
-		rwFree(batchIndexCount);
+void
+skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
+{
+	Skin *skin = Skin::get(geo);
+	VertLayout l;
+	makeLayout(&l, geo, 8);
+
+	if(reinstance){
+		// rebuilding the batches is expensive; skinned geometry is never locked in practice
 		return;
 	}
-	memcpy(header->indexBuffer, outIdx, numOutIdx*2);
-	memcpy(header->vertexBuffer, outVerts, numOutVerts*l.stride);
-	for(uint32 i = 0; i < numBatches; i++){
-		header->batches[i] = batches[i];
-		// reuse numVertices of the batch as index count, vertexOffset stays
-		header->batches[i].numVertices = batchIndexCount[i];
-		// store the index start in the high part: keep separate array instead
+
+	// (these may fail with the heap cut up: then the model isn't drawn yet,
+	// see instMalloc)
+	int32 *remap = (int32*)instMalloc(geo->numVertices*sizeof(int32));
+	if(remap == nil){
+		header->vertexBuffer = nil;	// (instance() gives up on it)
+		return;
 	}
+	SkinOut o;
+	memset(&o, 0, sizeof(o));
+	skinBuild(geo, header, skin, &l, remap, &o);	// count
+	uint32 numVerts = o.numVerts, numIdx = o.numIdx, numBatches = o.numBatches;
+	uint32 nb = numBatches ? numBatches : 1;
+
+	// the mesh's own index buffer isn't used for skinned models: room first
+	free16(header->indexBuffer);
+	header->indexBuffer = nil;
+	o.idx = (uint16*)instMalloc16(numIdx*2 + 2);
+	o.verts = o.idx ? (uint8*)instMalloc16(numVerts*l.stride + 16) : nil;
+	o.batches = o.verts ? (SkinBatch*)instMalloc(nb*sizeof(SkinBatch)) : nil;
+	o.batchIndexStart = o.batches ? (uint32*)instMalloc(nb*sizeof(uint32)) : nil;
+	o.batchIndexCount = o.batchIndexStart ? (uint32*)instMalloc(nb*sizeof(uint32)) : nil;
+	if(o.batchIndexCount == nil){
+		free16(o.idx);
+		free16(o.verts);
+		if(o.batches) rwFree(o.batches);
+		if(o.batchIndexStart) rwFree(o.batchIndexStart);
+		rwFree(remap);
+		header->vertexBuffer = nil;	// (instance() gives up on it)
+		return;
+	}
+	skinBuild(geo, header, skin, &l, remap, &o);	// write
+	assert(o.numVerts == numVerts && o.numIdx == numIdx && o.numBatches == numBatches);
+
+	applyLayout(header, &l);	// (skinned: never compact, weights)
+	header->primType = GU_TRIANGLES;
+	header->indexBuffer = o.idx;
+	header->vertexBuffer = o.verts;
+	header->batches = o.batches;
+	for(uint32 i = 0; i < numBatches; i++)
+		// reuse numVertices of the batch as index count, vertexOffset stays
+		header->batches[i].numVertices = o.batchIndexCount[i];
 	header->numBatches = numBatches;
-	// index start of each batch, stored after the batches
-	inst = header->inst;
+	// index range of each mesh
+	InstanceData *inst = header->inst;
 	for(uint32 mi = 0; mi < header->numMeshes; mi++, inst++){
-		inst->indexOffset = inst->numBatches ? batchIndexStart[inst->firstBatch] : 0;
+		inst->indexOffset = inst->numBatches ? o.batchIndexStart[inst->firstBatch] : 0;
 		inst->numIndex = 0;
 		for(uint32 bi = 0; bi < inst->numBatches; bi++)
-			inst->numIndex += batchIndexCount[inst->firstBatch+bi];
+			inst->numIndex += o.batchIndexCount[inst->firstBatch+bi];
 	}
-	header->totalNumIndex = numOutIdx;
-	header->totalNumVertex = numOutVerts;
-	sceKernelDcacheWritebackRange(header->vertexBuffer, numOutVerts*l.stride);
-	sceKernelDcacheWritebackRange(header->indexBuffer, numOutIdx*2);
+	header->totalNumIndex = numIdx;
+	header->totalNumVertex = numVerts;
+	sceKernelDcacheWritebackRange(header->vertexBuffer, numVerts*l.stride);
+	sceKernelDcacheWritebackRange(header->indexBuffer, numIdx*2);
 
-	rwFree(tris);
-	rwFree(outIdx);
-	rwFree(outVerts);
 	rwFree(remap);
-	rwFree(batches);
-	rwFree(batchIndexStart);
-	rwFree(batchIndexCount);
+	rwFree(o.batchIndexStart);
+	rwFree(o.batchIndexCount);
 }
 
 static Matrix skinMatrices[256];
