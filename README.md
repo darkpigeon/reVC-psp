@@ -177,7 +177,6 @@ delete it to get the defaults back) and restart the game.
 | `ground_fix` | 0 | Leave at 0. |
 | `show_fps` | 1 | Timing lines in the log (only written while testing). |
 | `crash_log` | 0 | 1 = write `reVC_log.txt` (and `reVC_crash.txt` on a PSP) for crash reports, see below. 2 = every log line at once. |
-| `watch_model` | (none) | Testing: up to 4 model names, e.g. `watch_model=big_poly_tings,big_poly_tings_b` (needs `crash_log`). The log then says when they load and unload (and who asked), when their objects are added, removed or lose their model copy, and each time one starts or stops being drawn, with the reason (outside its hours, hidden, beyond its draw distance, out of view, fading, not loaded, not looked at). Lines start with `watch`. |
 
 If the game is slow, lower `min_draw_distance` first (300, then 200), then the densities.
 

@@ -68,10 +68,6 @@ CWorld::Initialise()
 void
 CWorld::Add(CEntity *ent)
 {
-#ifdef PSP
-	if(pspWatched(ent->GetModelIndex()))
-		pspWatchEntity(ent, PSPWATCH_ADDED, __builtin_return_address(0));
-#endif
 	if(ent->IsVehicle() || ent->IsPed()) DMAudio.SetEntityStatus(((CPhysical *)ent)->m_audioEntityId, TRUE);
 
 	if(ent->bIsBIGBuilding)
@@ -87,10 +83,6 @@ CWorld::Add(CEntity *ent)
 void
 CWorld::Remove(CEntity *ent)
 {
-#ifdef PSP
-	if(pspWatched(ent->GetModelIndex()))
-		pspWatchEntity(ent, PSPWATCH_REMOVED, __builtin_return_address(0));
-#endif
 	if(ent->IsVehicle() || ent->IsPed()) DMAudio.SetEntityStatus(((CPhysical *)ent)->m_audioEntityId, FALSE);
 
 	if(ent->bIsBIGBuilding)

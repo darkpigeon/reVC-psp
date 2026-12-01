@@ -484,9 +484,7 @@ static const char *tuneHelp =
 	"#   default), 3 = exactly the PS2 version's filter (stronger tint), 1 = PC, 0 = off\n"
 	"# motion_blur: 1 = trails when driving fast, like VCS (default), 2 = stronger, 0 = off\n"
 	"# crash_log: 1 = write reVC_log.txt, and reVC_crash.txt when the game crashes on a PSP,\n"
-	"#   to send in with a crash report (a little slower); 2 = also every line at once; 0 = off\n"
-	"# watch_model=NAME,NAME (testing, up to 4 model names, add it yourself): the log says\n"
-	"#   when they load and unload, and when and why they start or stop being drawn\n";
+	"#   to send in with a crash report (a little slower); 2 = also every line at once; 0 = off\n";
 
 // crash_log from the settings file, read on its own: the log starts before
 // the settings are loaded (pspLoadTune)
@@ -534,11 +532,6 @@ pspLoadTune(void)
 		char line[128], key[64];
 		float val;
 		while(fgets(line, sizeof(line), f)){
-			char names[96];
-			if(line[0] != '#' && sscanf(line, " watch_model = %95[^\r\n#]", names) == 1){
-				pspWatchSetNames(names);	// testing aid: log why these models come and go
-				continue;
-			}
 			if(line[0] == '#' || sscanf(line, " %63[^= ] = %f", key, &val) != 2)
 				continue;
 			found++;
@@ -698,9 +691,6 @@ pspLoadTune(void)
 				fprintf(f, "heap_limit_kb=%d\n", pspHeapLimitKB);
 			if(!pspVectorUnit)
 				fprintf(f, "vector_unit=0\n");
-			char names[96];
-			if(pspWatchNames(names, sizeof(names)))
-				fprintf(f, "watch_model=%s\n", names);
 			fclose(f);
 		}
 	}
@@ -2314,8 +2304,6 @@ psCameraShowRaster(RwCamera *camera)
 	static int frames;
 	static uint32 lastTime;
 	uint32 now = sceKernelGetSystemTimeLow();
-	if(pspWatchIds.n || pspWatchNames(nil, 0))
-		pspWatchFrameEnd();	// (watch_model: the frame is drawn, what changed)
 	memoryMaintenance();
 	autoQuality(now);
 	{

@@ -696,29 +696,6 @@ enum Visbility
 #define OTHERUNAVAILABLE (other != -1 && CModelInfo::GetModelInfo(other)->GetRwObject() == nil)
 #define CANTIMECULL (!OTHERUNAVAILABLE)
 
-#ifdef PSP
-// watch_model: why a watched model's entity is or isn't drawn
-int32
-CRenderer::SetupEntityVisibility(CEntity *ent)
-{
-	int32 vis = SetupEntityVisibilityInner(ent);
-	if(pspWatched(ent->GetModelIndex()))
-		pspWatchVisibility(ent, vis);
-	return vis;
-}
-
-int32
-CRenderer::SetupBigBuildingVisibility(CEntity *ent)
-{
-	int32 vis = SetupBigBuildingVisibilityInner(ent);
-	if(pspWatched(ent->GetModelIndex()))
-		pspWatchVisibility(ent, vis);
-	return vis;
-}
-#define SetupEntityVisibility SetupEntityVisibilityInner
-#define SetupBigBuildingVisibility SetupBigBuildingVisibilityInner
-#endif
-
 int32
 CRenderer::SetupEntityVisibility(CEntity *ent)
 {
@@ -1038,10 +1015,6 @@ CRenderer::SetupBigBuildingVisibility(CEntity *ent)
 	ent->bDistanceFade = true;
 	return VIS_INVISIBLE;
 }
-#ifdef PSP
-#undef SetupEntityVisibility
-#undef SetupBigBuildingVisibility
-#endif
 
 #ifdef PSP
 int pspVisibleEntities;	// profiling (reVC_log.txt)

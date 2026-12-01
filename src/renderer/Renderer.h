@@ -76,10 +76,6 @@ public:
 
 	static int32 SetupEntityVisibility(CEntity *ent);
 	static int32 SetupBigBuildingVisibility(CEntity *ent);
-#ifdef PSP
-	static int32 SetupEntityVisibilityInner(CEntity *ent);	// (watch_model: the outer ones log)
-	static int32 SetupBigBuildingVisibilityInner(CEntity *ent);
-#endif
 
 	static void ConstructRenderList(void);
 	static void ScanWorld(void);

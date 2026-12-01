@@ -1,7 +1,4 @@
 #include "common.h"
-#ifdef PSP
-#include "../skel/psp/psptune.h"
-#endif
 
 #include "VuVector.h"
 #include "General.h"
@@ -97,10 +94,6 @@ CEntity::~CEntity(void)
 {
 	DeleteRwObject();
 	ResolveReferences();
-#ifdef PSP
-	if(pspWatched(m_modelIndex))
-		pspWatchEntity(this, PSPWATCH_DELETED, __builtin_return_address(0));
-#endif
 }
 
 void
@@ -138,10 +131,6 @@ CEntity::CreateRwObject(void)
 			GetMatrix().AttachRW(RwFrameGetMatrix(RpClumpGetFrame((RpClump *)m_rwObject)), false);
 
 		mi->AddRef();
-#ifdef PSP
-		if(pspWatched(m_modelIndex))
-			pspWatchEntity(this, PSPWATCH_RWCREATED, __builtin_return_address(0));
-#endif
 	}
 }
 
@@ -195,10 +184,6 @@ CEntity::DeleteRwObject(void)
 
 	GetMatrix().Detach();
 	if(m_rwObject){
-#ifdef PSP
-		if(pspWatched(m_modelIndex))
-			pspWatchEntity(this, PSPWATCH_RWDELETED, __builtin_return_address(0));
-#endif
 		if(RwObjectGetType(m_rwObject) == rpATOMIC){
 			f = RpAtomicGetFrame((RpAtomic*)m_rwObject);
 			RpAtomicDestroy((RpAtomic*)m_rwObject);
@@ -443,10 +428,6 @@ CEntity::Render(void)
 		else
 			RpClumpRender((RpClump*)m_rwObject);
 		bImBeingRendered = false;
-#ifdef PSP
-		if(pspWatched(m_modelIndex))
-			pspWatchDrawn(this);
-#endif
 	}
 }
 
