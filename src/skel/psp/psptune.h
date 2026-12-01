@@ -68,3 +68,18 @@ unsigned int pspTimeUs(void);
 #define PSPPROF_DECL unsigned int pspT_ = pspTimeUs()
 extern volatile int pspLastLap;	// the frame part that finished last (freeze watchdog)
 #define PSPPROF_LAP(n) do { unsigned int t_ = pspTimeUs(); pspProf[n] += t_ - pspT_; pspT_ = t_; pspLastLap = (n); } while(0)
+
+// watch_model=NAME[,NAME] (pspwatch.cpp): what happens to those models, in the log
+class CEntity;
+struct PspWatchIds { short ids[4]; int n; };
+extern PspWatchIds pspWatchIds;
+static inline bool pspWatched(int id) { for(int i = 0; i < pspWatchIds.n; i++) if(pspWatchIds.ids[i] == id) return true; return false; }
+void pspWatchSetNames(const char *list);
+int pspWatchNames(char *out, int size);
+void pspWatchLoaded(int id);
+void pspWatchRemoved(int id, void *caller);
+enum { PSPWATCH_ADDED, PSPWATCH_REMOVED, PSPWATCH_RWCREATED, PSPWATCH_RWDELETED, PSPWATCH_DELETED };
+void pspWatchEntity(CEntity *e, int what, void *caller);
+void pspWatchVisibility(CEntity *e, int vis);
+void pspWatchDrawn(CEntity *e);
+void pspWatchFrameEnd(void);

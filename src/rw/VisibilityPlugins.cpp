@@ -267,6 +267,10 @@ CVisibilityPlugins::RenderFadingEntities(CLinkList<AlphaObjectInfo> &list)
 			e->bImBeingRendered = true;
 			PUSH_RENDERGROUP(mi->GetModelName());
 			RenderFadingAtomic((RpAtomic*)e->m_rwObject, node->item.sort);
+#ifdef PSP
+			if(pspWatched(e->GetModelIndex()))
+				pspWatchDrawn(e);
+#endif
 			POP_RENDERGROUP();
 			e->bImBeingRendered = false;
 		}else{

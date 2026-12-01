@@ -806,6 +806,10 @@ CStreaming::ConvertBufferToObject(int8 *buf, int32 streamId)
 	if(ms_aInfoForModel[streamId].m_loadState == STREAMSTATE_LOADED)
 		pspPreInstance(streamId);
 #endif
+#ifdef PSP
+	if(ms_aInfoForModel[streamId].m_loadState == STREAMSTATE_LOADED && pspWatched(streamId))
+		pspWatchLoaded(streamId);
+#endif
 	endTime = CTimer::GetCurrentTimeInCycles() / CTimer::GetCyclesPerMillisecond();
 	timeDiff = endTime - startTime;
 #if defined(PSP) && !defined(N3DS)
@@ -900,6 +904,10 @@ CStreaming::FinishLoadingLargeFile(int8 *buf, int32 streamId)
 	UpdateMemoryUsed();
 #if defined(PSP) && !defined(N3DS)
 	pspPreInstance(streamId);
+#endif
+#ifdef PSP
+	if(pspWatched(streamId))
+		pspWatchLoaded(streamId);
 #endif
 
 	endTime = CTimer::GetCurrentTimeInCycles() / CTimer::GetCyclesPerMillisecond();
@@ -1253,6 +1261,8 @@ CStreaming::RemoveModel(int32 id)
 
 	if(ms_aInfoForModel[id].m_loadState == STREAMSTATE_LOADED){
 #ifdef PSP
+		if(id < STREAM_OFFSET_TXD && pspWatched(id))
+			pspWatchRemoved(id, __builtin_return_address(0));
 		// a ped of this area's group unloaded by any path (least used, memory
 		// guard...): mark its place free so StreamZoneModels loads another
 		// one, instead of believing 8 are still in memory
