@@ -62,11 +62,38 @@ struct CColTrianglePlane
 		qword[3] = dist;
 	}
 #endif
+#elif defined(PSP)
+	// 8 bytes, as on the PS2 (20 with floats): the cache of the 50 models
+	// last collided with holds one per triangle. Normal * 16384 (the PS2's
+	// * 4096 tilted a 100 m triangle's plane by 6 cm at its corners),
+	// distance * 64 (the PS2's * 128 reaches 256 m, and a triangle of 16
+	// bit collision points, +-256 m each way, can be up to 443 m off the
+	// model's centre). dir (the 2D projection for the tests) comes from
+	// the normal when asked.
+	int16 nx, ny, nz;
+	int16 d;
+
+	void Set(const CVector &va, const CVector &vb, const CVector &vc);
+	void Set(const CompressedVector *v, CColTriangle &tri) { Set(v[tri.a].Get(), v[tri.b].Get(), v[tri.c].Get()); }
+	void GetNormal(CVector &n) const { n.x = nx*(1.0f/16384.0f); n.y = ny*(1.0f/16384.0f); n.z = nz*(1.0f/16384.0f); }
+	float GetNormalX() const { return nx*(1.0f/16384.0f); }
+	float GetNormalY() const { return ny*(1.0f/16384.0f); }
+	float GetNormalZ() const { return nz*(1.0f/16384.0f); }
+	float CalcPoint(const CVector &v) const { return (nx*v.x + ny*v.y + nz*v.z)*(1.0f/16384.0f) - d*(1.0f/64.0f); }
+	uint8 GetDir() const {
+		int ax = nx < 0 ? -nx : nx, ay = ny < 0 ? -ny : ny, az = nz < 0 ? -nz : nz;
+		if(ax > ay && ax > az)
+			return nx < 0 ? DIR_X_NEG : DIR_X_POS;
+		if(ay > az)
+			return ny < 0 ? DIR_Y_NEG : DIR_Y_POS;
+		return nz < 0 ? DIR_Z_NEG : DIR_Z_POS;
+	}
 #else
 	CVector normal;
 	float dist;
 	uint8 dir;
 
+	uint8 GetDir() const { return dir; }
 	void Set(const CVector &va, const CVector &vb, const CVector &vc);
 	void Set(const CompressedVector *v, CColTriangle &tri) { Set(v[tri.a].Get(), v[tri.b].Get(), v[tri.c].Get()); }
 	void GetNormal(CVector &n) const { n = normal; }

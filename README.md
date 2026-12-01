@@ -227,6 +227,7 @@ PSPSDK_INC=$PSPDEV/psp/sdk/include tools/tests/vertices/run.sh   # 16 bit world 
 tools/tests/sfxadpcm/run.sh     # 4-bit sound effects (sfx_adpcm)
 tools/tests/streamrate/run.sh   # music rate conversion while decoding
 tools/tests/skinbuild/run.sh    # skinned models made ready for the GE (same result, exact-size buffers)
+tools/tests/colplane/run.sh     # collision planes in 8 bytes, against the float ones
 ```
 
 `compact_vertices = 0` in `psp_settings.txt` (a testing aid, like `cpu_clip`) switches the 16 bit

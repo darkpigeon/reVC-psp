@@ -327,7 +327,7 @@ CCollision::TestLineTriangle(const CColLine &line, const CompressedVector *verts
 	// We do the test in 2D. With the plane direction we
 	// can figure out how to project the vectors.
 	// normal = (c-a) x (b-a)
-	switch(plane.dir){
+	switch(plane.GetDir()){
 	case DIR_X_POS:
 		vec1.x = va.y; vec1.y = va.z;
 		vec2.x = vc.y; vec2.y = vc.z;
@@ -943,7 +943,7 @@ CCollision::ProcessVerticalLineTriangle(const CColLine &line,
 	CVector p(p0.x, p0.y, p0.z + h*t);
 
 	CVector2D vec1, vec2, vec3, vect;
-	switch(plane.dir){
+	switch(plane.GetDir()){
 	case DIR_X_POS:
 		vec1.x = va.y; vec1.y = va.z;
 		vec2.x = vc.y; vec2.y = vc.z;
@@ -1064,7 +1064,7 @@ CCollision::IsStoredPolyStillValidVerticalLine(const CVector &pos, float z, CCol
 	CVector p = p0 + (p1-p0)*t;
 
 	CVector2D vec1, vec2, vec3, vect;
-	switch(plane.dir){
+	switch(plane.GetDir()){
 	case DIR_X_POS:
 		vec1.x = va.y; vec1.y = va.z;
 		vec2.x = vc.y; vec2.y = vc.z;
@@ -1169,7 +1169,7 @@ CCollision::ProcessLineTriangle(const CColLine &line,
 	const CVector &vc = verts[tri.c].Get();
 	CVector2D vec1, vec2, vec3, vect;
 
-	switch(plane.dir){
+	switch(plane.GetDir()){
 	case DIR_X_POS:
 		vec1.x = va.y; vec1.y = va.z;
 		vec2.x = vc.y; vec2.y = vc.z;
@@ -1656,8 +1656,8 @@ CCollision::ProcessVerticalLine(const CColLine &line,
 				break;
 			i = k++;
 		}
-		float d0 = pl[i].normal.x*l0.x + pl[i].normal.y*l0.y + pl[i].normal.z*l0.z - pl[i].dist;
-		float d1 = pl[i].normal.x*l1.x + pl[i].normal.y*l1.y + pl[i].normal.z*l1.z - pl[i].dist;
+		float d0 = pl[i].CalcPoint(l0);
+		float d1 = pl[i].CalcPoint(l1);
 		if(d0*d1 > 0.0f) continue;
 		// and those the line passes beside (big flat ground models)
 		{
@@ -2109,7 +2109,7 @@ CCollision::ProcessColModels(const CMatrix &matrixA, CColModel &modelA,
 					continue;
 				for(int k = g->start[c]; k < g->start[c+1]; k++){
 					i = g->tris[k];
-					float d = pl[i].normal.x*cx + pl[i].normal.y*cy + pl[i].normal.z*cz - pl[i].dist;
+					float d = pl[i].CalcPoint(bsphereAB.center);
 					if(d > r || d < -r)
 						continue;
 					if(numTrianglesB < MAXNUMTRIS &&
@@ -2119,7 +2119,7 @@ CCollision::ProcessColModels(const CMatrix &matrixA, CColModel &modelA,
 			}
 		}else
 		for(i = 0; i < modelB.numTriangles; i++){
-			float d = pl[i].normal.x*cx + pl[i].normal.y*cy + pl[i].normal.z*cz - pl[i].dist;
+			float d = pl[i].CalcPoint(bsphereAB.center);
 			if(d > r || d < -r)
 				continue;
 			if(TestSphereTriangle(bsphereAB, modelB.vertices, modelB.triangles[i], pl[i]))
