@@ -28,13 +28,13 @@ enum Config {
 	TWODFXSIZE = 1210,
 #if defined ANDROID
 	MAXVEHICLESLOADED = 70,
-#elif defined PSP_LITE
-	MAXVEHICLESLOADED = 8,
 #elif defined PSP
 	// (the streamer keeps about 8-10 car models, desiredNumVehiclesLoaded; the
 	// rest of the slots are for the cars missions and people are using, which
 	// can't be unloaded: with 12 the mission car of All Hands On Deck never
-	// found a free slot and the mission failed)
+	// found a free slot and the mission failed. The PSP-1000 had 8 slots for
+	// 10 wanted models: the list overflowed, ASSERT AddToLoadedVehiclesList,
+	// and a loaded model fell off it)
 	MAXVEHICLESLOADED = 24,
 #else
     MAXVEHICLESLOADED = 50, // 70 on mobile

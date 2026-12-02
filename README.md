@@ -245,6 +245,11 @@ failed allocation it doesn't go up for 10 s. An allocation that fails with enoug
 (in pieces too small for it) leaves the budget as it is. The `memory: streaming budget` lines in the log show it. `fixed_data_kb = 7200` (testing aid) uses a fixed value instead, without the following;
 7200 is the old estimate.
 
+PSP-1000: the streamer keeps 8 car models loaded for traffic (10 on the others), out of 24 car
+slots; the other slots are for cars that can't be unloaded (mission cars, cars being driven). It
+had 8 slots for 10 wanted models, so the list overflowed (`ASSERT AddToLoadedVehiclesList`) and a
+loaded car model fell off it.
+
 PSP-1000: the free-memory check (every 10 frames) unloads unused models only when less than 1 MB
 is free (860 KB inside interiors, like the Malibu), and then up to 1.5 MB. It used to unload whenever less than 1.5 MB was free, which in
 busy interiors (the Malibu with 37 people sat at 1.2-1.5 MB) unloaded and reloaded the same models

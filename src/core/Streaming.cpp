@@ -308,7 +308,11 @@ CStreaming::Init2(void)
 	// do what gta3 does
 #ifdef PSP
 	ms_memoryAvailable = pspStreamingBudget();
+#ifdef PSP_LITE
+	desiredNumVehiclesLoaded = 8;	// (PSP-1000: memory)
+#else
 	desiredNumVehiclesLoaded = 10;	// (busier traffic: a little more variety)
+#endif
 #else
 	extern size_t _dwMemAvailPhys;
 	ms_memoryAvailable = (_dwMemAvailPhys - 10*MB)/2;
