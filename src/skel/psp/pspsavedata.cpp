@@ -32,7 +32,10 @@ extern void pspLog(const char *str);
 #define SAVE_GAMENAME	"REVC00001"
 #define SAVE_FILENAME	"DATA.BIN"
 #define NUM_SLOTS	8
-#define MAX_SAVE_SIZE	(320*1024)
+// the save buffer, taken from the heap for each save or load in one piece:
+// a save is 201,828 bytes (197 KB), 220 KB leaves 23 KB to spare and needs
+// 100 KB less of unbroken memory than the old 320 KB
+#define MAX_SAVE_SIZE	(220*1024)
 #define MIGRATED_MARK	"userfiles/savedata.txt"
 
 static void
