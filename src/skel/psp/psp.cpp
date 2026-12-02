@@ -887,11 +887,16 @@ static int batches;	// model batches unloaded for failed allocations this frame
 // the Malibu (37 people) free memory sat at 1.2-1.5 MB with nothing failing,
 // and unloading three times a second made the club's models pop in and out
 #define MIN_FREE_TRIGGER_KB (1024)
+// inside interiors (small, nothing driving in): the Malibu with all 37
+// dancers drawn sat at 0.82-1.04 MB free and the 1 MB check unloaded models
+// every 10 frames again
+#define MIN_FREE_TRIGGER_INTERIOR_KB (860)
 
 #else
 #define RESERVE_SIZE (1024*1024)
 #define MIN_FREE_KB (3*1024)
 #define MIN_FREE_TRIGGER_KB MIN_FREE_KB
+#define MIN_FREE_TRIGGER_INTERIOR_KB MIN_FREE_KB
 #endif
 
 static void
@@ -1906,8 +1911,11 @@ memoryMaintenance(void)
 #ifdef PSP_LITE
 		followFreeMemory(false);
 #endif
-		if((++frame % 10) == 0 && pspFreeHeapKB() < MIN_FREE_TRIGGER_KB)
-			pspEnsureFreeMemory(MIN_FREE_KB);
+		if((++frame % 10) == 0){
+			bool interior = CGame::currArea != AREA_MAIN_MAP && CGame::currArea != AREA_EVERYWHERE;
+			if(pspFreeHeapKB() < (interior ? MIN_FREE_TRIGGER_INTERIOR_KB : MIN_FREE_TRIGGER_KB))
+				pspEnsureFreeMemory(MIN_FREE_KB);
+		}
 		if((frame % 30) == 15 && !CCutsceneMgr::IsRunning()){
 			// the free memory got cut up into small gaps: unload a few
 			// unused models so they join up again (big loads need 512 KB+)
