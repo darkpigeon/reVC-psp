@@ -656,7 +656,7 @@ pspLoadTune(void)
 	// version (longer distance, more people, ground fix, music) runs it out of
 	// memory in the first cutscene. Keep everything within what fits.
 	#define LITE_MAX(field, max) if(pspTune.field > (max)){ pspTune.field = (max); limited = true; }
-	LITE_MAX(drawDistance, 150.0f);
+	LITE_MAX(drawDistance, 250.0f);	// (150 until Dec 2026: 250 to test, auto quality pulls it in when frames get slow)
 	LITE_MAX(minDrawDistance, 100.0f);
 	LITE_MAX(lodScale, 0.5f);
 	LITE_MAX(pedDensity, 0.35f);
