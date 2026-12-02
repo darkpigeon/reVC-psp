@@ -1951,6 +1951,20 @@ CWorld::Process(void)
 	} else {
 #ifdef PSP
 		unsigned int pspT0 = pspTimeUs();
+		// Crowd mode: with more than 15 characters about, the others are
+		// posed every 2nd frame within 10 m of the camera and every 4th past
+		// it. Otherwise every 2nd frame past 30 m and every 4th past 60 m.
+		// The animation itself moves on every frame (skipped poses only keep
+		// last frame's skeleton), off-screen characters aren't posed at all.
+		bool pspCrowd = CPools::GetPedPool()->GetNoOfUsedSpaces() > 15;
+		float pspNear2 = pspCrowd ? SQR(0.0f) : SQR(30.0f);
+		float pspFar2 = pspCrowd ? SQR(10.0f) : SQR(60.0f);
+		CPed *pspPlayer = FindPlayerPed();
+		CVector pspCam = TheCamera.GetPosition();
+		uint32 pspFrame = CTimer::GetFrameCounter();
+		pspPedDraws.animFrames++;
+		if(pspCrowd)
+			pspPedDraws.crowdFrames++;
 #endif
 		for(CPtrNode *node = ms_listMovingEntityPtrs.first; node; node = node->next) {
 			CEntity *movingEnt = (CEntity *)node->item;
@@ -1962,26 +1976,37 @@ CWorld::Process(void)
 					if (!movingEnt->bOffscreen)
 						movingEnt->bOffscreen = !movingEnt->GetIsOnScreen();
 #ifdef PSP
-					// Distant people: the skeleton is posed every other frame past
-					// 30 m and every 4th past 60 m (the animation time still runs
-					// every frame). They are a few pixels tall there, the CPU time
-					// goes to the people close by.
-					bool pose = !movingEnt->bOffscreen;
-					if(pose && movingEnt->IsPed() && movingEnt != FindPlayerPed()){
-						float d2 = (movingEnt->GetPosition() - TheCamera.GetPosition()).MagnitudeSqr();
-						if(d2 > SQR(30.0f)){
-							uint32 k = CTimer::GetFrameCounter() + (uint32)((uintptr)movingEnt >> 6);
-							if(d2 > SQR(60.0f) ? (k & 3) != 0 : (k & 1) != 0)
-								pose = false;
+					bool pose = !movingEnt->bOffscreen, skip = false;
+					if(pose && movingEnt->IsPed() && movingEnt != pspPlayer){
+						CPed *ped = (CPed*)movingEnt;
+						pspPedDraws.animated++;
+						// looking or aiming: the IK turns bones on top of the
+						// pose every frame, it needs a fresh pose under it
+						if(!ped->bIsLooking && !ped->bIsRestoringLook && !ped->bIsAimingGun &&
+						   !ped->bIsRestoringGun && !ped->bIsPointingGunAt){
+							float d2 = (movingEnt->GetPosition() - pspCam).MagnitudeSqr();
+							if(d2 >= pspNear2){
+								// spread over the frames, not everyone posed on the same one
+								uint32 k = pspFrame + movingEnt->m_randomSeed;
+								skip = d2 >= pspFar2 ? (k & 3) != 0 : (k & 1) != 0;
+							}
 						}
+						if(skip)
+							pspPedDraws.skipped++;
+						else
+							pspPedDraws.posed++;
 					}
-					RpAnimBlendClumpUpdateAnimations(movingEnt->GetClump(), CTimer::GetTimeStepInSeconds(), pose);
+					RpAnimBlendClumpUpdateAnimations(movingEnt->GetClump(), CTimer::GetTimeStepInSeconds(), pose, skip);
 #else
 					RpAnimBlendClumpUpdateAnimations(movingEnt->GetClump(), CTimer::GetTimeStepInSeconds(), !movingEnt->bOffscreen);
 #endif
 				}
 			}
 		}
+#ifdef PSP
+		unsigned int pspTa = pspTimeUs();
+		pspProf[31] += pspTa - pspT0;	// animations
+#endif
 		for(CPtrNode *node = ms_listMovingEntityPtrs.first; node; node = node->next) {
 			CPhysical *movingEnt = (CPhysical *)node->item;
 			if(movingEnt->bRemoveFromWorld) {
@@ -2006,7 +2031,7 @@ CWorld::Process(void)
 		bForceProcessControl = false;
 #ifdef PSP
 		unsigned int pspT1 = pspTimeUs();
-		pspProf[22] += pspT1 - pspT0;
+		pspProf[22] += pspT1 - pspTa;	// ProcessControl
 #endif
 		if(CReplay::IsPlayingBack()) {
 			for(CPtrNode *node = ms_listMovingEntityPtrs.first; node; node = node->next) {

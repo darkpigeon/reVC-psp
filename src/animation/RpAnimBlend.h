@@ -37,13 +37,16 @@ CAnimBlendAssociation *RpAnimBlendClumpGetMainPartialAssociation_N(RpClump *clum
 CAnimBlendAssociation *RpAnimBlendClumpGetFirstAssociation(RpClump *clump, uint32 mask);
 CAnimBlendAssociation *RpAnimBlendClumpGetFirstAssociation(RpClump *clump);
 void RpAnimBlendNodeUpdateKeyframes(AnimBlendFrameData *frames, AnimBlendFrameUpdateData *updateData, int32 numNodes);
-void RpAnimBlendClumpUpdateAnimations(RpClump* clump, float timeDelta, bool doRender = true);
+// advanceOnly (skinned clumps): the animation moves on but the skeleton keeps
+// last frame's pose (a skipped pose that costs no key frame seek later)
+void RpAnimBlendClumpUpdateAnimations(RpClump* clump, float timeDelta, bool doRender = true, bool advanceOnly = false);
 
 
 extern CAnimBlendClumpData *gpAnimBlendClump;
 void FrameUpdateCallBackNonSkinned(AnimBlendFrameData *frame, void *arg);
 void FrameUpdateCallBackSkinned(AnimBlendFrameData *frame, void *arg);
 void FrameUpdateCallBackOffscreen(AnimBlendFrameData *frame, void *arg);
+void FrameUpdateCallBackAdvanceOnly(AnimBlendFrameData *frame, void *arg);
 
 #ifndef ANIM_DELTA_COMPRESSION
 void FrameUpdateCallBackNonSkinnedCompressed(AnimBlendFrameData *frame, void *arg);

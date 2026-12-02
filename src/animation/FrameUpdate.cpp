@@ -450,6 +450,32 @@ FrameUpdateCallBackOffscreen(AnimBlendFrameData *frame, void *arg)
 		FrameUpdateCallBackWithVelocityExtractionSkinned(frame, arg);
 }
 
+// A skipped pose (PSP crowd mode): the animation keeps its place, the key
+// frames move on, but no bone is interpolated and the skeleton keeps the pose
+// of the last posed frame. The root still extracts its velocity, so the
+// character walks on as usual.
+void
+FrameUpdateCallBackAdvanceOnly(AnimBlendFrameData *frame, void *arg)
+{
+	CAnimBlendNode **node;
+	AnimBlendFrameUpdateData *updateData = (AnimBlendFrameUpdateData*)arg;
+
+	if(frame->flag & AnimBlendFrameData::VELOCITY_EXTRACTION &&
+	   gpAnimBlendClump->velocity2d){
+		if(frame->flag & AnimBlendFrameData::VELOCITY_EXTRACTION_3D)
+			FrameUpdateCallBackWith3dVelocityExtractionSkinned(frame, arg);
+		else
+			FrameUpdateCallBackWithVelocityExtractionSkinned(frame, arg);
+		return;
+	}
+
+	for(node = updateData->nodes; *node; node++){
+		if((*node)->sequence)
+			(*node)->Advance();
+		++*node;
+	}
+}
+
 
 #ifndef ANIM_DELTA_COMPRESSION
 void

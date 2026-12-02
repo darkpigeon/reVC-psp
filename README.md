@@ -254,6 +254,17 @@ camera that isn't drawn gets a `character not drawn` line with the reason (no mo
 flag, in a vehicle, judged off-screen, behind an occluder, or never looked at), again after 5 s if
 it stays that way.
 
+Character animations: off-screen characters aren't posed (their animation time still runs).
+Others are posed every 2nd frame past 30 m and every 4th past 60 m; in crowd mode (more than 15
+characters in the world, like the Malibu) every 2nd frame within 10 m of the camera and every 4th
+past it. The player, and anyone looking or aiming (the head and arm turns are added on top of the
+pose), are posed every frame. A skipped pose keeps last frame's skeleton but the animation's key
+frames still move on, so the next pose costs no more than usual (the skipped frames used to make
+the next one look its key frames up again from the start of the animation). The log's
+`PROF process` line has the animations' time (`anims`) apart from `control`, and a
+`PROF characters` line says how many were animated on screen a frame, how many posed and how many
+skipped, the share of frames in crowd mode, and the scene and GE wait times next to them.
+
 Batch loads (a mission's `load_all_models_now`, loading a scene or a save, a cutscene's objects)
 take the biggest file that's ready first, while the heap still has its big free pieces, instead of
 the next file on the disc (the original order; seeking costs next to nothing on a memory stick).

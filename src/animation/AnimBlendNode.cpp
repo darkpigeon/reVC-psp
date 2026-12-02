@@ -64,6 +64,24 @@ CAnimBlendNode::Update(CVector &trans, CQuaternion &rot, float weight)
 	return looped;
 }
 
+// Update() without the pose: the key frames move on with the animation time
+// but nothing is interpolated (a character whose pose is skipped this frame).
+// Keeps the place in the animation, so the next real pose needs no seek from
+// the start.
+void
+CAnimBlendNode::Advance(void)
+{
+	if(player == nil || player->keyFrames != sequence->keyFrames){
+		if(!FindKeyFrame(association->currentTime))
+			return;
+	}
+	if(association->IsRunning()){
+		remainingTime -= association->timeStep;
+		if(remainingTime <= 0.0f)
+			NextKeyFrame();
+	}
+}
+
 bool
 CAnimBlendNode::NextKeyFrame(void)
 {
@@ -246,6 +264,17 @@ CAnimBlendNode::Update(CVector &trans, CQuaternion &rot, float weight)
 	}
 
 	return looped;
+}
+
+// Update() without the pose (see the delta-compressed version above)
+void
+CAnimBlendNode::Advance(void)
+{
+	if(association->IsRunning()){
+		remainingTime -= association->timeStep;
+		if(remainingTime <= 0.0f)
+			NextKeyFrame();
+	}
 }
 
 bool

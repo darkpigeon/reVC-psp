@@ -57,6 +57,10 @@ struct PspPedDraws {
 	// logged as not drawn (and why) for the "character not drawn" lines
 	uint32 drawnFrame[NUMPEDS], loggedFrame[NUMPEDS];
 	uint8 loggedWhy[NUMPEDS];
+	// animation (CWorld::Process, summed over the PROF window): characters
+	// animated on screen, posed, pose skipped; frames in crowd mode
+	int animated, posed, skipped, crowdFrames, animFrames;
+	uint32 geWaitMark;	// GE wait counter at the last PROF lines
 };
 extern PspPedDraws pspPedDraws;
 int pspStreamingBudget(void);	// bytes for streamed models

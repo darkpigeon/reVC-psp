@@ -23,6 +23,7 @@ public:
 	void Init(void);
 	void Destroy(void);
 	bool Update(CVector &trans, CQuaternion &rot, float weight);
+	void Advance(void);
 	bool NextKeyFrame(void);
 	bool FindKeyFrame(float t);
 	void CalcDeltas(void);
@@ -36,6 +37,7 @@ public:
 
 	void Init(void);
 	bool Update(CVector &trans, CQuaternion &rot, float weight);
+	void Advance(void);
 	bool UpdateCompressed(CVector &trans, CQuaternion &rot, float weight);
 	bool NextKeyFrame(void);
 	bool NextKeyFrameCompressed(void);

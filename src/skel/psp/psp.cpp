@@ -2588,12 +2588,26 @@ psCameraShowRaster(RwCamera *camera)
 			nMoving++;
 		lp = line;
 		MS("PROF process: streaming", 16); MS(" scripts", 17); MS(" population", 18); MS(" misc", 21);
-		MS(" world", 19); MS(" (control", 22); MS(" collision", 23);
+		MS(" world", 19); MS(" (anims", 31); MS(" control", 22); MS(" collision", 23);
 		lp += sprintf(lp, ", %d moving, %d peds %d vehicles)", nMoving,
 			CPools::GetPedPool() ? CPools::GetPedPool()->GetNoOfUsedSpaces() : 0,
 			CPools::GetVehiclePool() ? CPools::GetVehiclePool()->GetNoOfUsedSpaces() : 0);
 		MS(" camera/rest", 20);
 		debug("%s\n", line);
+		{
+			// characters' animations over the window: how many were animated
+			// on screen a frame, how many of them got a pose, crowd mode share
+			PspPedDraws &pd = pspPedDraws;
+			int nf = pd.animFrames > 0 ? pd.animFrames : 1;
+			uint32 geW = PSP_GEWAIT - pd.geWaitMark;
+			debug("PROF characters: animated on screen %d.%d a frame, posed %d.%d, pose skipped %d.%d, crowd mode %d%% of frames"
+			      " | scene %u.%u ms, GE wait %u.%u ms a frame\n",
+				pd.animated/nf, pd.animated*10/nf%10, pd.posed/nf, pd.posed*10/nf%10,
+				pd.skipped/nf, pd.skipped*10/nf%10, pd.crowdFrames*100/nf,
+				pspProf[2]/60000, pspProf[2]/6000%10, geW/60000, geW/6000%10);
+			pd.animated = pd.posed = pd.skipped = pd.crowdFrames = pd.animFrames = 0;
+			pd.geWaitMark = PSP_GEWAIT;
+		}
 		lp = line;
 		MS("PROF 2d: colour filter", 24); MS(" hud", 25); MS(" (radar", 26); MS(") messages", 27); MS(" fonts", 28);
 		{

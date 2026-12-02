@@ -446,7 +446,7 @@ RpAnimBlendNodeUpdateKeyframes(AnimBlendFrameData *frames, AnimBlendFrameUpdateD
 // CAnimBlendClumpData::LoadFramesIntoSPR
 // CAnimBlendClumpData::ForAllFramesInSPR
 void
-RpAnimBlendClumpUpdateAnimations(RpClump *clump, float timeDelta, bool doRender)
+RpAnimBlendClumpUpdateAnimations(RpClump *clump, float timeDelta, bool doRender, bool advanceOnly)
 {
 	int i;
 	CAnimBlendAssociation *assoc;
@@ -498,7 +498,12 @@ RpAnimBlendClumpUpdateAnimations(RpClump *clump, float timeDelta, bool doRender)
 			clumpData->ForAllFrames(FrameUpdateCallBackNonSkinnedCompressed, &updateData);
 	}else
 #endif
-	if(doRender){
+	// a skipped pose right after off-screen frames is posed anyway: the key
+	// frames need the seek either way and the old pose is out of date
+	if(doRender && advanceOnly && IsClumpSkinned(clump) &&
+	   (clumpData->frames[0].flag & AnimBlendFrameData::UPDATE_KEYFRAMES) == 0){
+		clumpData->ForAllFrames(FrameUpdateCallBackAdvanceOnly, &updateData);
+	}else if(doRender){
 		if(clumpData->frames[0].flag & AnimBlendFrameData::UPDATE_KEYFRAMES)
 			RpAnimBlendNodeUpdateKeyframes(clumpData->frames, &updateData, clumpData->numFrames);
 		if(IsClumpSkinned(clump))
