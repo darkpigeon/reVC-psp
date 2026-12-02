@@ -256,8 +256,8 @@ it stays that way.
 
 Character animations: off-screen characters aren't posed (their animation time still runs).
 Others are posed every 2nd frame past 30 m and every 4th past 60 m; in crowd mode (more than 15
-characters in the world, like the Malibu) every 2nd frame within 10 m of the camera and every 4th
-past it. The player, and anyone looking or aiming (the head and arm turns are added on top of the
+characters in the world, like the Malibu) every 2nd frame within 10 m of the camera, every 4th up
+to 20 m and every 6th past it. The player, and anyone looking or aiming (the head and arm turns are added on top of the
 pose), are posed every frame. A skipped pose keeps last frame's skeleton but the animation's key
 frames still move on, so the next pose costs no more than usual (the skipped frames used to make
 the next one look its key frames up again from the start of the animation). The log's

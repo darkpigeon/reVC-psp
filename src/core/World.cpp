@@ -1952,13 +1952,15 @@ CWorld::Process(void)
 #ifdef PSP
 		unsigned int pspT0 = pspTimeUs();
 		// Crowd mode: with more than 15 characters about, the others are
-		// posed every 2nd frame within 10 m of the camera and every 4th past
-		// it. Otherwise every 2nd frame past 30 m and every 4th past 60 m.
+		// posed every 2nd frame within 10 m of the camera, every 4th up to
+		// 20 m and every 6th past it. Otherwise every 2nd frame past 30 m
+		// and every 4th past 60 m.
 		// The animation itself moves on every frame (skipped poses only keep
 		// last frame's skeleton), off-screen characters aren't posed at all.
 		bool pspCrowd = CPools::GetPedPool()->GetNoOfUsedSpaces() > 15;
 		float pspNear2 = pspCrowd ? SQR(0.0f) : SQR(30.0f);
 		float pspFar2 = pspCrowd ? SQR(10.0f) : SQR(60.0f);
+		float pspFarthest2 = pspCrowd ? SQR(20.0f) : 1.0e30f;	// (crowd mode only)
 		CPed *pspPlayer = FindPlayerPed();
 		CVector pspCam = TheCamera.GetPosition();
 		uint32 pspFrame = CTimer::GetFrameCounter();
@@ -1988,7 +1990,12 @@ CWorld::Process(void)
 							if(d2 >= pspNear2){
 								// spread over the frames, not everyone posed on the same one
 								uint32 k = pspFrame + movingEnt->m_randomSeed;
-								skip = d2 >= pspFar2 ? (k & 3) != 0 : (k & 1) != 0;
+								if(d2 >= pspFarthest2)
+									skip = k % 6 != 0;
+								else if(d2 >= pspFar2)
+									skip = (k & 3) != 0;
+								else
+									skip = (k & 1) != 0;
 							}
 						}
 						if(skip)
