@@ -1545,7 +1545,8 @@ pspAutosaveTick(void)
 
 // Before a cutscene, or a mission loading its cutscene characters: what the
 // models' clean-up can't reach. The street people and cars go for the
-// cutscene (for the characters only the cars off screen), and with them
+// cutscene (for the characters only the cars off screen; never the car the
+// player is in or the nearest one they've driven), and with them
 // their models; the sound effects cache is emptied (small samples all over
 // the heap). Unloading models alone left 4 MB free in pieces of 68 KB at most
 // in The Party: the small things between the gaps stayed.
@@ -1554,10 +1555,27 @@ pspDeepClean(const char *why, bool offScreenOnly, bool people)
 {
 	int freeKB = pspFreeHeapKB(), largest = pspLargestFreeKB(4096);
 	CVehicle *playerCar = FindPlayerVehicle();
+	// the car the player came in (the nearest one they've driven) stays:
+	// it was gone after the cutscene, parked at the mission marker
+	CVehicle *ownCar = nil;
+	{
+		CVector pos = FindPlayerCoors();
+		float best = 1.0e30f;
+		for(int i = CPools::GetVehiclePool()->GetSize() - 1; i >= 0; i--){
+			CVehicle *v = CPools::GetVehiclePool()->GetSlot(i);
+			if(v == nil || !v->bHasBeenOwnedByPlayer || v == playerCar)
+				continue;
+			float d = (v->GetPosition() - pos).MagnitudeSqr();
+			if(d < best){
+				best = d;
+				ownCar = v;
+			}
+		}
+	}
 	int cars = 0, peds = 0;
 	for(int i = CPools::GetVehiclePool()->GetSize() - 1; i >= 0; i--){
 		CVehicle *v = CPools::GetVehiclePool()->GetSlot(i);
-		if(v == nil || v == playerCar || v->bIsLocked || !v->CanBeDeleted() ||
+		if(v == nil || v == playerCar || v == ownCar || v->bIsLocked || !v->CanBeDeleted() ||
 		   v->VehicleCreatedBy == MISSION_VEHICLE || (offScreenOnly && v->GetIsOnScreen()))
 			continue;
 		bool player = v->pDriver && v->pDriver->IsPlayer();
@@ -1594,9 +1612,9 @@ pspDeepClean(const char *why, bool offScreenOnly, bool people)
 	int n = 0;
 	while(n < 512 && CStreaming::RemoveModelForMemory())	// (what they used, LODs first)
 		n++;
-	char b[224];
-	snprintf(b, sizeof(b), "memory: clean-up for %s: %d cars and %d people removed, %d KB of sound effects, %d models unloaded; %d KB free (largest %d KB) -> %d KB free (largest %d KB)\n",
-		why, cars, peds, sfxKB, n, freeKB, largest, pspFreeHeapKB(), pspLargestFreeKB(4096));
+	char b[288];
+	snprintf(b, sizeof(b), "memory: clean-up for %s: %d cars and %d people removed%s, %d KB of sound effects, %d models unloaded; %d KB free (largest %d KB) -> %d KB free (largest %d KB)\n",
+		why, cars, peds, ownCar ? " (the player's last car kept)" : "", sfxKB, n, freeKB, largest, pspFreeHeapKB(), pspLargestFreeKB(4096));
 	pspLog(b);
 	pspLogFlush();
 }
