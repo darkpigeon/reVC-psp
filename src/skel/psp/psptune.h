@@ -48,6 +48,10 @@ extern int pspFpsShown;	// frames per second for the on-screen counter	// share 
 
 void pspLoadTune(void);
 int pspMemFailureCount(void);	// failed allocations so far (psp.cpp)
+// characters (peds, the player included) drawn: this frame, and over the
+// WHERE line's window (CPed::Render counts, psCameraShowRaster sums up)
+struct PspPedDraws { int frame, sum, max, frames; };
+extern PspPedDraws pspPedDraws;
 int pspStreamingBudget(void);	// bytes for streamed models
 void pspMemMark(const char *what);	// logs heap use
 void pspMeasureFixedData(int step);	// PSP-1000: measures the fixed game data while loading (psp.cpp)

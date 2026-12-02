@@ -1,4 +1,7 @@
 #include "common.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 #include "main.h"
 #include "Pools.h"
@@ -5027,6 +5030,10 @@ CPed::Render(void)
 	}
 
 	CEntity::Render();
+#ifdef PSP
+	if(m_rwObject)
+		pspPedDraws.frame++;
+#endif
 
 	if(m_pWeaponModel){
 		RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump(GetClump());

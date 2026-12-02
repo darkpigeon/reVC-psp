@@ -244,6 +244,12 @@ failed allocation it doesn't go up for 10 s. An allocation that fails with enoug
 (in pieces too small for it) leaves the budget as it is. The `memory: streaming budget` lines in the log show it. `fixed_data_kb = 7200` (testing aid) uses a fixed value instead, without the following;
 7200 is the old estimate.
 
+PSP-1000: the free-memory check (every 10 frames) unloads unused models only when less than 1 MB
+is free, and then up to 1.5 MB. It used to unload whenever less than 1.5 MB was free, which in
+busy interiors (the Malibu with 37 people sat at 1.2-1.5 MB) unloaded and reloaded the same models
+three times a second. The log's `WHERE` lines also say how many characters are in the world and
+how many are drawn a frame (on average and at most).
+
 Batch loads (a mission's `load_all_models_now`, loading a scene or a save, a cutscene's objects)
 take the biggest file that's ready first, while the heap still has its big free pieces, instead of
 the next file on the disc (the original order; seeking costs next to nothing on a memory stick).

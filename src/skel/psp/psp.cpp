@@ -875,14 +875,20 @@ void *__real_memalign(size_t align, size_t size);
 static void *emergencyReserve;
 static volatile int memFailures;
 int pspMemFailureCount(void) { return memFailures; }
+PspPedDraws pspPedDraws;	// characters drawn (the WHERE line)
 static int batches;	// model batches unloaded for failed allocations this frame
 #ifdef PSP_LITE
 #define RESERVE_SIZE (512*1024)
 #define MIN_FREE_KB (1536)
+// the free-memory check unloads only below this, then up to MIN_FREE_KB: in
+// the Malibu (37 people) free memory sat at 1.2-1.5 MB with nothing failing,
+// and unloading three times a second made the club's models pop in and out
+#define MIN_FREE_TRIGGER_KB (1024)
 
 #else
 #define RESERVE_SIZE (1024*1024)
 #define MIN_FREE_KB (3*1024)
+#define MIN_FREE_TRIGGER_KB MIN_FREE_KB
 #endif
 
 static void
@@ -1897,7 +1903,7 @@ memoryMaintenance(void)
 #ifdef PSP_LITE
 		followFreeMemory(false);
 #endif
-		if((++frame % 10) == 0)
+		if((++frame % 10) == 0 && pspFreeHeapKB() < MIN_FREE_TRIGGER_KB)
 			pspEnsureFreeMemory(MIN_FREE_KB);
 		if((frame % 30) == 15 && !CCutsceneMgr::IsRunning()){
 			// the free memory got cut up into small gaps: unload a few
@@ -2326,6 +2332,10 @@ psCameraShowRaster(RwCamera *camera)
 	static int frames;
 	static uint32 lastTime;
 	uint32 now = sceKernelGetSystemTimeLow();
+	pspPedDraws.sum += pspPedDraws.frame;
+	if(pspPedDraws.frame > pspPedDraws.max) pspPedDraws.max = pspPedDraws.frame;
+	pspPedDraws.frames++;
+	pspPedDraws.frame = 0;
 	memoryMaintenance();
 	autoQuality(now);
 	{
@@ -2433,10 +2443,12 @@ psCameraShowRaster(RwCamera *camera)
 			if(pl){
 				CVector p = pl->GetPosition();
 				CVehicle *v = FindPlayerVehicle();
-				debug("WHERE player %d %d %d vehicle %d cutscene %d, people %d of %d wanted (%d models, %d in memory), cars %d of %d\n", (int)p.x, (int)p.y, (int)p.z,
+				debug("WHERE player %d %d %d vehicle %d cutscene %d, people %d of %d wanted (%d models, %d in memory), cars %d of %d, characters %d in the world, drawn %d a frame (most %d)\n", (int)p.x, (int)p.y, (int)p.z,
 					v ? v->GetModelIndex() : -1, CCutsceneMgr::IsRunning() ? 1 : 0,
 					(int)CPopulation::ms_nTotalPeds, (int)pspPedsWanted, (int)CStreaming::ms_numPedsLoaded, CStreaming::PspZonePedsInMemory(),
-					(int)CCarCtrl::NumRandomCars, (int)(CWorld::Players[0].m_nTrafficMultiplier * CCarCtrl::CarDensityMultiplier * pspTune.carDensity * pspDynDensity));
+					(int)CCarCtrl::NumRandomCars, (int)(CWorld::Players[0].m_nTrafficMultiplier * CCarCtrl::CarDensityMultiplier * pspTune.carDensity * pspDynDensity),
+					CPools::GetPedPool()->GetNoOfUsedSpaces(), pspPedDraws.frames ? pspPedDraws.sum / pspPedDraws.frames : 0, pspPedDraws.max);
+				pspPedDraws.sum = pspPedDraws.max = pspPedDraws.frames = 0;
 				// the traffic's car models: how many are loaded, how many kinds drive around
 				int kinds = 0, seen[16];
 				int n = CPools::GetVehiclePool()->GetSize();
