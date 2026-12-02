@@ -64,23 +64,68 @@ CAnimBlendNode::Update(CVector &trans, CQuaternion &rot, float weight)
 	return looped;
 }
 
-// Update() without the pose: the key frames move on with the animation time
-// but nothing is interpolated (a character whose pose is skipped this frame).
-// Keeps the place in the animation, so the next real pose needs no seek from
-// the start.
+// Update() without the pose (a character whose pose is skipped this frame):
+// only the time is counted. The key frames are caught up with at the next
+// posed frame, all at once (NextKeyFrame), where the rotations of the frames
+// in between needn't be made.
 void
 CAnimBlendNode::Advance(void)
 {
-	if(player == nil || player->keyFrames != sequence->keyFrames){
-		if(!FindKeyFrame(association->currentTime))
-			return;
-	}
-	if(association->IsRunning()){
+	if(player == nil || player->keyFrames != sequence->keyFrames)
+		return;	// Update() looks the key frames up from the animation's time
+	if(association->IsRunning())
 		remainingTime -= association->timeStep;
-		if(remainingTime <= 0.0f)
-			NextKeyFrame();
-	}
 }
+
+// Moves a player on key frame by key frame, making only the rotations of
+// the last two (the angle deltas have to be read frame by frame, but the
+// rotation of each is sin/cos work that only the last two need).
+struct CLazyKeyFrames
+{
+	CAnimBlendPlayer *p;
+	CQuaternion before;	// next rotation before the first step
+	uint16 prevY, prevP, prevR;
+	bool prevNeg, lastNeg;
+	int steps;
+
+	CLazyKeyFrames(CAnimBlendPlayer *player) : p(player), steps(0) {}
+
+	void Step(void){
+		if(p->curFrame + 1 >= p->numFrames){
+			// the player goes back to its first frame
+			Flush();
+			p->AdvanceFrame();
+			return;
+		}
+		if(steps == 0){
+			before = p->nextRotation;
+		}else{
+			prevY = p->predicted_y;
+			prevP = p->predicted_p;
+			prevR = p->predicted_r;
+			prevNeg = lastNeg;
+		}
+		lastNeg = p->DecodeFrame();
+		steps++;
+	}
+	// the player was sent back to the start: what's pending is no more
+	void Drop(void) { steps = 0; }
+	void Flush(void){
+		if(steps == 0)
+			return;
+		if(steps == 1)
+			p->currentRotation = before;
+		else{
+			p->currentRotation = CAnimBlendPlayer::FromSphericalFixed(prevY, prevP, prevR);
+			if(prevNeg)
+				p->currentRotation = -p->currentRotation;
+		}
+		p->nextRotation = CAnimBlendPlayer::FromSphericalFixed(p->predicted_y, p->predicted_p, p->predicted_r);
+		if(lastNeg)
+			p->nextRotation = -p->nextRotation;
+		steps = 0;
+	}
+};
 
 bool
 CAnimBlendNode::NextKeyFrame(void)
@@ -90,6 +135,7 @@ CAnimBlendNode::NextKeyFrame(void)
 
 	bool looped = false;
 	int guard = player->numFrames * 2 + 4;
+	CLazyKeyFrames lazy(player);
 
 	while(remainingTime <= 0.0f && --guard > 0){
 		frameA++;
@@ -99,16 +145,18 @@ CAnimBlendNode::NextKeyFrame(void)
 			if(!association->IsRepeating()){
 				frameA--;
 				remainingTime = 0.0f;
+				lazy.Flush();
 				CalcDeltas();
 				return false;
 			}
 			looped = true;
 			frameA = 0;
 		}
-		player->AdvanceFrame();
+		lazy.Step();
 		remainingTime += player->GetNextTimeDelta();
 	}
 
+	lazy.Flush();
 	CalcDeltas();
 	return looped;
 }
@@ -141,24 +189,28 @@ CAnimBlendNode::FindKeyFrame(float t)
 		remainingTime = 0.0f;
 	}else{
 		// advance until t is between frameB and frameA
+		CLazyKeyFrames lazy(player);
 		frameA++;
-		player->AdvanceFrame();
+		lazy.Step();
 		int guard = player->numFrames * 2 + 4;
 		while(t > player->GetNextTimeDelta() && --guard > 0){
 			t -= player->GetNextTimeDelta();
 			if(frameA + 1 >= player->numFrames){
 				// reached end of animation
 				if(!association->IsRepeating()){
+					lazy.Flush();
 					CalcDeltas();
 					remainingTime = 0.0f;
 					return false;
 				}
 				frameA = 0;
+				lazy.Drop();
 				player->SeekToStart();
 			}
 			frameA++;
-			player->AdvanceFrame();
+			lazy.Step();
 		}
+		lazy.Flush();
 
 		remainingTime = player->GetNextTimeDelta() - t;
 		if(remainingTime < 0.0f)
@@ -266,15 +318,13 @@ CAnimBlendNode::Update(CVector &trans, CQuaternion &rot, float weight)
 	return looped;
 }
 
-// Update() without the pose (see the delta-compressed version above)
+// Update() without the pose (see the delta-compressed version above): the
+// time is counted, NextKeyFrame() catches up at the next posed frame
 void
 CAnimBlendNode::Advance(void)
 {
-	if(association->IsRunning()){
+	if(association->IsRunning())
 		remainingTime -= association->timeStep;
-		if(remainingTime <= 0.0f)
-			NextKeyFrame();
-	}
 }
 
 bool

@@ -61,6 +61,7 @@ struct PspPedDraws {
 	// animated on screen, posed, pose skipped; frames in crowd mode
 	int animated, posed, skipped, crowdFrames, animFrames;
 	uint32 geWaitMark;	// GE wait counter at the last PROF lines
+	uint32 clearSince;	// frame the screen was last faded or a menu up (not-drawn check)
 };
 extern PspPedDraws pspPedDraws;
 int pspStreamingBudget(void);	// bytes for streamed models

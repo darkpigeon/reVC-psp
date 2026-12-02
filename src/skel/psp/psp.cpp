@@ -2322,6 +2322,15 @@ pspCheckUndrawnPeds(void)
 	if(frame == lastFrame || CCutsceneMgr::IsRunning())
 		return;
 	lastFrame = frame;
+	// nothing is drawn while the screen is faded or a menu is up (entering
+	// the Malibu, loading a scene): not checked then, nor in the first second
+	// after (30 frames, the picture settling)
+	if(FrontEndMenuManager.m_bMenuActive || TheCamera.GetScreenFadeStatus() != FADE_0){
+		pspPedDraws.clearSince = frame;
+		return;
+	}
+	if(frame - pspPedDraws.clearSince < 30)
+		return;
 	CPed *player = FindPlayerPed();
 	if(player == nil)
 		return;

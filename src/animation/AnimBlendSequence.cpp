@@ -154,17 +154,31 @@ CAnimBlendPlayer::SeekToStart(void)
 void
 CAnimBlendPlayer::AdvanceFrame(void)
 {
-	if(++curFrame == numFrames){
+	if(curFrame + 1 == numFrames){
+		curFrame++;
 		currentRotation = nextRotation;
 		currentTranslation = nextTranslation;
 		SeekToStart();
 		return;
 	}
+	currentRotation = nextRotation;
+	bool neg = DecodeFrame();
+	nextRotation = FromSphericalFixed(predicted_y, predicted_p, predicted_r);
+	if(neg)
+		nextRotation = -nextRotation;
+}
+
+// The next key frame (not past the last one) without its rotation: the
+// angles land in predicted_y/p/r, the translation and the time delta are
+// done. Returns the rotation's sign flip. The rotation (sin/cos) is the
+// costly part, and of a run of key frames only the last two are needed.
+bool
+CAnimBlendPlayer::DecodeFrame(void)
+{
+	curFrame++;
 
 	// rotation
 	{
-		currentRotation = nextRotation;
-
 		if(type & FLAGS_HAS_ROT_Y){
 			uint8 byteVal = read<uint8>();
 			if(byteVal == 128)
@@ -186,8 +200,6 @@ CAnimBlendPlayer::AdvanceFrame(void)
 			else
 				predicted_r = (uint16)(predicted_r + (int)(int8)byteVal * 8);
 		}
-
-		nextRotation = FromSphericalFixed(predicted_y, predicted_p, predicted_r);
 	}
 
 	// translation
@@ -242,8 +254,7 @@ CAnimBlendPlayer::AdvanceFrame(void)
 		}else{
 			nextDeltaTime = byteVal * (1.0f / 256.0f);
 		}
-		if(byteValPacked & 128)
-			nextRotation = -nextRotation;
+		return (byteValPacked & 128) != 0;
 	}
 }
 

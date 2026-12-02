@@ -62,6 +62,7 @@ struct CAnimBlendPlayer {
 	}
 
 	void AdvanceFrame(void);
+	bool DecodeFrame(void);	// AdvanceFrame() without making the rotation
 
 	CQuaternion GetPrevRotation(void) const { return currentRotation; }
 	CQuaternion GetNextRotation(void) const { return nextRotation; }

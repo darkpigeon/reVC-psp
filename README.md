@@ -252,16 +252,18 @@ three times a second. The log's `WHERE` lines also say how many characters are i
 how many are drawn a frame (on average and at most). A character within 30 m in front of the
 camera that isn't drawn gets a `character not drawn` line with the reason (no model copy, invisible
 flag, in a vehicle, judged off-screen, behind an occluder, or never looked at), again after 5 s if
-it stays that way.
+it stays that way. It isn't checked while the screen is faded or a menu is up, nor in the first
+second after.
 
 Character animations: off-screen characters aren't posed (their animation time still runs).
-Others are posed every 2nd frame past 30 m and every 4th past 60 m; in crowd mode (more than 15
+Others are posed every 2nd frame past 30 m and every 4th past 60 m; in crowd mode (more than 16
 characters in the world, like the Malibu) every 2nd frame within 10 m of the camera, every 4th up
-to 20 m and every 6th past it. The player, and anyone looking or aiming (the head and arm turns are added on top of the
-pose), are posed every frame. A skipped pose keeps last frame's skeleton but the animation's key
-frames still move on, so the next pose costs no more than usual (the skipped frames used to make
-the next one look its key frames up again from the start of the animation). The log's
-`PROF process` line has the animations' time (`anims`) apart from `control`, and a
+to 20 m and every 6th past it. The player, and anyone looking or aiming (the head and arm turns are
+added on top of the pose), are posed every frame. A skipped pose keeps last frame's skeleton and
+only counts the animation's time; the next pose catches up with the key frames in one go and makes
+the rotations (the costly part, sin/cos) of the last two only, not of every key frame passed. The
+same goes for looking key frames up from the start of an animation (a character coming on screen).
+The log's `PROF process` line has the animations' time (`anims`) apart from `control`, and a
 `PROF characters` line says how many were animated on screen a frame, how many posed and how many
 skipped, the share of frames in crowd mode, and the scene and GE wait times next to them.
 
