@@ -249,7 +249,10 @@ PSP-1000: the free-memory check (every 10 frames) unloads unused models only whe
 is free (860 KB inside interiors, like the Malibu), and then up to 1.5 MB. It used to unload whenever less than 1.5 MB was free, which in
 busy interiors (the Malibu with 37 people sat at 1.2-1.5 MB) unloaded and reloaded the same models
 three times a second. The log's `WHERE` lines also say how many characters are in the world and
-how many are drawn a frame (on average and at most).
+how many are drawn a frame (on average and at most). A character within 30 m in front of the
+camera that isn't drawn gets a `character not drawn` line with the reason (no model copy, invisible
+flag, in a vehicle, judged off-screen, behind an occluder, or never looked at), again after 5 s if
+it stays that way.
 
 Batch loads (a mission's `load_all_models_now`, loading a scene or a save, a cutscene's objects)
 take the biggest file that's ready first, while the heap still has its big free pieces, instead of

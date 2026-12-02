@@ -51,7 +51,13 @@ void pspLoadTune(void);
 int pspMemFailureCount(void);	// failed allocations so far (psp.cpp)
 // characters (peds, the player included) drawn: this frame, and over the
 // WHERE line's window (CPed::Render counts, psCameraShowRaster sums up)
-struct PspPedDraws { int frame, sum, max, frames; };
+struct PspPedDraws {
+	int frame, sum, max, frames;
+	// per ped pool slot: the frame it was last drawn, and when it was last
+	// logged as not drawn (and why) for the "character not drawn" lines
+	uint32 drawnFrame[NUMPEDS], loggedFrame[NUMPEDS];
+	uint8 loggedWhy[NUMPEDS];
+};
 extern PspPedDraws pspPedDraws;
 int pspStreamingBudget(void);	// bytes for streamed models
 void pspMemMark(const char *what);	// logs heap use

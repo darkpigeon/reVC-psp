@@ -2310,6 +2310,60 @@ pspMotionBlurFrame(void)
 static uint32 loopMHz(uint32 n);
 static uint32 setFullClock(const char *when);
 extern uint32 pspCpuMHz;
+// A character within 30 m in front of the camera that wasn't drawn this
+// frame: one log line saying why (again after 5 s if it stays so, or at
+// once when the reason changes). Written for the Malibu's guards, there
+// but not drawn while the player stood at the entrance.
+static void
+pspCheckUndrawnPeds(void)
+{
+	static uint32 lastFrame = ~0u;
+	uint32 frame = CTimer::GetFrameCounter();
+	if(frame == lastFrame || CCutsceneMgr::IsRunning())
+		return;
+	lastFrame = frame;
+	CPed *player = FindPlayerPed();
+	if(player == nil)
+		return;
+	CVector cam = TheCamera.GetPosition();
+	CVector fwd = TheCamera.GetForward();
+	int n = CPools::GetPedPool()->GetSize();
+	if(n > NUMPEDS) n = NUMPEDS;
+	int lines = 0;
+	for(int i = 0; i < n && lines < 4; i++){
+		CPed *ped = CPools::GetPedPool()->GetSlot(i);
+		if(ped == nil || ped == player)
+			continue;
+		if(pspPedDraws.drawnFrame[i] == frame){
+			pspPedDraws.loggedWhy[i] = 0;
+			continue;
+		}
+		CVector d = ped->GetPosition() - cam;
+		float dist = d.Magnitude();
+		if(dist > 30.0f || dist < 0.5f || DotProduct(d, fwd) < 0.8f * dist)
+			continue;	// (not in front: about 37 degrees around the view's centre)
+		static const char *whys[] = { "", "no model copy", "invisible flag", "in a vehicle (drawn with it, or not at all)",
+			"judged off-screen", "behind an occluder", "never looked at (its sector wasn't scanned)" };
+		int why;
+		if(ped->m_rwObject == nil) why = 1;
+		else if(!ped->bIsVisible) why = 2;
+		else if(ped->bInVehicle) why = 3;
+		else if(!ped->GetIsOnScreen()) why = 4;
+		else if(ped->IsEntityOccluded()) why = 5;
+		else why = 6;
+		if(why == pspPedDraws.loggedWhy[i] && frame - pspPedDraws.loggedFrame[i] < 150)
+			continue;
+		pspPedDraws.loggedWhy[i] = why;
+		pspPedDraws.loggedFrame[i] = frame;
+		char b[200];
+		snprintf(b, sizeof(b), "character not drawn: %s (slot %d, %s), %.0f m in front of the camera, area %d (now %d): %s\n",
+			CModelInfo::GetModelInfo(ped->GetModelIndex())->GetModelName(), i,
+			ped->CharCreatedBy == MISSION_CHAR ? "script" : "random", dist, (int)ped->m_area, (int)CGame::currArea, whys[why]);
+		pspLog(b);
+		lines++;
+	}
+}
+
 uint32 pspFrameStartUs;	// when the main loop started this frame
 uint32 pspFrameStartRun;	// CPU time of the main thread then
 // CPU time the main thread has used, microseconds (the rest of a frame's
@@ -2343,6 +2397,7 @@ psCameraShowRaster(RwCamera *camera)
 	static int frames;
 	static uint32 lastTime;
 	uint32 now = sceKernelGetSystemTimeLow();
+	pspCheckUndrawnPeds();
 	pspPedDraws.sum += pspPedDraws.frame;
 	if(pspPedDraws.frame > pspPedDraws.max) pspPedDraws.max = pspPedDraws.frame;
 	pspPedDraws.frames++;

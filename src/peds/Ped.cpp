@@ -5031,8 +5031,12 @@ CPed::Render(void)
 
 	CEntity::Render();
 #ifdef PSP
-	if(m_rwObject)
+	if(m_rwObject){
 		pspPedDraws.frame++;
+		int slot = CPools::GetPedPool()->GetJustIndex(this);
+		if(slot >= 0 && slot < NUMPEDS)
+			pspPedDraws.drawnFrame[slot] = CTimer::GetFrameCounter();
+	}
 #endif
 
 	if(m_pWeaponModel){
