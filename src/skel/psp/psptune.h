@@ -33,6 +33,7 @@ struct PspTune
 	int sfxAdpcm;		// 1: sound effects and speech kept as 4-bit ADPCM (a quarter of the memory)
 	int ramCounter;		// 1: memory in use at the top left of the screen
 	int musicBufferMs;	// decoded music/speech each stream keeps ahead (memory: 64 KB a second at 16 kHz)
+	int batchDiscOrder;	// testing aid: 1 = batch loads in disc order (the old way), 0 = biggest file first
 };
 
 extern PspTune pspTune;
@@ -46,6 +47,7 @@ extern float pspDynDetail;
 extern int pspFpsShown;	// frames per second for the on-screen counter	// share of lod_scale in use (auto quality, 0.6 - 1)
 
 void pspLoadTune(void);
+int pspMemFailureCount(void);	// failed allocations so far (psp.cpp)
 int pspStreamingBudget(void);	// bytes for streamed models
 void pspMemMark(const char *what);	// logs heap use
 void pspMeasureFixedData(int step);	// PSP-1000: measures the fixed game data while loading (psp.cpp)

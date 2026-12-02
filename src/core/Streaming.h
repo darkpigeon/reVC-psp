@@ -189,6 +189,9 @@ public:
 
 	static int32 GetCdImageOffset(int32 lastPosn);
 	static int32 GetNextFileOnCd(int32 position, bool priority);
+#ifdef PSP
+	static int32 GetBiggestReadyFile(bool priority);	// batch loads: biggest first
+#endif
 	static void RequestModelStream(int32 ch);
 	static bool ProcessLoadingChannel(int32 ch);
 	static void RetryLoadFile(int32 ch);

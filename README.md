@@ -244,6 +244,13 @@ failed allocation it doesn't go up for 10 s. An allocation that fails with enoug
 (in pieces too small for it) leaves the budget as it is. The `memory: streaming budget` lines in the log show it. `fixed_data_kb = 7200` (testing aid) uses a fixed value instead, without the following;
 7200 is the old estimate.
 
+Batch loads (a mission's `load_all_models_now`, loading a scene or a save, a cutscene's objects)
+take the biggest file that's ready first, while the heap still has its big free pieces, instead of
+the next file on the disc (the original order; seeking costs next to nothing on a memory stick).
+Batches of 8 files or more get a `streaming: batch load` line in the log (files, biggest and
+smallest, time, failed allocations). `batch_disc_order = 1` (testing aid) loads them in disc order
+again, to compare.
+
 PSP-1000 heap: 15,360 KB (it was 14,336 KB). The main thread's stack is 64 KB (its peak is 7 KB) and
 192 KB plus a 256 KB piece above the stack stay outside the heap, for the other threads and the
 system. The log's `memory outside the heap` line says how much of that is left, and a thread that

@@ -546,6 +546,7 @@ pspLoadTune(void)
 			else if(strcmp(key, "heap_limit_kb") == 0){ pspHeapLimitKB = (int)val; found--; }	// testing aid
 			else if(strcmp(key, "vector_unit") == 0){ pspVectorUnit = (int)val; found--; }	// testing aid
 			else if(strcmp(key, "cpu_mhz") == 0){ pspTestCpuMhz = (int)val; found--; }	// testing aid (slower PSP)
+			else if(strcmp(key, "batch_disc_order") == 0){ pspTune.batchDiscOrder = (int)val; found--; }	// testing aid: batch loads the old way
 #ifndef N3DS
 			else if(strcmp(key, "cpu_clip") == 0){ rw::psp::clipEnabled = (int)val; found--; }	// testing aid
 			else if(strcmp(key, "bake") == 0){ rw::psp::bakeEnabled = (int)val; found--; }	// testing aid: recorded building commands
@@ -691,6 +692,8 @@ pspLoadTune(void)
 				fprintf(f, "heap_limit_kb=%d\n", pspHeapLimitKB);
 			if(!pspVectorUnit)
 				fprintf(f, "vector_unit=0\n");
+			if(pspTune.batchDiscOrder)
+				fprintf(f, "batch_disc_order=1\n");
 			fclose(f);
 		}
 	}
@@ -871,6 +874,7 @@ void *__real_memalign(size_t align, size_t size);
 
 static void *emergencyReserve;
 static volatile int memFailures;
+int pspMemFailureCount(void) { return memFailures; }
 static int batches;	// model batches unloaded for failed allocations this frame
 #ifdef PSP_LITE
 #define RESERVE_SIZE (512*1024)

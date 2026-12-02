@@ -2351,6 +2351,63 @@ CStreaming::GetNextFileOnCd(int32 lastPosn, bool priority)
 	return streamIdNext;
 }
 
+#ifdef PSP
+// Batch loads (load_all_models_now, loading a scene or a save, cutscene
+// objects): the biggest file that's ready goes first, while the big free
+// pieces of the heap are still there, instead of the next one on the disc
+// (seeking costs next to nothing on a memory stick). The rules are
+// GetNextFileOnCd's: only priority requests while there are any, a
+// model's txd and anims before the model.
+int32
+CStreaming::GetBiggestReadyFile(bool priority)
+{
+	CStreamingInfo *si, *next;
+	int streamId, best = -1;
+	uint32 posn, size, bestSize = 0;
+
+	for(si = ms_startRequestedList.m_next; si != &ms_endRequestedList; si = next){
+		next = si->m_next;
+		streamId = si - ms_aInfoForModel;
+
+		if(priority && ms_numPriorityRequests != 0 && !si->IsPriority())
+			continue;
+
+		if(streamId < STREAM_OFFSET_TXD){
+			int txdId = CModelInfo::GetModelInfo(streamId)->GetTxdSlot();
+			if(TxdNotLoaded(txdId)){
+				ReRequestTxd(txdId);
+				continue;
+			}
+			int animId = CModelInfo::GetModelInfo(streamId)->GetAnimFileIndex();
+			if(AnimNotLoaded(animId)){
+				ReRequestAnim(animId);
+				continue;
+			}
+		}else if(streamId >= STREAM_OFFSET_ANIM && CCutsceneMgr::IsCutsceneProcessing())
+			continue;
+
+		if(ms_aInfoForModel[streamId].GetCdPosnAndSize(posn, size)){
+			if(best == -1 || size > bestSize){
+				best = streamId;
+				bestSize = size;
+			}
+		}else{
+			// empty file
+			DecrementRef(streamId);
+			si->RemoveFromList();
+			si->m_loadState = STREAMSTATE_LOADED;
+		}
+	}
+
+	if(best == -1 && ms_numPriorityRequests != 0){
+		// try non-priority files
+		ms_numPriorityRequests = 0;
+		best = GetBiggestReadyFile(false);
+	}
+	return best;
+}
+#endif
+
 /*
  * Streaming buffer size is half of the largest file.
  * Files larger than the buffer size can only be loaded by channel 0,
@@ -2755,10 +2812,19 @@ CStreaming::LoadAllRequestedModels(bool priority)
 
 	FlushChannels();
 	imgOffset = GetCdImageOffset(CdStreamGetLastPosn());
+#ifdef PSP
+	// for the log: how the batch went (only the bigger ones)
+	struct { int files, failures; uint32 minSize, maxSize, startUs; } batch =
+		{ 0, pspMemFailureCount(), UINT32_MAX, 0, pspTimeUs() };
+#endif
 
 	while(ms_endRequestedList.m_prev != &ms_startRequestedList && numRequests > 0){
 		numRequests--;
+#ifdef PSP
+		streamId = pspTune.batchDiscOrder ? GetNextFileOnCd(0, priority) : GetBiggestReadyFile(priority);
+#else
 		streamId = GetNextFileOnCd(0, priority);
+#endif
 		if(streamId == -1)
 			break;
 
@@ -2767,6 +2833,11 @@ CStreaming::LoadAllRequestedModels(bool priority)
 		DecrementRef(streamId);
 
 		if(ms_aInfoForModel[streamId].GetCdPosnAndSize(posn, size)){
+#ifdef PSP
+			batch.files++;
+			if(size < batch.minSize) batch.minSize = size;
+			if(size > batch.maxSize) batch.maxSize = size;
+#endif
 			do
 				status = CdStreamRead(0, ms_pStreamingBuffer[0], imgOffset+posn, size);
 			while(CdStreamSync(0) || status == STREAM_NONE);
@@ -2787,6 +2858,16 @@ CStreaming::LoadAllRequestedModels(bool priority)
 			ms_aInfoForModel[streamId].m_loadState = STREAMSTATE_LOADED;
 		}
 	}
+#ifdef PSP
+	if(batch.files >= 8){
+		char b[192];
+		snprintf(b, sizeof(b), "streaming: batch load of %d files, %s (%u KB down to %u KB), %u ms, %d failed allocations\n",
+			batch.files, pspTune.batchDiscOrder ? "in disc order" : "biggest first",
+			(unsigned)(batch.maxSize * CDSTREAM_SECTOR_SIZE / 1024), (unsigned)(batch.minSize * CDSTREAM_SECTOR_SIZE / 1024),
+			(unsigned)((pspTimeUs() - batch.startUs) / 1000), pspMemFailureCount() - batch.failures);
+		pspLog(b);
+	}
+#endif
 
 	ms_bLoadingBigModel = false;
 	for(i = 0; i < 4; i++){
