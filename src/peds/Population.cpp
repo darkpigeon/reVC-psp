@@ -364,9 +364,10 @@ CPopulation::DealWithZoneChange(eLevelName oldLevel, eLevelName newLevel, bool f
 
 #ifdef PSP
 // The Malibu is packed with dancers (most of them put there by the club's
-// script, so they can't simply be removed): outside missions every second
-// civilian in the club is hidden and loses its collision; they come back
-// when you leave or a mission starts.
+// script, so they can't simply be removed): with malibu_crowd=0, outside
+// missions every second civilian in the club is hidden and loses its
+// collision; they come back when you leave or a mission starts (or the
+// setting is 1, the default: all of them drawn, as in the PC game).
 static uint8 pspMalibuHidden[(NUMPEDS + 7) / 8];
 static bool pspMalibuAny;
 
@@ -376,7 +377,7 @@ PspThinMalibuCrowd(void)
 	if((CTimer::GetFrameCounter() & 15) != 7)
 		return;
 	CPed *player = FindPlayerPed();
-	bool want = player && CGame::currArea == AREA_MALIBU_CLUB &&
+	bool want = pspTune.malibuThin && player && CGame::currArea == AREA_MALIBU_CLUB &&
 		!CTheScripts::IsPlayerOnAMission() && !CCutsceneMgr::IsRunning();
 	if(!want && !pspMalibuAny)
 		return;
