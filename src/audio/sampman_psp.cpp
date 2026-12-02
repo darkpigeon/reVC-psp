@@ -144,6 +144,11 @@ struct MixChannel
 	uint32 volume, pan;	// as set by the game
 	int32 sfx;		// sample id
 	volatile bool playing;
+	// a sample that wasn't in the cache yet: the channel waits for it (data
+	// nil, playing once started) and the mixer starts it when it's loaded,
+	// a few frames late, instead of the sound being lost (-1: not waiting)
+	int32 waitSfx;
+	int32 waitBlocks;	// mixer blocks left to wait (counted once started)
 	// sfx_adpcm: data is 4-bit ADPCM; the block of it being played, decoded
 	// (mixer thread only; blkNo -1 = none), plus the next block's first sample
 	int32 blkNo;
@@ -1187,6 +1192,10 @@ mixStream(MixStream *s)
 }
 
 static int statInit, statInitOk, statStart;
+// (an array: the small-data area is full) [0] sounds played late, waiting
+// for their sample; [1] given up on (not loaded in time); [2] mixer blocks a
+// sound may wait, about 300 ms
+static int lateSfx[4];
 static SceUID dumpFd = -1;
 static int dumpBlocks;
 
@@ -1199,6 +1208,29 @@ mixerMain(SceSize, void*)
 		sceKernelWaitSema(mixLock, 1, NULL);
 		for(int i = 0; i < NUM_CHANNELS; i++){
 			MixChannel *c = &channels[i];
+			if(c->playing && c->data == nil && c->waitSfx >= 0){
+				// waiting for its sample: start it once it's in the cache
+				// (eviction clears channels' data under this lock too)
+				CachedSample *cs = &sampleCache[c->waitSfx];
+				const int16 *d = cs->data;
+				if(d == nil && !cs->loading)
+					d = cs->data;	// (loaded between the two reads)
+				if(d){
+					c->data = d;
+					c->pos = 0;
+					c->frac = 0;
+					c->blkNo = -1;
+					c->waitSfx = -1;
+					lateSfx[0]++;
+				}else if(!cs->loading || --c->waitBlocks <= 0){
+					// not coming (no room, read failed) or too late now
+					c->playing = false;
+					c->waitSfx = -1;
+					lateSfx[1]++;
+					continue;
+				}else
+					continue;
+			}
 			if(c->playing && c->data && (c->volL || c->volR)){
 				if(sfxAdpcm)
 					mixChannelAdpcm(c);
@@ -1332,6 +1364,10 @@ cSampleManager::Initialise(void)
 		logf("audio: no hardware channel (%08x)\n", hwChannel);
 		return FALSE;
 	}
+	// a sound whose sample isn't loaded yet waits for it up to about 300 ms
+	lateSfx[2] = 300 * OUT_RATE / (1000 * MIX_SAMPLES) + 1;
+	for(int i = 0; i < NUM_CHANNELS; i++)
+		channels[i].waitSfx = -1;
 	// the stream rings: music_buffer_ms at the output rate (see ringFrames)
 	{
 		uint32 want = (uint32)((uint64)OUT_RATE * pspTune.musicBufferMs / 1000);
@@ -1593,6 +1629,18 @@ sampleInUse(const int16 *data)
 	return false;
 }
 
+// cache entry i is playing, or a started channel waits for it
+static bool
+cachedSampleInUse(int32 i)
+{
+	if(sampleInUse(sampleCache[i].data))
+		return true;
+	for(int c = 0; c < NUM_CHANNELS; c++)
+		if(channels[c].playing && channels[c].waitSfx == i)
+			return true;
+	return false;
+}
+
 // get an effects sample (game thread): from the cache, or queue it for
 // the decoder thread and play nothing this time (it's there a few frames later)
 static const int16*
@@ -1637,7 +1685,7 @@ loadSampleIoLocked(tSample *samples, uint32 nSfx)
 		uint32 oldestUse = 0xFFFFFFFF;
 		for(int32 i = 0; i < SAMPLEBANK_MAX; i++)
 			if(sampleCache[i].data && sampleCache[i].lastUse < oldestUse && now - sampleCache[i].lastUseMs > 2000 &&
-			   !sampleInUse(sampleCache[i].data)){
+			   !cachedSampleInUse(i)){
 				oldest = i;
 				oldestUse = sampleCache[i].lastUse;
 			}
@@ -1649,7 +1697,7 @@ loadSampleIoLocked(tSample *samples, uint32 nSfx)
 			// the throttle was let go (another sample).
 			for(int32 i = 0; i < SAMPLEBANK_MAX; i++)
 				if(sampleCache[i].data && sampleCache[i].lastUse < oldestUse && now - sampleCache[i].lastUseMs > 200 &&
-				   !sampleInUse(sampleCache[i].data)){
+				   !cachedSampleInUse(i)){
 					oldest = i;
 					oldestUse = sampleCache[i].lastUse;
 				}
@@ -1715,7 +1763,7 @@ pspSfxCacheFlush(void)
 			continue;
 		lockMix();
 		int16 *old = nil;
-		if(!sampleInUse(cs->data)){
+		if(!cachedSampleInUse(i)){
 			for(int c = 0; c < NUM_CHANNELS; c++)
 				if(channels[c].data == cs->data){
 					channels[c].playing = false;
@@ -1743,9 +1791,13 @@ cSampleManager::InitialiseChannel(uint32 nChannel, uint32 nSfx, uint8 nBank)
 	if(!_bSampmanInitialised || nChannel >= NUM_CHANNELS || nSfx >= TOTAL_AUDIO_SAMPLES)
 		return FALSE;
 	const int16 *data;
-	if(nSfx < SAMPLEBANK_MAX)
+	int32 waitSfx = -1;
+	if(nSfx < SAMPLEBANK_MAX){
 		data = getSample(this, m_aSamples, nSfx);
-	else if(nSfx >= PLAYER_COMMENTS_START && nSfx <= PLAYER_COMMENTS_END){
+		// not in the cache but on its way: the channel waits for it
+		if(data == nil && sampleCache[nSfx].loading)
+			waitSfx = nSfx;
+	}else if(nSfx >= PLAYER_COMMENTS_START && nSfx <= PLAYER_COMMENTS_END){
 		if(!IsMissionAudioLoaded(MISSION_AUDIO_PLAYER_COMMENT, nSfx))
 			return FALSE;
 		data = (int16*)gPlayerTalkData;
@@ -1755,12 +1807,14 @@ cSampleManager::InitialiseChannel(uint32 nChannel, uint32 nSfx, uint8 nBank)
 			return FALSE;
 		data = (int16*)(pedSlotData + pedSlotBytes*slot);
 	}
-	if(data == nil)
+	if(data == nil && waitSfx < 0)
 		return FALSE;
 	MixChannel *c = &channels[nChannel];
 	lockMix();
 	c->playing = false;
 	c->data = data;
+	c->waitSfx = waitSfx;
+	c->waitBlocks = lateSfx[2];
 	c->length = m_aSamples[nSfx].nSize / 2;
 	c->pos = 0;
 	c->frac = 0;
@@ -1830,7 +1884,7 @@ cSampleManager::GetChannelUsedFlag(uint32 nChannel)
 void
 cSampleManager::StartChannel(uint32 nChannel)
 {
-	if(nChannel >= NUM_CHANNELS || channels[nChannel].data == nil) return;
+	if(nChannel >= NUM_CHANNELS || (channels[nChannel].data == nil && channels[nChannel].waitSfx < 0)) return;
 	statStart++;
 	channels[nChannel].pos = 0;
 	channels[nChannel].frac = 0;
@@ -2057,12 +2111,13 @@ cSampleManager::Service(void)
 		int playing = 0;
 		for(int i = 0; i < NUM_CHANNELS; i++)
 			if(channels[i].playing) playing++;
-		char b[160];
-		snprintf(b, sizeof(b), "audio: channels playing %d, inits %d ok %d starts %d, cache %d KB, streams %d%d%d\n",
-			playing, statInit, statInitOk, statStart, (int)(cacheUsed/1024),
+		char b[224];
+		snprintf(b, sizeof(b), "audio: channels playing %d, inits %d ok %d starts %d (waited for the sample: %d played late, %d given up), cache %d KB, streams %d%d%d\n",
+			playing, statInit, statInitOk, statStart, lateSfx[0], lateSfx[1], (int)(cacheUsed/1024),
 			streams[0].playing, streams[1].playing, streams[2].playing);
 		pspLog(b);
 		statInit = statInitOk = statStart = 0;
+		lateSfx[0] = lateSfx[1] = 0;
 	}
 }
 

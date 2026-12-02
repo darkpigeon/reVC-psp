@@ -168,7 +168,7 @@ delete it to get the defaults back) and restart the game.
 | `audio` | 1 | 0 = no sound. |
 | `music` | 1 | 0 = sound effects only (no radio, cutscene music or speech). |
 | `audio_rate` | 16000 | Sound output rate: 11025, 16000 (like LCS/VCS), 22050 or 44100. |
-| `sfx_cache_kb` | 3072 | Memory for sound effects. |
+| `sfx_cache_kb` | 3072 (PSP-1000: 512, at most 768) | Memory for sound effects. A sound whose sample isn't in it yet plays as soon as it's read (up to 0.3 s late; the log's `audio:` line counts these) instead of not at all. |
 | `sfx_adpcm` | 0 (PSP-1000: 1) | 1 = sound effects and speech are kept as 4-bit ADPCM, encoded as they're read from SFX.RAW (no file conversion): a quarter of the memory, a little hiss. `sfx_cache_kb` then holds as much as before in about a quarter of it. |
 | `music_buffer_ms` | 1000 (PSP-1000: 500) | How much decoded music/speech is kept ready per stream (500–3000 ms). It's stored at the output rate (16 kHz on the PSP-1000), so 500 ms is 32 KB per stream instead of the old 256 KB. Raise it if music or cutscene speech stutters. |
 | `malibu_crowd` | 1 | 1 = every dancer in the Malibu is drawn, as in the PC game. 0 = outside missions every second one is hidden (and can't be bumped into), which is faster in the club. |
