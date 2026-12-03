@@ -35,9 +35,11 @@ Start `VCPSPConverter.exe` (keep the `gamefiles` folder next to it) and fill in 
    read, never changed.
 2. **Output folder**: a new or empty folder, for example `C:\VC-PSP`.
 3. **PSP model**: PSP-2000/3000/Go/Street, or PSP-1000.
-4. **World textures** (PSP-2000 and later): Normal (recommended), Low (16 colours: half the
-   texture memory, looks almost the same; people, vehicles and weapons keep 256), Smaller
-   (64 px) or Sharper (256 px, may run out of memory).
+4. **Texture size**, for every texture (world, people, vehicles, menus, fonts): its **original
+   size**, **2x smaller** (128x64 becomes 64x32; the default) or **4x smaller** (128x64 becomes
+   32x16). Textures keep their shape; one bigger than 512 px (the PSP's limit) becomes 512.
+   **World textures with 16 colours** (PSP-2000 and later): half their memory, looks almost
+   the same; people, vehicles and weapons keep 256. The PSP-1000 always uses 16 colours.
 5. **Sound**: none, sound effects only (`SFX.RAW`, `SFX.SDT`), or everything (radio, cutscene
    music, mission speech: about 1.4 GB). Without sound the game runs silent.
 6. **Malibu club: 16 dancers instead of 25** and **Riot mission: 16 rioters instead of 21**:
@@ -47,9 +49,9 @@ Press **Convert**. It takes a few minutes and shows what it does. The output fol
 everything the PSP needs: `anim`, `data`, `models`, `TEXT`, `txd` (and `Audio` if you chose
 sound), with:
 
-- the textures shrunk (128 px for the world; 64 px with 16 colours for the PSP-1000), turned into
-  palettes and arranged the way the PSP's GE reads them fastest, in the loose `.txd` files and
-  inside `models\gta3.img` (which is rebuilt, with `gta3.dir`);
+- the textures at the size you chose, turned into palettes and arranged the way the PSP's GE
+  reads them fastest, in the loose `.txd` files and inside `models\gta3.img` (which is rebuilt,
+  with `gta3.dir`);
 - PSP-1000: the animations pre-compressed (`anim\ped.ifp`, the ones in `models\gta3.img` and
   the cutscenes' in `anim\cuts.img`), so loading one needs no extra memory or time;
 - `data\main.scm` with the changes you ticked;
@@ -59,8 +61,8 @@ It doesn't copy what the PSP doesn't use (`movies`, `mp3`, the PC program).
 
 **main.scm changes.** They are made in place without moving any code, so saves keep working.
 They are made only to the PC `main.scm` they were written for: the converter checks the exact
-bytes first and skips a change (saying so in its log) when the file is different, for example
-another release or a modded script. Their source is in the
+bytes first. When your `main.scm` is different (another release, a modded script) it is still
+copied, unchanged, and the log says which change wasn't made. Their source is in the
 [UndefinifiedMiami](https://github.com/darkpigeon/UndefinifiedMiami) scripts, branch
 `psp-fewer-dancers` (`main/interiors.sc`, `main/lawyer4.sc`).
 
@@ -72,14 +74,14 @@ another release or a modded script. Their source is in the
 **From the command line** (Windows or Linux), `pspconv.exe` does the same:
 
 ```
-pspconv.exe "C:\Games\Vice City" "C:\VC-PSP"                  (PSP-2000 and later)
-pspconv.exe "C:\Games\Vice City" "C:\VC-PSP" lite             (PSP-1000)
-pspconv.exe "C:\Games\Vice City" "C:\VC-PSP" low --audio sfx  (16 colours, sound effects)
+pspconv.exe "C:\Games\Vice City" "C:\VC-PSP"                        (PSP-2000 and later)
+pspconv.exe "C:\Games\Vice City" "C:\VC-PSP" lite --size quarter    (PSP-1000, 4x smaller)
+pspconv.exe "C:\Games\Vice City" "C:\VC-PSP" low --audio sfx        (16 colours, sound effects)
 ```
 
-Other words: `64`, `256` (world texture size), `--audio none|sfx|all`, `--no-dancers`,
-`--no-rioters`, `--extras <gamefiles folder>`. `low` also works on data that is already
-converted.
+Other words: `--size original|half|quarter` (default `half`), `--audio none|sfx|all`,
+`--no-dancers`, `--no-rioters`, `--extras <gamefiles folder>`. `low` also works on data that is
+already converted (textures already converted keep their size).
 
 ## Step 2 — Put the game on the Memory Stick
 

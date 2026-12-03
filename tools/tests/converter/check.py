@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # Checks the converter's output folder (tools/tests/converter/run.sh).
-# usage: check.py <game> <output> lite|normal <audio: none|sfx|all> <expected main.scm or -> <anpv tool>
+# usage: check.py <game> <output> lite|normal <audio: none|sfx|all> <expected main.scm or -> <anpv tool> <shrink 1|2|4>
 import os, struct, subprocess, sys
 
-game, out, target, audio, scm, anpv = sys.argv[1:7]
+game, out, target, audio, scm, anpv, shrink = sys.argv[1:8]
+shrink = int(shrink)
 lite = target == 'lite'
 bad = []
 
@@ -68,6 +69,42 @@ def is_psp_txd(data):
 for f in ['models/Fonts.txd', 'models/generic/wheels.TXD', 'txd/LOADSC0.TXD', 'models/ps3btns.txd']:
     expect(is_psp_txd(open(os.path.join(out, f), 'rb').read()), f + ' not converted')
 
+# sizes: each texture its own size, halved or quartered (both sides), after
+# the rounding to powers of two, and at most 512
+def sizes(data, psp):
+    out = []
+    end = 12 + struct.unpack_from('<I', data, 4)[0]
+    p = 12 + 12 + struct.unpack_from('<I', data, 16)[0]
+    while p + 12 <= min(end, len(data)):
+        cid, size = struct.unpack_from('<II', data, p)
+        if cid == 0x15:
+            st = p + 12 + 12      # the native texture's struct data
+            out.append(struct.unpack_from('<HH', data, st + (76 if psp else 80)))
+        p += 12 + size
+    return out
+
+def pow2(v):
+    p = 1
+    while p < v: p *= 2
+    if p != v and p // 2 >= 1 and p // 2 >= v * 3 // 4: p //= 2
+    return p
+
+def expected(w, h):
+    w, h = pow2(w), pow2(h)
+    m = max(min(max(w, h) // shrink, 512), 1)
+    while w > m or h > m:
+        if w > 1: w //= 2
+        if h > 1: h //= 2
+    return (w, h)
+
+def check_sizes(src_data, out_data, what):
+    want = [expected(w, h) for w, h in sizes(src_data, False)]
+    got = sizes(out_data, True)
+    expect(got == want, '%s sizes %s, want %s' % (what, got[:4], want[:4]))
+
+check_sizes(open(os.path.join(game, 'models/Fonts.txd'), 'rb').read(), open(os.path.join(out, 'models/Fonts.txd'), 'rb').read(), 'models/Fonts.txd')
+check_sizes(open(os.path.join(game, 'txd/LOADSC0.TXD'), 'rb').read(), open(os.path.join(out, 'txd/LOADSC0.TXD'), 'rb').read(), 'txd/LOADSC0.TXD')
+
 src = readimg(os.path.join(game, 'models/gta3.dir'), os.path.join(game, 'models/gta3.img'))
 dst = readimg(os.path.join(out, 'models/gta3.dir'), os.path.join(out, 'models/gta3.img'))
 expect(list(src) == list(dst), 'gta3.img entries differ: %s' % list(dst))
@@ -75,6 +112,7 @@ for name in src:
     a, b = src[name], dst.get(name, b'')
     if name.endswith('.txd'):
         expect(is_psp_txd(b), 'gta3.img ' + name + ' not converted')
+        check_sizes(a, b, 'gta3.img ' + name)
     elif name.endswith('.ifp'):
         if lite:
             expect(same_padded(b, to_anpv(a)), 'gta3.img ' + name + ' not the ANPV of the original')
@@ -97,10 +135,13 @@ else:
 
 if scm != '-':
     expect(open(os.path.join(out, 'data/main.scm'), 'rb').read() == open(scm, 'rb').read(), 'main.scm not the expected one')
+else:
+    # not the PC main.scm: copied as it is
+    expect(open(os.path.join(out, 'data/main.scm'), 'rb').read() == open(os.path.join(game, 'data/main.scm'), 'rb').read(), 'a main.scm the changes are not for was not copied unchanged')
 
 if bad:
-    print('FAIL (%s, sound %s):' % (target, audio))
+    print('FAIL (%s, textures 1/%d, sound %s):' % (target, shrink, audio))
     for b in bad:
         print('  ' + b)
     sys.exit(1)
-print('ok (%s, sound %s): %d files' % (target, audio, len(got)))
+print('ok (%s, textures 1/%d, sound %s): %d files' % (target, shrink, audio, len(got)))

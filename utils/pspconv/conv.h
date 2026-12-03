@@ -24,8 +24,8 @@ struct Options {
 	std::string dst;	// the output folder (contents of PSP/GAME/<name>/)
 	std::string extras;	// the repository's gamefiles folder ("" to leave out)
 	Target target = PSP_2000;
-	int worldMax = 128;	// PSP-2000+: world texture size (64, 128, 256)
-	bool lowColours = false;	// PSP-2000+: world textures with 16 colours
+	int shrink = 2;	// textures: 1 their size, 2 half (128x64 -> 64x32), 4 a quarter (-> 32x16)
+	bool lowColours = false;	// PSP-2000+: world textures with 16 colours (PSP-1000: always)
 	Audio audio = AUDIO_NONE;
 	bool fewerDancers = true;	// main.scm: 16 dancers in the Malibu
 	bool fewerRioters = true;	// main.scm: 16 rioters in Riot

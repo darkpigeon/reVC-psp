@@ -1,7 +1,7 @@
 // pspconv: the converter from the command line (Windows or Linux). The
 // window version is gui.cpp (VCPSPConverter.exe); both do the same (conv.cpp).
 //
-//   pspconv <GTA VC folder> <output folder> [64|128|256|low|lite] [options]
+//   pspconv <GTA VC folder> <output folder> [lite] [low] [options]
 //
 // It writes a folder ready to copy to PSP/GAME/<name>/ (add EBOOT.PBP):
 // anim, data, models, TEXT, txd, with converted textures, gta3.img and
@@ -36,12 +36,13 @@ struct Printer : conv::Listener {
 static void
 usage(const char *me)
 {
-	printf("usage: %s <GTA Vice City folder> <output folder> [64|128|256|low|lite] [options]\n"
-	       "  (nothing)  PSP-2000/3000/Go/Street, world textures 128 px\n"
-	       "  64, 256    PSP-2000+, smaller or sharper world textures\n"
-	       "  low        PSP-2000+, world textures with 16 colours (less memory)\n"
-	       "  lite       PSP-1000: 64 px world textures with 16 colours, animations pre-compressed\n"
+	printf("usage: %s <GTA Vice City folder> <output folder> [lite] [low] [options]\n"
+	       "  (nothing)  for the PSP-2000/3000/Go/Street\n"
+	       "  lite       for the PSP-1000: textures with 16 colours, animations pre-compressed\n"
+	       "  low        PSP-2000+: world textures with 16 colours (less memory)\n"
 	       "options:\n"
+	       "  --size original|half|quarter   texture size: their own, 2x smaller (default:\n"
+	       "                         128x64 -> 64x32) or 4x smaller (128x64 -> 32x16)\n"
 	       "  --audio none|sfx|all   sound: none (default), sound effects only, everything (~1.4 GB)\n"
 	       "  --no-dancers           keep the Malibu's 25 dancers (default: 16)\n"
 	       "  --no-rioters           keep Riot's 21 rioters (default: 16)\n"
@@ -66,8 +67,15 @@ main(int argc, char *argv[])
 			opt.target = conv::PSP_1000;
 		}else if(a == "low"){
 			opt.lowColours = true;
-		}else if(a == "64" || a == "128" || a == "256"){
-			opt.worldMax = atoi(a.c_str());
+		}else if(a == "--size" && i+1 < argc){
+			std::string v = fs::lower(argv[++i]);
+			if(v == "original" || v == "1") opt.shrink = 1;
+			else if(v == "half" || v == "2") opt.shrink = 2;
+			else if(v == "quarter" || v == "4") opt.shrink = 4;
+			else{
+				usage(argv[0]);
+				return 1;
+			}
 		}else if(a == "--audio" && i+1 < argc){
 			std::string v = fs::lower(argv[++i]);
 			opt.audio = v == "all" ? conv::AUDIO_ALL : v == "sfx" ? conv::AUDIO_SFX : conv::AUDIO_NONE;

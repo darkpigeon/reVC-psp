@@ -15,7 +15,7 @@ namespace {
 
 enum {
 	ID_SRC = 100, ID_SRC_BROWSE, ID_DST, ID_DST_BROWSE,
-	ID_PSP2000, ID_PSP1000, ID_TEXTURES, ID_AUDIO, ID_DANCERS, ID_RIOTERS,
+	ID_PSP2000, ID_PSP1000, ID_TEXTURES, ID_LOWCOLOURS, ID_AUDIO, ID_DANCERS, ID_RIOTERS,
 	ID_CONVERT, ID_CANCEL, ID_PROGRESS, ID_LOG,
 };
 enum {
@@ -124,11 +124,11 @@ void
 setRunning(bool running)
 {
 	static const int inputs[] = { ID_SRC, ID_SRC_BROWSE, ID_DST, ID_DST_BROWSE, ID_PSP2000, ID_PSP1000,
-		ID_TEXTURES, ID_AUDIO, ID_DANCERS, ID_RIOTERS, ID_CONVERT };
+		ID_TEXTURES, ID_LOWCOLOURS, ID_AUDIO, ID_DANCERS, ID_RIOTERS, ID_CONVERT };
 	for(int id : inputs)
 		EnableWindow(GetDlgItem(gWnd, id), !running);
 	if(!running)
-		EnableWindow(GetDlgItem(gWnd, ID_TEXTURES), !checked(ID_PSP1000));
+		EnableWindow(GetDlgItem(gWnd, ID_LOWCOLOURS), !checked(ID_PSP1000));
 	EnableWindow(GetDlgItem(gWnd, ID_CANCEL), running);
 }
 
@@ -146,12 +146,9 @@ startConversion(void)
 	o.src = utf8(text(ID_SRC));
 	o.dst = utf8(text(ID_DST));
 	o.target = checked(ID_PSP1000) ? conv::PSP_1000 : conv::PSP_2000;
-	switch(selection(ID_TEXTURES)){
-	case 1: o.lowColours = true; break;
-	case 2: o.worldMax = 64; break;
-	case 3: o.worldMax = 256; break;
-	default: break;
-	}
+	int t = selection(ID_TEXTURES);
+	o.shrink = t == 0 ? 1 : t == 2 ? 4 : 2;
+	o.lowColours = checked(ID_LOWCOLOURS);
 	int a = selection(ID_AUDIO);
 	o.audio = a == 1 ? conv::AUDIO_SFX : a == 2 ? conv::AUDIO_ALL : conv::AUDIO_NONE;
 	o.fewerDancers = checked(ID_DANCERS);
@@ -229,20 +226,22 @@ createControls(void)
 
 	add(L"BUTTON", L"3. PSP model", BS_GROUPBOX, M, y, W, 76, -1);
 	add(L"BUTTON", L"PSP-2000, PSP-3000, PSP Go, PSP Street (E1000)", WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON, M + 12, y + 20, W - 24, 20, ID_PSP2000);
-	add(L"BUTTON", L"PSP-1000: smaller textures with 16 colours, pre-compressed animations", BS_AUTORADIOBUTTON, M + 12, y + 44, W - 24, 20, ID_PSP1000);
+	add(L"BUTTON", L"PSP-1000: textures with 16 colours, pre-compressed animations", BS_AUTORADIOBUTTON, M + 12, y + 44, W - 24, 20, ID_PSP1000);
 	y += 88;
 
-	add(L"STATIC", L"World textures (PSP-2000 and later):", 0, M, y + 4, 220, 18, -1);
+	add(L"STATIC", L"Texture size:", 0, M, y + 4, 220, 18, -1);
 	HWND tex = add(L"COMBOBOX", L"", WS_TABSTOP | WS_GROUP | CBS_DROPDOWNLIST | WS_VSCROLL, M + 230, y, W - 230, 200, ID_TEXTURES);
 	const wchar_t *texItems[] = {
-		L"Normal: 128 px, 256 colours (recommended)",
-		L"Low: 128 px, 16 colours (less memory; people and cars keep 256)",
-		L"Smaller: 64 px (less memory, blurrier)",
-		L"Sharper: 256 px (may run out of memory)",
+		L"Original size (most memory; above 512 px shrunk to 512)",
+		L"2x smaller (128x64 becomes 64x32)",
+		L"4x smaller (128x64 becomes 32x16; least memory, blurrier)",
 	};
 	for(auto s : texItems) SendMessageW(tex, CB_ADDSTRING, 0, (LPARAM)s);
-	SendMessageW(tex, CB_SETCURSEL, 0, 0);
-	y += 32;
+	SendMessageW(tex, CB_SETCURSEL, 1, 0);
+	y += 30;
+	add(L"BUTTON", L"World textures with 16 colours: half their memory (people, vehicles, weapons keep 256)",
+		WS_TABSTOP | BS_AUTOCHECKBOX, M, y, W, 20, ID_LOWCOLOURS);
+	y += 28;
 	add(L"STATIC", L"Sound:", 0, M, y + 4, 220, 18, -1);
 	HWND au = add(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, M + 230, y, W - 230, 200, ID_AUDIO);
 	const wchar_t *auItems[] = {
@@ -270,7 +269,7 @@ createControls(void)
 	gLog = add(L"EDIT", L"", WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, M, y, W, 200, ID_LOG, WS_EX_CLIENTEDGE);
 	SendMessageW(gLog, EM_SETLIMITTEXT, 0, 0);
 	appendLog(L"Converts your own copy of GTA Vice City for the PSP port (reVC). No game files come with this program.");
-	appendLog(L"Textures are made smaller and turned into the PSP's format, models\\gta3.img is rebuilt, and the");
+	appendLog(L"Textures are turned into the PSP's format at the size you choose, models\\gta3.img is rebuilt, and the");
 	appendLog(L"rest the game needs (anim, data, models, TEXT, txd) is copied, with this port's gamefiles over it.");
 	EnableWindow(GetDlgItem(gWnd, ID_CANCEL), FALSE);
 }
@@ -289,7 +288,7 @@ wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 		case ID_DST_BROWSE: browse(ID_DST, L"The output folder (a new or empty one)"); break;
 		case ID_PSP2000:
 		case ID_PSP1000:
-			EnableWindow(GetDlgItem(gWnd, ID_TEXTURES), !checked(ID_PSP1000));
+			EnableWindow(GetDlgItem(gWnd, ID_LOWCOLOURS), !checked(ID_PSP1000));
 			break;
 		case ID_CONVERT: startConversion(); break;
 		case ID_CANCEL:
@@ -375,7 +374,7 @@ wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show)
 	RegisterClassExW(&wc);
 
 	DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-	RECT r = { 0, 0, S(624), S(582) };
+	RECT r = { 0, 0, S(624), S(608) };
 	AdjustWindowRect(&r, style, FALSE);
 	HWND w = CreateWindowExW(0, wc.lpszClassName, L"GTA Vice City PSP Converter (reVC)", style,
 		CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr);

@@ -25,7 +25,7 @@ namespace {
 
 // ---- textures (from the old pspconv.cpp) ----
 
-int gWorldMax = 128;
+int gShrink = 2;	// 1: original size, 2: half, 4: a quarter
 bool gLite;	// PSP-1000: everything smaller, world textures 16 colours
 bool gLow;	// PSP-2000/3000 "low": world textures keep their size but get 16 colours
 std::set<std::string> gKeepColours;	// peds, vehicles, weapons: stay 256 colours in "low"
@@ -52,40 +52,29 @@ isCutsceneCharTxd(const std::string &txdName)
 	return n.size() > 2 && n.compare(0, 2, "cs") == 0 && n[2] != '_';
 }
 
+// The size a texture gets: its own, halved or quartered (both sides, so it
+// keeps its shape: 128x64 -> 64x32 -> 32x16). Sides that aren't a power of
+// two are first rounded the way librw's PSP conversion does it, and the GE
+// can't use more than 512.
 int
-maxSizeFor(const std::string &txdName)
+roundPow2(int v)
 {
-	std::string n = lower(txdName);
-	if(isCutsceneCharTxd(n))
-		return gLite ? 128 : 256;
-	if(gLite){
-		if(n.find("font") == 0)
-			return 256;	// text has to stay readable
-		if(n.find("loadsc") == 0 || n.find("intro") == 0 || n.find("splash") == 0 ||
-		   n == "news.txd" || n == "outro.txd")
-			return 128;
-		if(n.find("fronten") == 0 || n.find("frontend") == 0 || n.find("btns") != std::string::npos)
-			return 128;
-		if(n == "hud.txd" || n == "misc.txd")
-			return 64;
-		if(n == "particle.txd" || n.find("lod") != std::string::npos)
-			return 32;
-		return gWorldMax;
-	}
-	if(n.find("loadsc") == 0 || n.find("intro") == 0 || n.find("splash") == 0 ||
-	   n == "news.txd" || n == "outro.txd")
-		return 256;	// loading screens
-	if(n.find("font") == 0)
-		return 256;
-	if(n.find("fronten") == 0 || n.find("frontend") == 0 || n.find("btns") != std::string::npos)
-		return 256;
-	if(n == "hud.txd" || n == "misc.txd")
-		return 128;
-	if(n == "particle.txd")
-		return 64;
-	if(n.find("lod") != std::string::npos)
-		return 64;
-	return gWorldMax;
+	int p = 1;
+	while(p < v) p *= 2;
+	if(p != v && p/2 >= 1 && p/2 >= v*3/4)
+		p /= 2;
+	return p;
+}
+
+int
+maxSizeFor(int width, int height)
+{
+	int w = roundPow2(width), h = roundPow2(height);
+	int m = w > h ? w : h;
+	m /= gShrink;	// (rasterFromImageEx halves both sides until both fit)
+	if(m < 1) m = 1;
+	if(m > 512) m = 512;
+	return m;
 }
 
 int
@@ -172,7 +161,6 @@ convertTxd(const uint8_t *data, size_t size, const std::string &name, std::vecto
 	if(txd == nil)
 		return false;
 
-	int maxSize = maxSizeFor(name);
 	FORLIST(lnk, txd->textures){
 		Texture *tex = Texture::fromDict(lnk);
 		Raster *ras = tex->raster;
@@ -192,6 +180,8 @@ convertTxd(const uint8_t *data, size_t size, const std::string &name, std::vecto
 			gNumFailed++;
 			continue;
 		}
+		// (already converted textures keep their size: only the colours are redone)
+		int maxSize = ras->platform == PLATFORM_PSP ? 512 : maxSizeFor(img->width, img->height);
 		Raster *n = psp::rasterFromImageEx(img, maxSize, pal, 1);
 		img->destroy();
 		if(n == nil){
@@ -456,17 +446,18 @@ run(const Options &opt, Listener &listener)
 
 		gLite = opt.target == PSP_1000;
 		gLow = !gLite && opt.lowColours;
-		gWorldMax = gLite ? 64 : (opt.worldMax > 0 ? opt.worldMax : 128);
+		gShrink = opt.shrink == 1 || opt.shrink == 4 ? opt.shrink : 2;
 		gNumConverted = gNumFailed = 0;
 		if(gLow)
 			readKeepColours(opt.src);
 		startRw();
 
+		const char *size = gShrink == 1 ? "their original size" : gShrink == 2 ? "2x smaller" : "4x smaller";
 		if(gLite)
-			job.say("PSP-1000: world textures %d px with 16 colours, animations pre-compressed", gWorldMax);
+			job.say("PSP-1000: textures %s, 16 colours (menus, fonts and cutscene faces keep 256), animations pre-compressed", size);
 		else
-			job.say("PSP-2000/3000/Go/Street: world textures %d px%s", gWorldMax,
-				gLow ? ", 16 colours (people, vehicles and weapons keep 256)" : "");
+			job.say("PSP-2000/3000/Go/Street: textures %s%s", size,
+				gLow ? ", world textures with 16 colours (people, vehicles and weapons keep 256)" : "");
 
 		// what goes out: the game's folders, with the repository's extras over them
 		std::map<std::string, Item> items;
@@ -559,17 +550,26 @@ run(const Options &opt, Listener &listener)
 
 			if(key == "data/main.scm"){
 				job.read(it.from, in);
-				const char *res[] = { "done", "already in the file", "skipped" };
+				// (a main.scm these changes weren't made for is copied as it is)
 				std::string note;
-				if(opt.fewerDancers){
-					int r = scmpatch::fewerDancers(in, note);
-					job.say("main.scm: %s (%s)", note.c_str(), res[r]);
-				}
-				if(opt.fewerRioters){
-					int r = scmpatch::fewerRioters(in, note);
-					job.say("main.scm: %s (%s)", note.c_str(), res[r]);
+				bool skipped = false;
+				for(int c = 0; c < 2; c++){
+					if(c == 0 ? !opt.fewerDancers : !opt.fewerRioters)
+						continue;
+					int r = c == 0 ? scmpatch::fewerDancers(in, note) : scmpatch::fewerRioters(in, note);
+					const char *what = c == 0 ? "16 dancers in the Malibu" : "16 rioters in Riot";
+					if(r == scmpatch::APPLIED)
+						job.say("main.scm: %s", note.c_str());
+					else if(r == scmpatch::ALREADY)
+						job.say("main.scm: %s (the file had it already)", what);
+					else{
+						job.say("main.scm: NOT changed for %s: %s", what, note.c_str());
+						skipped = true;
+					}
 				}
 				job.write(dst, in);
+				if(skipped)
+					job.say("main.scm: copied anyway, without the change(s) it couldn't take (it isn't the original PC main.scm)");
 				job.advance(it.size);
 			}else if(isTextureFolder(key) && fs::endsWithNoCase(key, ".txd")){
 				job.read(it.from, in);

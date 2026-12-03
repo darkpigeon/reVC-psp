@@ -1,8 +1,8 @@
 #!/bin/sh
 # The converter (utils/pspconv) on a PC, without game files: mkgame.py makes a
 # pretend GTA Vice City folder (real layout, the repository's own textures,
-# synthetic animations), pspconv converts it for both PSP models and every
-# sound choice, and check.py checks the output folder: the files that should
+# synthetic animations), pspconv converts it for both PSP models, every
+# texture size and sound choice, and check.py checks the output folder: the files that should
 # be there (and not), textures converted, gta3.img and cuts.img rebuilt with
 # the other files unchanged, animations pre-compressed for the PSP-1000 only
 # (the same bytes as tools/animtool.cpp writes), gamefiles over the game's
@@ -25,11 +25,16 @@ chmod +x "$T/anpv.sh"
 
 python3 "$R/tools/tests/converter/mkgame.py" "$T/game" "$R" ${1:+"$1"}
 EXPECT=${2:--}
+n=0
 for target in normal lite; do
-	for audio in none sfx all; do
+	for size in original half quarter; do
+		# (every sound choice, once per target)
+		audio=$(echo "none sfx all" | cut -d' ' -f$((n % 3 + 1))); n=$((n + 1))
 		arg=""; [ $target = lite ] && arg=lite
-		"$T/build/pspconv" "$T/game" "$T/out-$target-$audio" $arg --audio $audio --extras "$R/gamefiles" > "$T/log.txt" || { cat "$T/log.txt"; exit 1; }
-		python3 "$R/tools/tests/converter/check.py" "$T/game" "$T/out-$target-$audio" $target $audio "$EXPECT" "$T/anpv.sh"
+		shrink=1; [ $size = half ] && shrink=2; [ $size = quarter ] && shrink=4
+		out="$T/out-$target-$size"
+		"$T/build/pspconv" "$T/game" "$out" $arg --size $size --audio $audio --extras "$R/gamefiles" > "$T/log.txt" || { cat "$T/log.txt"; exit 1; }
+		python3 "$R/tools/tests/converter/check.py" "$T/game" "$out" $target $audio "$EXPECT" "$T/anpv.sh" $shrink
 	done
 done
 echo "last log:"; sed 's/^/  /' "$T/log.txt" | tr '\r' '\n' | grep -v '^ *[0-9]*%$'
