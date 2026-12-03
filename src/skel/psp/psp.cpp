@@ -838,6 +838,7 @@ psCameraBeginUpdate(RwCamera *camera)
 #include "WeaponInfo.h"
 #include "Wanted.h"
 #include "CutsceneMgr.h"
+#include "TxdStore.h"
 #include "World.h"
 #include "Camera.h"
 #include "PlayerPed.h"
@@ -883,6 +884,20 @@ pspCutsceneDrawDistance(bool on)
 		debug("cutscene: %s cleared, draw distance back to %d m, %d KB free\n",
 			CCutsceneMgr::GetCutsceneName(), (int)pspDynDrawDistance, pspFreeHeapKB());
 	pspCutsceneDraw.on = on;
+}
+
+// CLEAR_CUTSCENE (CCutsceneMgr::DeleteCutsceneData, also on a restart). The
+// original game tidied memory up here (CGame::DrasticTidyUpMemory: textures,
+// animations and models moved together, the gaps joined); with malloc that's
+// an empty function. If the cutscene used the emergency reserve, it's taken
+// back at the end of the frame (memoryMaintenance): by then the script has
+// let go of the cutscene's characters and objects (unload_special_character
+// follows clear_cutscene) and the streets haven't streamed back in yet.
+static void pspStartReserveRefill(void);
+void
+pspCutsceneCleared(void)
+{
+	pspStartReserveRefill();
 }
 
 //
@@ -946,6 +961,10 @@ static struct {
 	uint32 lastInstLetGo;	// memoryMaintenance, a model's first draw starved
 	uint32 lastStarveLog, loggedFailures;	// models still put off (quiet tries)
 	uint32 prepUntil;	// cutscene models made ready to draw as they load until then
+	// after CLEAR_CUTSCENE with the emergency reserve used up: get it back
+	// before the streets stream in again (memoryMaintenance), until then
+	uint32 refillUntil;
+	int refillUnloaded;	// models unloaded for it so far
 } memState;
 
 // The buildings and dummies of the whole map give their models back (the
@@ -1840,6 +1859,89 @@ followFreeMemory(bool failed)
 #endif
 
 static void
+pspStartReserveRefill(void)
+{
+	if(emergencyReserve)
+		return;
+	memState.refillUntil = CTimer::GetTimeInMillisecondsPauseMode() + 5000;
+	if(memState.refillUntil == 0)
+		memState.refillUntil = 1;
+	memState.refillUnloaded = 0;
+}
+
+// a model the script has let go of: loaded, nothing uses it, removable
+static bool
+pspModelReleased(int32 id)
+{
+	CStreamingInfo &si = CStreaming::ms_aInfoForModel[id];
+	return si.m_loadState == STREAMSTATE_LOADED &&
+	       (si.m_flags & (STREAMFLAGS_SCRIPTOWNED | STREAMFLAGS_DONT_REMOVE)) == 0 &&
+	       CModelInfo::GetModelInfo(id)->GetNumRefs() == 0;
+}
+
+// The refill after a cutscene (pspCutsceneCleared): the cutscene's
+// characters and objects the script let go of are unloaded (they'd go last
+// otherwise: let go of, they count as just used), then the reserve is taken
+// back; with no 512 KB piece yet, unused models go a batch a frame (LODs
+// first) and it's tried again, for up to 5 s.
+static void
+pspReserveRefillStep(void)
+{
+	if(memState.refillUntil == 0)
+		return;
+	char b[200];
+	const char *cut = CCutsceneMgr::GetCutsceneName();
+	if(emergencyReserve){
+		memState.refillUntil = 0;
+		return;
+	}
+	int n = 0;
+	for(int32 id = MI_SPECIAL01; id <= MI_SPECIAL21; id++)
+		if(pspModelReleased(id)){
+			int32 txd = CModelInfo::GetModelInfo(id)->GetTxdSlot();
+			CStreaming::RemoveModel(id);
+			n++;
+			// its textures too, when nothing else has them
+			int32 tid = txd + STREAM_OFFSET_TXD;
+			CStreamingInfo &ti = CStreaming::ms_aInfoForModel[tid];
+			if(txd >= 0 && ti.m_loadState == STREAMSTATE_LOADED && CTxdStore::GetNumRefs(txd) == 0 &&
+			   !CStreaming::IsTxdUsedByRequestedModels(txd) &&
+			   (ti.m_flags & (STREAMFLAGS_SCRIPTOWNED | STREAMFLAGS_DONT_REMOVE)) == 0)
+				CStreaming::RemoveModel(tid);
+		}
+	for(int32 id = MI_CUTOBJ01; id <= MI_CUTOBJ05; id++)
+		if(pspModelReleased(id)){
+			CStreaming::RemoveModel(id);
+			n++;
+		}
+	emergencyReserve = __real_malloc(RESERVE_SIZE);
+	if(emergencyReserve == nil){
+		// no 512 KB piece yet: a batch of unused models, then try again
+		int k = 0;
+		while(k < 32 && CStreaming::RemoveModelForMemory())
+			k++;
+		n += k;
+		if(k > 0)
+			emergencyReserve = __real_malloc(RESERVE_SIZE);
+		memState.refillUnloaded += n;
+		if(emergencyReserve == nil){
+			if(k == 0 || CTimer::GetTimeInMillisecondsPauseMode() > memState.refillUntil){
+				snprintf(b, sizeof(b), "memory: emergency reserve not refilled after %s: no %d KB piece (largest %d KB, %d KB free), %d models unloaded\n",
+					cut, RESERVE_SIZE/1024, pspLargestFreeKB(1024), pspFreeHeapKB(), memState.refillUnloaded);
+				pspLog(b);
+				memState.refillUntil = 0;
+			}
+			return;
+		}
+	}else
+		memState.refillUnloaded += n;
+	snprintf(b, sizeof(b), "memory: emergency reserve refilled after %s: %d KB (%d models unloaded), %d KB free, largest piece %d KB\n",
+		cut, RESERVE_SIZE/1024, memState.refillUnloaded, pspFreeHeapKB(), pspLargestFreeKB(1024));
+	pspLog(b);
+	memState.refillUntil = 0;
+}
+
+static void
 memoryMaintenance(void)
 {
 #ifdef N3DS
@@ -1981,8 +2083,15 @@ memoryMaintenance(void)
 		}
 #endif
 	}
-	if(emergencyReserve == nil)
+	pspReserveRefillStep();	// after a cutscene used it (pspCutsceneCleared)
+	if(emergencyReserve == nil){
 		emergencyReserve = __real_malloc(RESERVE_SIZE);
+		if(emergencyReserve){
+			char b[96];
+			snprintf(b, sizeof(b), "memory: emergency reserve refilled (%d KB), %d KB free\n", RESERVE_SIZE/1024, pspFreeHeapKB());
+			pspLog(b);
+		}
+	}
 }
 void
 psPrintMemory(const char *where)

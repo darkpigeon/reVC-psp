@@ -432,8 +432,10 @@ CCutsceneMgr::DeleteCutsceneData(void)
 {
 	if (!ms_loaded) return;
 #ifdef PSP
-	// CLEAR_CUTSCENE (or a restart): back to the draw distance of psp_settings
+	// CLEAR_CUTSCENE (or a restart): back to the draw distance of psp_settings,
+	// and the emergency reserve taken back if the cutscene used it
 	pspCutsceneDrawDistance(false);
+	pspCutsceneCleared();
 #endif
 	CTimer::Suspend();
 
