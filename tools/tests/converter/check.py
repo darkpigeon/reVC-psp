@@ -142,7 +142,7 @@ for name in src:
             fa, fb = os.path.join(out, '..', 'a.dff'), os.path.join(out, '..', 'b.dff')
             open(fa, 'wb').write(a.rstrip(b'\0')); open(fb, 'wb').write(b)
             r = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), 'checkdff.py'), fa, fb], capture_output=True, text=True)
-            expect(r.returncode == 0 and '2 geometries converted, 2 kept' in r.stdout, 'gta3.img ' + name + ': ' + r.stdout.strip())
+            expect(r.returncode == 0 and '4 geometries converted, 1 kept' in r.stdout, 'gta3.img ' + name + ': ' + r.stdout.strip())
         else:
             expect(a == b, 'gta3.img ' + name + ' changed (models left as they were)')
     elif name.endswith('.ifp'):
@@ -156,7 +156,7 @@ lb = open(os.path.join(out, 'models/generic/arrow.DFF'), 'rb').read()
 if native:
     r = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), 'checkdff.py'),
                         os.path.join(game, 'models/generic/arrow.DFF'), os.path.join(out, 'models/generic/arrow.DFF')], capture_output=True, text=True)
-    expect(r.returncode == 0 and '2 geometries converted, 2 kept' in r.stdout, 'loose arrow.DFF: ' + r.stdout.strip())
+    expect(r.returncode == 0 and '4 geometries converted, 1 kept' in r.stdout, 'loose arrow.DFF: ' + r.stdout.strip())
 else:
     expect(la == lb, 'loose arrow.DFF changed (models left as they were)')
 
@@ -168,7 +168,7 @@ def check_archived_dff(a, b, what):
         fa, fb = os.path.join(out, '..', 'a.dff'), os.path.join(out, '..', 'b.dff')
         open(fa, 'wb').write(a.rstrip(b'\0')); open(fb, 'wb').write(b)
         r = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), 'checkdff.py'), fa, fb], capture_output=True, text=True)
-        expect(r.returncode == 0 and '2 geometries converted, 2 kept' in r.stdout, what + ': ' + r.stdout.strip())
+        expect(r.returncode == 0 and '4 geometries converted, 1 kept' in r.stdout, what + ': ' + r.stdout.strip())
     else:
         expect(a == b, what + ' changed (models left as they were)')
 check_archived_dff(cs['CSPROP.DFF'], cd['CSPROP.DFF'], 'cuts.img CSPROP.DFF')

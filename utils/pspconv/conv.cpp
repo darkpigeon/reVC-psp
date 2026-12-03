@@ -663,8 +663,8 @@ run(const Options &opt, Listener &listener)
 		job.say("textures: %d converted, %d failed", gNumConverted, gNumFailed);
 		if(opt.nativeModels){
 			const modelconv::Stats &m = job.models;
-			job.say("models: %d of %d parts made ready for the PSP's GE (%.1f MB -> %.1f MB); %d skinned and %d others left as they were",
-				m.converted, m.geometries, m.geometryBytesIn/1048576.0, m.geometryBytesOut/1048576.0, m.skinned, m.otherKept);
+			job.say("models: %d of %d parts made ready for the PSP's GE, %d of them skinned (people) (%.1f MB -> %.1f MB); %d skinned and %d others left as they were",
+				m.converted, m.geometries, m.skinnedConverted, m.geometryBytesIn/1048576.0, m.geometryBytesOut/1048576.0, m.skinned, m.otherKept);
 			if(job.modelFilesFailed)
 				job.say("  %d model files couldn't be read and were copied as they were:", job.modelFilesFailed);
 			for(auto &f : job.modelFailures)

@@ -2853,8 +2853,9 @@ psCameraShowRaster(RwCamera *camera)
 			static uint32 lastNative = ~0u;
 			if(rp::nativeStats[0] + rp::nativeStats[2] != lastNative){
 				lastNative = rp::nativeStats[0] + rp::nativeStats[2];
-				debug("MODELS ready for the GE: %u loaded (%u KB), %u couldn't be (convert the game data again)\n",
-					(unsigned)rp::nativeStats[0], (unsigned)(rp::nativeStats[1]/1024), (unsigned)rp::nativeStats[2]);
+				debug("MODELS ready for the GE: %u loaded (%u KB), %u of them skinned (%u KB), %u couldn't be (convert the game data again)\n",
+					(unsigned)rp::nativeStats[0], (unsigned)(rp::nativeStats[1]/1024),
+					(unsigned)rp::nativeSkinStats[0], (unsigned)(rp::nativeSkinStats[1]/1024), (unsigned)rp::nativeStats[2]);
 			}
 #endif
 			static uint32 lastShared = ~0u;

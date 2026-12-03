@@ -81,6 +81,145 @@ def read_pc(d, p, s):
     g['mesh'] = (mflags, nmesh, tot, meshes)
     return g
 
+def pc_skin(d, c, nv):
+    t, p, s, v = c
+    nb, nu, mw = d[p], d[p + 1], d[p + 2]
+    q = p + 4 + nu
+    used = d[p + 4:p + 4 + nu]
+    idx = [d[q + 4 * i:q + 4 * i + 4] for i in range(nv)]; q += 4 * nv
+    w = [struct.unpack_from('<4f', d, q + 16 * i) for i in range(nv)]; q += 16 * nv
+    inv = d[q:q + 64 * nb]
+    return nb, nu, mw, used, idx, w, inv
+
+def triangles(mesh_flags, idx):
+    # the triangles the GE draws, in order (strips: degenerates skipped)
+    out = []
+    if mesh_flags == 1:
+        for i in range(len(idx) - 2):
+            a, b, c = idx[i], idx[i + 1], idx[i + 2]
+            if a == b or b == c or a == c:
+                continue
+            out.append((b, a, c) if i & 1 else (a, b, c))
+    else:
+        out = [tuple(idx[i:i + 3]) for i in range(0, len(idx) - 2, 3)]
+    return out
+
+def check_skinned(A, b, q, end, B, w, expect, worst):
+    # NativeSkinHead, meshes, batches, indices, vertices (pspmodel.h)
+    nm, nbt, ib, vb, ntv = struct.unpack_from('<5I', b, q); q += 20
+    cpos, cuv, n16 = struct.unpack_from('<3B', b, q); q += 4
+    step, cx, cy, cz, uo0, uo1, ur0, ur1 = struct.unpack_from('<8f', b, q); q += 32
+    meshes = [struct.unpack_from('<4I', b, q + 16 * i) for i in range(nm)]; q += 16 * nm
+    batches = []
+    for i in range(nbt):
+        bones = b[q:q + 8]
+        nbones, vt, voff, ioff, nidx = struct.unpack_from('<5I', b, q + 8)
+        batches.append((bones, nbones, vt, voff, ioff, nidx)); q += 28
+    ibuf = b[q:q + ib]; q += ib
+    vbuf = b[q:q + vb]; q += vb
+    expect(q == end and ib % 4 == 0 and vb % 4 == 0, w + 'skinned sizes')
+    sk = find(A['ext'], 0x116)
+    nb, nu, mw, used, sidx, sw, inv = pc_skin(A['raw'], sk, A['nv'])
+    # the new skin chunk: platform, counts, used bones, the same matrices
+    bs = find(B['ext'], 0x116)
+    st = chunks(B['raw'], bs[1], bs[1] + bs[2])[0]
+    plat2, b0, b1, b2 = struct.unpack_from('<I3B', B['raw'], st[1])
+    up = (b1 + 3) // 4 * 4
+    expect(plat2 == 10 and (b0, b1, b2) == (nb, nu, mw) and B['raw'][st[1] + 8:st[1] + 8 + b1] == used and
+           B['raw'][st[1] + 8 + up:st[1] + 8 + up + 64 * nb] == inv and st[2] == 8 + up + 64 * nb, w + 'skin chunk')
+    scale = step * 32768 if cpos else 1.0
+    ma = A['mesh']
+    ntri_total = 0
+    vdecoded = 0
+    for mi, (mat, first, count, valpha) in enumerate(meshes):
+        expect(mat == ma[3][mi][1], w + 'mesh %d material' % mi)
+        want = triangles(ma[0], ma[3][mi][2])
+        got = []
+        alpha = False
+        for bi in range(first, first + count):
+            bones, nbones, vt, voff, ioff, nidx = batches[bi]
+            expect(1 <= nbones <= 8 and ((vt >> 14) & 7) + 1 == nbones, w + 'batch %d weights' % bi)
+            expect((vt >> 11 & 3) == 1, w + 'batch %d 8 bit indices' % bi)
+            expect((vt >> 7 & 3) == (2 if cpos else 3) and (vt & 3) == ((2 if cuv else 3) if A['nts'] else 0), w + 'batch %d formats' % bi)
+            expect((vt >> 5 & 3) == ((2 if n16 else 1) if A['flags'] & NORMALS else 0), w + 'batch %d normal format' % bi)
+            # the layout the GE works out from the vertex type
+            off = nbones; big = 1; offUV = offC = offN = -1
+            if vt & 3:
+                sz = 2 if (vt & 3) == 2 else 4; off = (off + sz - 1) // sz * sz; offUV = off; off += 2 * sz; big = max(big, sz)
+            if (vt >> 2 & 7) == 7:
+                off = (off + 3) // 4 * 4; offC = off; off += 4; big = 4
+            if (vt >> 5 & 3) == 1:
+                offN = off; off += 3
+            elif (vt >> 5 & 3) == 2:
+                off = (off + 1) // 2 * 2; offN = off; off += 6; big = max(big, 2)
+            psz = 2 if (vt >> 7 & 3) == 2 else 4
+            off = (off + psz - 1) // psz * psz; offP = off; off += 3 * psz; big = max(big, psz)
+            stride = (off + big - 1) // big * big
+            loc = list(ibuf[ioff:ioff + nidx])
+            expect(nidx % 3 == 0 and max(loc) < 256, w + 'batch %d indices' % bi)
+            nverts = max(loc) + 1
+            expect(voff % 4 == 0 and voff + nverts * stride <= vb, w + 'batch %d vertices' % bi)
+            vdecoded += nverts
+            def vert(li):
+                v = vbuf[voff + li * stride:voff + (li + 1) * stride]
+                wts = {}
+                tot = 0
+                for k in range(nbones):
+                    if v[k]:
+                        wts[bones[k]] = wts.get(bones[k], 0) + v[k] / 128.0; tot += v[k]
+                expect(tot == 128, w + 'batch %d weights add up to %d' % (bi, tot))
+                if cpos:
+                    p = tuple(c + qv * step for c, qv in zip((cx, cy, cz), struct.unpack_from('<3h', v, offP)))
+                else:
+                    p = struct.unpack_from('<3f', v, offP)
+                d = {'p': p, 'w': wts}
+                if offUV >= 0:
+                    if cuv:
+                        qu, qv = struct.unpack_from('<2H', v, offUV)
+                        d['uv'] = (uo0 + qu / 32767.0 * ur0, uo1 + qv / 32767.0 * ur1)
+                    else:
+                        d['uv'] = struct.unpack_from('<2f', v, offUV)
+                if offC >= 0:
+                    d['c'] = v[offC:offC + 4]
+                if offN >= 0:
+                    if n16:
+                        d['n'] = tuple(x / 32767.0 * scale for x in struct.unpack_from('<3h', v, offN))
+                    else:
+                        d['n'] = tuple(x / 127.0 * scale for x in struct.unpack_from('<3b', v, offN))
+                return d
+            for t in range(0, nidx, 3):
+                got.append(tuple(vert(li) for li in loc[t:t + 3]))
+        expect(len(got) == len(want), w + 'mesh %d: %d triangles, wanted %d' % (mi, len(got), len(want)))
+        ntri_total += len(got)
+        for ti, (gt, wt) in enumerate(zip(got, want)):
+            for gv, ov in zip(gt, wt):
+                e = max(abs(x - y) for x, y in zip(gv['p'], A['pos'][ov]))
+                worst[0] = max(worst[0], e)
+                expect(e <= (step * 0.5001 + 1e-6 if cpos else 0), w + 'tri %d position off by %g' % (ti, e))
+                if 'uv' in gv:
+                    e = max(abs(x - y) for x, y in zip(gv['uv'], A['uv'][ov]))
+                    worst[1] = max(worst[1], e)
+                    expect(e <= (max(ur0, ur1) / 32767.0 * 0.5001 + 1e-6 if cuv else 0), w + 'tri %d UV off by %g' % (ti, e))
+                if 'c' in gv:
+                    expect(gv['c'] == A['col'][ov], w + 'tri %d colour' % ti)
+                    alpha = alpha or gv['c'][3] != 255
+                if 'n' in gv:
+                    e = max(abs(x - y) for x, y in zip(gv['n'], A['nrm'][ov]))
+                    worst[2] = max(worst[2], e)
+                    expect(e <= scale * (1.0 / 32767 if n16 else 1.0 / 127) * 1.01 + 1e-6, w + 'tri %d normal off by %g' % (ti, e))
+                # the weights: the PC's, added up per bone and made to add up to 1
+                ws, ib4 = sw[ov], sidx[ov]
+                tot = sum(x for x in ws if x > 0) or 1
+                pcw = {}
+                for k in range(4):
+                    if ws[k] > 0:
+                        pcw[ib4[k]] = pcw.get(ib4[k], 0) + ws[k] / tot
+                e = max(abs(gv['w'].get(k, 0) - pcw.get(k, 0)) for k in set(pcw) | set(gv['w']))
+                worst[3] = max(worst[3], e)
+                expect(e <= 3.0 / 128, w + 'tri %d weights off by %g' % (ti, e))
+        expect(bool(valpha) == alpha or not got, w + 'mesh %d vertex alpha' % mi)
+    return ntri_total, vdecoded
+
 def main(orig_path, conv_path):
     a, b = open(orig_path, 'rb').read(), open(conv_path, 'rb').read()
     ga, ra = geometries(a)
@@ -91,8 +230,10 @@ def main(orig_path, conv_path):
     expect(ra == rb, 'chunks other than the geometries changed')
     expect(len(ga) == len(gb), 'geometry count %d -> %d' % (len(ga), len(gb)))
     conv = kept = 0
+    skinned_info = []
     for gi, ((pa, sa), (pb, sb)) in enumerate(zip(ga, gb)):
         A, B = read_pc(a, pa, sa), read_pc(b, pb, sb)
+        A['raw'], B['raw'] = a, b
         if not B['flags'] & NATIVE:
             expect(a[pa:pa + sa] == b[pb:pb + sb], 'geometry %d kept but changed' % gi)
             kept += 1; continue
@@ -101,8 +242,9 @@ def main(orig_path, conv_path):
         expect(B['flags'] == A['flags'] | NATIVE and B['nv'] == A['nv'] and B['nmt'] == A['nmt'], w + 'struct counts/flags')
         expect(B['spheres'] == A['spheres'], w + 'bounding spheres')
         expect(B['matlist'] == A['matlist'], w + 'material list changed')
-        other_a = [a[p - 12:p + s] for t, p, s, v in A['ext'] if t not in (0x50E, 0x253F2F9)]
-        other_b = [b[p - 12:p + s] for t, p, s, v in B['ext'] if t not in (0x50E, 0x510)]
+        other_a = [a[p - 12:p + s] for t, p, s, v in A['ext'] if t not in (0x50E, 0x253F2F9, 0x116)]
+        other_b = [b[p - 12:p + s] for t, p, s, v in B['ext'] if t not in (0x50E, 0x510, 0x116)]
+        expect((find(A['ext'], 0x116) is None) == (find(B['ext'], 0x116) is None), w + 'skin chunk')
         expect(other_a == other_b, w + 'other extension chunks changed')
         ma, mb = A['mesh'], B['mesh']
         expect(ma[:3] == mb[:3] and [(n, m) for n, m, _ in ma[3]] == [(n, m) for n, m, _ in mb[3]], w + 'mesh list')
@@ -110,6 +252,12 @@ def main(orig_path, conv_path):
         st = chunks(b, nd[1], nd[1] + nd[2])[0]
         q = st[1]
         plat, ver = struct.unpack_from('<II', b, q); q += 8
+        if find(A['ext'], 0x116):
+            expect(plat == 10 and ver == 2, w + 'platform/version (skinned)')
+            worst = [0, 0, 0, 0]
+            nt, nvd = check_skinned(A, b, q, st[1] + st[2], B, w, expect, worst)
+            skinned_info.append('%d triangles, %d->%d vertices, worst pos %.4g uv %.4g normal %.4g weight %.4g' % (nt, A['nv'], nvd, *worst))
+            continue
         prim, vtype, stride, nv, ni, nm = struct.unpack_from('<6I', b, q); q += 24
         offUV, offCol, offNrm, offPos, cpos, cuv = struct.unpack_from('<4b2B', b, q); q += 8
         step, cx, cy, cz, uo0, uo1, ur0, ur1 = struct.unpack_from('<8f', b, q); q += 32
@@ -167,6 +315,8 @@ def main(orig_path, conv_path):
     print('%s: %d -> %d bytes (%d%%), %d geometries converted, %d kept%s' % (
         conv_path.split('/')[-1], len(a), len(b), 100 * len(b) // max(len(a), 1), conv, kept,
         '' if bad else ', all checks passed'))
+    for x in skinned_info:
+        print('  skinned: ' + x)
     for x in bad[:20]:
         print('  FAIL ' + x)
     return 1 if bad else 0

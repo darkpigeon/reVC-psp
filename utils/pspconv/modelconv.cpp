@@ -12,6 +12,8 @@
 #include "modelconv.h"
 
 #include <string.h>
+#include <math.h>
+#include <map>
 #include <stdexcept>
 
 #include <rw.h>
@@ -157,6 +159,396 @@ makeNative(Geometry *geo, Bytes &payload)
 	return nullptr;
 }
 
+// ---- skinned models ----
+
+// the PC skin chunk (librw's readSkin, without the plugin)
+struct PcSkin {
+	int numBones = 0, numUsedBones = 0, maxWeights = 0;
+	std::vector<uint8_t> used, idx;	// idx: 4 per vertex
+	std::vector<float> w;	// 4 per vertex
+	std::vector<float> inv;	// 16 per bone
+};
+
+bool
+readPcSkin(const Chunk &c, int32 numVertices, PcSkin &sk)
+{
+	const uint8_t *p = c.data, *end = c.data + c.size;
+	if(c.size < 4) return false;
+	sk.numBones = p[0];
+	sk.numUsedBones = p[1];
+	sk.maxWeights = p[2];
+	bool oldFormat = p[1] == 0;
+	p += 4;
+	size_t need = (oldFormat ? 0 : sk.numUsedBones) + (size_t)numVertices*20 + (size_t)sk.numBones*(oldFormat ? 68 : 64);
+	if((size_t)(end - p) < need) return false;
+	if(!oldFormat){
+		sk.used.assign(p, p + sk.numUsedBones);
+		p += sk.numUsedBones;
+	}
+	sk.idx.assign(p, p + (size_t)numVertices*4);
+	p += (size_t)numVertices*4;
+	sk.w.resize((size_t)numVertices*4);
+	memcpy(sk.w.data(), p, (size_t)numVertices*16);
+	p += (size_t)numVertices*16;
+	sk.inv.resize((size_t)sk.numBones*16);
+	for(int i = 0; i < sk.numBones; i++){
+		if(oldFormat) p += 4;	// (0xdeaddead)
+		memcpy(&sk.inv[i*16], p, 64);
+		p += 64;
+	}
+	if(oldFormat)
+		sk.numUsedBones = 0;
+	for(int v = 0; v < numVertices; v++)
+		for(int k = 0; k < 4; k++)
+			if(sk.w[v*4+k] > 0.0f && sk.idx[v*4+k] >= sk.numBones)
+				return false;
+	return true;
+}
+
+struct SkinBatchOut {
+	uint8 bones[8];
+	uint32 numBones = 0;
+	std::vector<int32> verts;	// the model's (merged) vertices, in the order of the batch
+	std::vector<uint8_t> idx;	// local, 8 bit
+};
+
+// The skin pipeline's batches (psppipe.cpp, skinBuild), made here with
+// merged vertices and at most 256 vertices a batch (8 bit indices).
+const char*
+makeNativeSkinned(Geometry *geo, PcSkin &sk, Bytes &payload, Bytes &skinChunk, uint32 libid)
+{
+	if(geo->numMorphTargets != 1) return "several morph targets";
+	if(geo->numVertices <= 0 || geo->meshHeader == nil || geo->meshHeader->numMeshes == 0) return "empty";
+	V3d *pos = geo->morphTargets[0].vertices;
+	V3d *nrm = geo->morphTargets[0].normals;
+	if(pos == nil) return "no vertices";
+	bool normals = (geo->flags & Geometry::NORMALS) != 0;
+	bool prelit = (geo->flags & Geometry::PRELIT) != 0;
+	bool textured = geo->numTexCoordSets > 0;
+	if(normals && nrm == nil) return "normals missing";
+	if(prelit && geo->colors == nil) return "colours missing";
+	if(textured && geo->texCoords[0] == nil) return "UVs missing";
+	if(geo->numVertices > 65535) return "too many vertices";
+	int32 nv = geo->numVertices;
+	MeshHeader *mh = geo->meshHeader;
+
+	// the weights add up to 1 (the game does that at load, ClumpModelInfo)
+	for(int32 v = 0; v < nv; v++){
+		float *w = &sk.w[v*4];
+		float sum = w[0] + w[1] + w[2] + w[3];
+		if(sum > 0.0f)
+			for(int k = 0; k < 4; k++) w[k] /= sum;
+	}
+
+	// vertices the PC model has twice: one of them (as dca3)
+	std::vector<int32> canon(nv);
+	{
+		std::map<std::string, int32> seen;
+		for(int32 v = 0; v < nv; v++){
+			std::string key((const char*)&pos[v], 12);
+			if(normals) key.append((const char*)&nrm[v], 12);
+			if(textured) key.append((const char*)&geo->texCoords[0][v], 8);
+			if(prelit) key.append((const char*)&geo->colors[v], 4);
+			key.append((const char*)&sk.idx[v*4], 4);
+			key.append((const char*)&sk.w[v*4], 16);
+			auto it = seen.find(key);
+			if(it == seen.end()){
+				seen[key] = v;
+				canon[v] = v;
+			}else
+				canon[v] = it->second;
+		}
+	}
+
+	// compact positions: centre and a power of two scale s (16 bit steps of
+	// s/32768); the bones get it folded in, so the normals are stored
+	// divided by s, which needs s >= 1 (16 bit normals when s > 1)
+	psp::VertLayout base;
+	psp::chooseCompact(&base, geo, 0, false);	// (all off)
+	{
+		V3d mn = pos[0], mx = pos[0];
+		for(int32 i = 1; i < nv; i++){
+			if(pos[i].x < mn.x) mn.x = pos[i].x; if(pos[i].x > mx.x) mx.x = pos[i].x;
+			if(pos[i].y < mn.y) mn.y = pos[i].y; if(pos[i].y > mx.y) mx.y = pos[i].y;
+			if(pos[i].z < mn.z) mn.z = pos[i].z; if(pos[i].z > mx.z) mx.z = pos[i].z;
+		}
+		float32 ext = mx.x - mn.x;
+		if(mx.y - mn.y > ext) ext = mx.y - mn.y;
+		if(mx.z - mn.z > ext) ext = mx.z - mn.z;
+		ext *= 0.5f;
+		if(ext <= psp::POS_MAX_EXTENT){
+			float32 sc = normals ? 1.0f : 1.0f/1024.0f;
+			while(sc < ext*1.0001f) sc *= 2.0f;
+			base.compactPos = true;
+			base.posCenter.x = (mn.x + mx.x)*0.5f;
+			base.posCenter.y = (mn.y + mx.y)*0.5f;
+			base.posCenter.z = (mn.z + mx.z)*0.5f;
+			base.posStep = sc/32768.0f;
+			if(normals && sc > 1.0f){
+				base.normal16 = true;
+				base.normalScale = 1.0f/sc;
+			}
+		}
+		if(textured){
+			const TexCoords *tc = geo->texCoords[0];
+			float32 u0 = tc[0].u, u1 = tc[0].u, v0 = tc[0].v, v1 = tc[0].v;
+			for(int32 i = 1; i < nv; i++){
+				if(tc[i].u < u0) u0 = tc[i].u; if(tc[i].u > u1) u1 = tc[i].u;
+				if(tc[i].v < v0) v0 = tc[i].v; if(tc[i].v > v1) v1 = tc[i].v;
+			}
+			if(u1 - u0 <= psp::UV_MAX_RANGE && v1 - v0 <= psp::UV_MAX_RANGE){
+				base.compactUV = true;
+				base.uvOffset[0] = u0;
+				base.uvOffset[1] = v0;
+				base.uvRange[0] = u1 - u0 > 0.0f ? u1 - u0 : 1.0f;
+				base.uvRange[1] = v1 - v0 > 0.0f ? v1 - v0 : 1.0f;
+			}
+		}
+	}
+
+	auto vertexBones = [&](int32 v, uint8 *bones) {
+		int32 n = 0;
+		for(int32 k = 0; k < 4; k++)
+			if(sk.w[v*4+k] > 0.0f){
+				uint8 b = sk.idx[v*4+k];
+				int32 j;
+				for(j = 0; j < n; j++)
+					if(bones[j] == b) break;
+				if(j == n) bones[n++] = b;
+			}
+		return n;
+	};
+
+	// batches, mesh by mesh (the same choices as skinBuild: bones keep the
+	// GE slot they had in the batch before, so fewer are uploaded)
+	std::vector<SkinBatchOut> batches;
+	std::vector<psp::NativeSkinMesh> meshes(mh->numMeshes);
+	uint8 prevBones[8];
+	memset(prevBones, 0xFF, 8);
+	std::vector<int32> remap(nv, -1);
+	bool strip = mh->flags == MeshHeader::TRISTRIP;
+	Mesh *mesh = mh->getMeshes();
+	for(uint32 mi = 0; mi < mh->numMeshes; mi++){
+		Mesh *ms = &mesh[mi];
+		int32 mat = geo->matList.findIndex(ms->material);
+		if(mat < 0) return "a mesh without its material";
+		psp::NativeSkinMesh &m = meshes[mi];
+		m.matIndex = mat;
+		m.firstBatch = batches.size();
+		m.numBatches = 0;
+		m.vertexAlpha = 0;
+		SkinBatchOut *b = nullptr;
+		int32 batchUsed = 0;
+		for(uint32 i = 0; i+2 < ms->numIndices; i += strip ? 1 : 3){
+			uint32 ia = ms->indices[i], ib = ms->indices[i+1], ic = ms->indices[i+2];
+			if(ia >= (uint32)nv || ib >= (uint32)nv || ic >= (uint32)nv) return "an index past the vertices";
+			int32 tri[3];
+			if(strip){
+				if(ia == ib || ib == ic || ia == ic)
+					continue;
+				if(i & 1){ tri[0] = ib; tri[1] = ia; tri[2] = ic; }
+				else{ tri[0] = ia; tri[1] = ib; tri[2] = ic; }
+			}else{
+				tri[0] = ia; tri[1] = ib; tri[2] = ic;
+			}
+			for(int k = 0; k < 3; k++)
+				tri[k] = canon[tri[k]];
+			uint8 tb[12];
+			int32 ntb = 0;
+			for(int32 k = 0; k < 3; k++){
+				uint8 vb[4];
+				int32 nvb = vertexBones(tri[k], vb);
+				for(int32 j = 0; j < nvb; j++){
+					int32 q;
+					for(q = 0; q < ntb; q++)
+						if(tb[q] == vb[j]) break;
+					if(q == ntb) tb[ntb++] = vb[j];
+				}
+			}
+			if(ntb > 8) ntb = 8;	// (pathological: extra influences dropped)
+			bool fits = false;
+			if(b){
+				int32 need = 0;
+				for(int32 j = 0; j < ntb; j++){
+					uint32 q;
+					for(q = 0; q < 8; q++)
+						if(b->bones[q] == tb[j]) break;
+					if(q == 8) need++;
+				}
+				int32 newVerts = 0;
+				for(int32 k = 0; k < 3; k++)
+					if(remap[tri[k]] < 0 &&
+					   (k == 0 || tri[k] != tri[0]) && (k < 2 || tri[k] != tri[1]))
+						newVerts++;
+				fits = batchUsed + need <= 8 && b->verts.size() + newVerts <= 256;
+			}
+			if(!fits){
+				if(b)
+					memcpy(prevBones, b->bones, 8);
+				batches.emplace_back();
+				b = &batches.back();
+				memset(b->bones, 0xFF, 8);
+				m.numBatches++;
+				batchUsed = 0;
+				std::fill(remap.begin(), remap.end(), -1);
+			}
+			for(int32 j = 0; j < ntb; j++){
+				uint32 q;
+				for(q = 0; q < 8; q++)
+					if(b->bones[q] == tb[j]) break;
+				if(q < 8 || batchUsed >= 8)
+					continue;
+				int32 slot = -1;
+				for(int32 r = 0; r < 8; r++)
+					if(prevBones[r] == tb[j] && b->bones[r] == 0xFF){ slot = r; break; }
+				if(slot < 0)
+					for(int32 r = 0; r < 8; r++)
+						if(b->bones[r] == 0xFF && prevBones[r] == 0xFF){ slot = r; break; }
+				if(slot < 0)
+					for(int32 r = 0; r < 8; r++){
+						if(b->bones[r] != 0xFF) continue;
+						bool wanted = false;
+						for(int32 t = 0; t < ntb; t++)
+							if(prevBones[r] == tb[t]) wanted = true;
+						if(!wanted){ slot = r; break; }
+					}
+				if(slot < 0)
+					for(int32 r = 0; r < 8; r++)
+						if(b->bones[r] == 0xFF){ slot = r; break; }
+				b->bones[slot] = tb[j];
+				batchUsed++;
+				if((uint32)slot + 1 > b->numBones)
+					b->numBones = slot + 1;
+			}
+			for(int32 k = 0; k < 3; k++){
+				int32 v = tri[k];
+				if(remap[v] < 0){
+					remap[v] = b->verts.size();
+					b->verts.push_back(v);
+					if(prelit && geo->colors[v].alpha != 0xFF)
+						m.vertexAlpha = 1;
+				}
+				b->idx.push_back((uint8_t)remap[v]);
+			}
+		}
+		if(b)
+			memcpy(prevBones, b->bones, 8);
+	}
+	if(batches.empty()) return "no triangles";
+
+	// the buffers
+	Bytes idxBuf, vtxBuf;
+	std::vector<psp::NativeSkinBatch> nbs(batches.size());
+	uint32 totalVerts = 0;
+	for(size_t bi = 0; bi < batches.size(); bi++){
+		SkinBatchOut &b = batches[bi];
+		psp::NativeSkinBatch &nb = nbs[bi];
+		memcpy(nb.bones, b.bones, 8);
+		if(b.numBones == 0){	// (no influences at all: one slot, bone 0)
+			b.numBones = 1;
+			nb.bones[0] = b.bones[0] = 0;
+		}
+		nb.numBones = b.numBones;
+		psp::VertLayout l = base;
+		psp::buildLayout(&l, geo, b.numBones);
+		nb.vertexType = l.vtype | GU_INDEX_8BIT;
+		if(psp::skinVertexSize(nb.vertexType) != l.stride) return "vertex size mismatch";
+		nb.indexOffset = idxBuf.size();
+		nb.numIndices = b.idx.size();
+		putBytes(idxBuf, b.idx.data(), b.idx.size());
+		if(idxBuf.size() & 1) idxBuf.push_back(0);
+		while(vtxBuf.size() & 3) vtxBuf.push_back(0);
+		nb.vertexOffset = vtxBuf.size();
+		size_t at = vtxBuf.size();
+		vtxBuf.resize(at + b.verts.size()*l.stride, 0);
+		for(size_t i = 0; i < b.verts.size(); i++){
+			int32 v = b.verts[i];
+			uint8 *dst = &vtxBuf[at + i*l.stride];
+			psp::encodeVertex(dst, &l, &pos[v], textured ? &geo->texCoords[0][v] : nil,
+				prelit ? &geo->colors[v] : nil, normals ? &nrm[v] : nil);
+			// weights into the batch's slots, 0x80 = 1.0 (as skinBuild)
+			float wsum = 0.0f;
+			float w8[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+			for(int32 q = 0; q < 4; q++){
+				float w = sk.w[v*4+q];
+				if(w <= 0.0f) continue;
+				uint8 bone = sk.idx[v*4+q];
+				for(uint32 s = 0; s < b.numBones; s++)
+					if(b.bones[s] == bone){
+						w8[s] += w;
+						wsum += w;
+						break;
+					}
+			}
+			if(wsum <= 0.0f){
+				int32 q0 = 0;
+				while(q0 < 7 && b.bones[q0] == 0xFF) q0++;
+				w8[q0] = 1.0f; wsum = 1.0f;
+			}
+			int32 total = 0;
+			for(uint32 q = 0; q < b.numBones; q++){
+				int32 iw = (int32)(w8[q]/wsum*128.0f + 0.5f);
+				dst[l.offWeights+q] = iw;
+				total += iw;
+			}
+			if(total != 128){
+				uint32 best = 0;
+				for(uint32 q = 1; q < b.numBones; q++)
+					if(dst[l.offWeights+q] > dst[l.offWeights+best]) best = q;
+				dst[l.offWeights+best] += 128 - total;
+			}
+		}
+		totalVerts += b.verts.size();
+	}
+	while(idxBuf.size() & 3) idxBuf.push_back(0);
+	while(vtxBuf.size() & 3) vtxBuf.push_back(0);
+
+	psp::NativeSkinHead h;
+	memset(&h, 0, sizeof(h));
+	h.numMeshes = mh->numMeshes;
+	h.numBatches = batches.size();
+	h.indexBytes = idxBuf.size();
+	h.vertexBytes = vtxBuf.size();
+	h.numVertices = totalVerts;
+	h.compactPos = base.compactPos;
+	h.compactUV = base.compactUV;
+	h.normal16 = base.normal16;
+	h.posStep = base.posStep;
+	h.posCenter[0] = base.posCenter.x;
+	h.posCenter[1] = base.posCenter.y;
+	h.posCenter[2] = base.posCenter.z;
+	h.uvOffset[0] = base.uvOffset[0];
+	h.uvOffset[1] = base.uvOffset[1];
+	h.uvRange[0] = base.uvRange[0];
+	h.uvRange[1] = base.uvRange[1];
+
+	payload.clear();
+	put32(payload, PLATFORM_PSP);
+	put32(payload, psp::NATIVE_SKIN_VERSION);
+	putBytes(payload, &h, sizeof(h));
+	putBytes(payload, meshes.data(), meshes.size()*sizeof(psp::NativeSkinMesh));
+	putBytes(payload, nbs.data(), nbs.size()*sizeof(psp::NativeSkinBatch));
+	putBytes(payload, idxBuf.data(), idxBuf.size());
+	putBytes(payload, vtxBuf.data(), vtxBuf.size());
+	if(payload.size() != psp::nativeSkinSize(&h)) return "size mismatch";
+
+	// the skin chunk: the bones only
+	Bytes body;
+	put32(body, PLATFORM_PSP);
+	body.push_back((uint8_t)sk.numBones);
+	body.push_back((uint8_t)sk.numUsedBones);
+	body.push_back((uint8_t)sk.maxWeights);
+	body.push_back(0);
+	putBytes(body, sk.used.data(), sk.used.size());
+	while(body.size() & 3) body.push_back(0);
+	putBytes(body, sk.inv.data(), sk.inv.size()*4);
+	skinChunk.clear();
+	putHeader(skinChunk, CH_SKIN, (uint32_t)(12 + body.size()), libid);
+	putHeader(skinChunk, CH_STRUCT, (uint32_t)body.size(), libid);
+	putBytes(skinChunk, body.data(), body.size());
+	return nullptr;
+}
+
 // one GEOMETRY chunk's contents -> the new chunk (header included)
 void
 convertGeometry(const Chunk &g, Bytes &out, Stats &st)
@@ -178,25 +570,32 @@ convertGeometry(const Chunk &g, Bytes &out, Stats &st)
 		return;
 	}
 	std::vector<Chunk> exts = children(ext->data, ext->size);
+	const Chunk *skinCh = nullptr;
 	for(auto &c : exts){
-		if(c.type == CH_SKIN){ keep(true); return; }
-		if(c.type == CH_NATIVEDATA){ keep(false); return; }	// (converted already)
+		if(c.type == CH_SKIN && !skinCh) skinCh = &c;
+		if(c.type == CH_NATIVEDATA){ keep(skinCh != nullptr); return; }	// (converted already)
 	}
 	uint32_t flags = rd32(str->data);
-	if(flags & Geometry::NATIVE){ keep(false); return; }
+	if(flags & Geometry::NATIVE){ keep(skinCh != nullptr); return; }
 
 	// read it with librw, as the PSP does
 	StreamMemory ms;
 	ms.open((uint8*)g.data, g.size);
 	Geometry *geo = Geometry::streamRead(&ms);
 	ms.close();
-	if(geo == nil){ keep(false); return; }
-	Bytes payload;
-	const char *why = makeNative(geo, payload);
+	if(geo == nil){ keep(skinCh != nullptr); return; }
+	Bytes payload, skinChunk;
+	const char *why;
+	if(skinCh){
+		PcSkin sk;
+		why = readPcSkin(*skinCh, geo->numVertices, sk) ?
+			makeNativeSkinned(geo, sk, payload, skinChunk, skinCh->libid) : "unreadable skin";
+	}else
+		why = makeNative(geo, payload);
 	int32 numMorph = geo->numMorphTargets;
 	if(why){
 		geo->destroy();
-		keep(false);
+		keep(skinCh != nullptr);
 		return;
 	}
 
@@ -232,6 +631,8 @@ convertGeometry(const Chunk &g, Bytes &out, Stats &st)
 			putBytes(e, m.data(), m.size());
 		}else if(c.type == CH_NIGHTCOLOURS){
 			// (dropped)
+		}else if(&c == skinCh){
+			putBytes(e, skinChunk.data(), skinChunk.size());
 		}else
 			putChunk(e, c);
 	}
@@ -249,6 +650,8 @@ convertGeometry(const Chunk &g, Bytes &out, Stats &st)
 	putHeader(out, CH_GEOMETRY, (uint32_t)body.size(), g.libid);
 	putBytes(out, body.data(), body.size());
 	st.converted++;
+	if(skinCh)
+		st.skinnedConverted++;
 	st.geometryBytesIn += 12 + g.size;
 	st.geometryBytesOut += 12 + body.size();
 }

@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -12,13 +13,16 @@ struct Mesh { uint16 *indices; uint32 numIndices; };
 struct MeshHeader { enum { TRISTRIP = 1 }; uint32 flags; uint32 numMeshes; Mesh *meshes; Mesh *getMeshes(void){ return meshes; } };
 struct Geometry { enum { PRELIT = 8 }; int32 numVertices; uint32 flags; RGBA *colors; MeshHeader *meshHeader; void *skin; };
 struct Skin { float *weights; uint8 *indices; static Skin *get(Geometry *g){ return (Skin*)g->skin; } };
-struct SkinBatch { uint8 bones[8]; uint32 numBones; uint32 vertexOffset; uint32 numVertices; };
+struct SkinBatch { uint8 bones[8]; uint32 numBones; uint32 vertexOffset; uint32 numVertices; uint32 vertexType; uint32 indexOffset; };
 struct InstanceData { uint32 firstBatch, numBatches, vertexAlpha, indexOffset, numIndex; };
-struct InstanceDataHeader { InstanceData *inst; uint32 numMeshes; uint16 *indexBuffer; uint8 *vertexBuffer; SkinBatch *batches; uint32 numBatches, totalNumIndex, totalNumVertex, primType; };
+struct InstanceDataHeader { InstanceData *inst; uint32 numMeshes; uint16 *indexBuffer; uint8 *vertexBuffer; SkinBatch *batches; uint32 numBatches, totalNumIndex, totalNumVertex, primType, vertexType; };
 struct VertLayout { uint32 stride; int32 offWeights; };
 static void makeLayout(VertLayout *l, Geometry*, int){ l->stride = 16; l->offWeights = 8; }
+static void layoutFor(VertLayout *l, Geometry *g, int n){ makeLayout(l, g, n); }
 static void applyLayout(InstanceDataHeader*, VertLayout*){}
 static void writeVertex(uint8 *dst, VertLayout*, Geometry*, int32 v){ memcpy(dst, &v, 4); dst[4] = v*7; }
+// (the old builder doesn't set vertexType and indexOffset: the fields before them)
+static bool sameBatches(const SkinBatch *a, const SkinBatch *b, uint32 n){ for(uint32 i = 0; i < n; i++) if(memcmp(&a[i], &b[i], offsetof(SkinBatch, vertexType))) return false; return true; }
 static void *instMalloc(uint32 n){ return malloc(n ? n : 1); }
 static void *instMalloc16(uint32 n){ return malloc(n + 16); }
 static void free16(void *p){ free(p); }
@@ -46,7 +50,7 @@ int main(void){
 		skinOld(&g, &h[0], 0); skinNew(&g, &h[1], 0);
 		bool ok = h[0].totalNumIndex == h[1].totalNumIndex && h[0].totalNumVertex == h[1].totalNumVertex && h[0].numBatches == h[1].numBatches && h[0].primType == h[1].primType;
 		if(ok) ok = !memcmp(h[0].indexBuffer, h[1].indexBuffer, h[0].totalNumIndex*2) && !memcmp(h[0].vertexBuffer, h[1].vertexBuffer, h[0].totalNumVertex*16)
-			&& !memcmp(h[0].batches, h[1].batches, h[0].numBatches*sizeof(SkinBatch)) && !memcmp(inst[0].data(), inst[1].data(), mh.numMeshes*sizeof(InstanceData));
+			&& sameBatches(h[0].batches, h[1].batches, h[0].numBatches) && !memcmp(inst[0].data(), inst[1].data(), mh.numMeshes*sizeof(InstanceData));
 		if(!ok){ printf("MISMATCH test %d: idx %u/%u verts %u/%u batches %u/%u\n", test, h[0].totalNumIndex, h[1].totalNumIndex, h[0].totalNumVertex, h[1].totalNumVertex, h[0].numBatches, h[1].numBatches); return 1; }
 	}
 	printf("3000 random skinned meshes: same buffers, batches and mesh ranges\n");

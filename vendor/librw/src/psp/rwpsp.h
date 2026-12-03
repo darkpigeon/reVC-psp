@@ -148,7 +148,9 @@ struct SkinBatch
 #endif
 	uint32 numBones;
 	uint32 vertexOffset;	// byte offset into vertex buffer
-	uint32 numVertices;
+	uint32 numVertices;	// (the index count once instanced)
+	uint32 vertexType;	// GU vertex type of this batch's draw (weights, index format)
+	uint32 indexOffset;	// byte offset into index buffer
 };
 
 struct InstanceDataHeader : rw::InstanceDataHeader
@@ -215,6 +217,8 @@ void initMatFX(void);
 void *destroyNativeData(void *object, int32, int32);
 Stream *readNativeData(Stream *stream, int32 len, void *object, int32, int32);	// models ready for the GE (pspmodel.h)
 extern uint32 nativeStats[3];
+Stream *readNativeSkin(Stream *stream, int32 len, void *object, int32 offset);	// their skin chunk (bones only)
+extern uint32 nativeSkinStats[2];	// skinned ones read, their bytes
 
 #ifdef RW_PSP
 

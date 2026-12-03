@@ -2063,9 +2063,12 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 	header->indexBuffer = o.idx;
 	header->vertexBuffer = o.verts;
 	header->batches = o.batches;
-	for(uint32 i = 0; i < numBatches; i++)
+	for(uint32 i = 0; i < numBatches; i++){
 		// reuse numVertices of the batch as index count, vertexOffset stays
 		header->batches[i].numVertices = o.batchIndexCount[i];
+		header->batches[i].vertexType = header->vertexType;
+		header->batches[i].indexOffset = o.batchIndexStart[i]*2;
+	}
 	header->numBatches = numBatches;
 	// index range of each mesh
 	InstanceData *inst = header->inst;
@@ -2131,6 +2134,22 @@ toGeMatrix(ScePspFMatrix4 *out, const Matrix *m)
 	out->w.x = m->pos.x;   out->w.y = m->pos.y;   out->w.z = m->pos.z;   out->w.w = 1.0f;
 }
 
+// a bone matrix with the decoding of compact positions folded in (as
+// setAtomicWorldMatrix does for the world matrix): model = centre + q*s
+static inline void
+foldCompact(Matrix *out, const Matrix *m, InstanceDataHeader *header)
+{
+	float32 s = header->posStep*32768.0f;
+	const V3d &c = header->posCenter;
+	*out = *m;
+	out->right = scale(m->right, s);
+	out->up = scale(m->up, s);
+	out->at = scale(m->at, s);
+	out->pos.x = m->pos.x + m->right.x*c.x + m->up.x*c.y + m->at.x*c.z;
+	out->pos.y = m->pos.y + m->right.y*c.x + m->up.y*c.y + m->at.y*c.z;
+	out->pos.z = m->pos.z + m->right.z*c.x + m->up.z*c.y + m->at.z*c.z;
+}
+
 void
 skinRenderCB(Atomic *atomic, InstanceDataHeader *header)
 {
@@ -2138,6 +2157,7 @@ skinRenderCB(Atomic *atomic, InstanceDataHeader *header)
 	uint32 flags = geo->flags;
 	Skin *skin = Skin::get(geo);
 	int32 lit = setupLights(atomic);
+	beginCompactUV(header);
 	if(computeSkinMatrices(atomic, skin)){
 		static Matrix ident;
 		static bool identInit;
@@ -2162,22 +2182,26 @@ skinRenderCB(Atomic *atomic, InstanceDataHeader *header)
 		rw::SetRenderState(VERTEXALPHA, inst->vertexAlpha || m->color.alpha != 0xFF);
 		prepareGeometryDraw();
 
-		uint32 idxOff = inst->indexOffset;
 		for(uint32 bi = 0; bi < inst->numBatches; bi++){
 			SkinBatch *b = &header->batches[inst->firstBatch + bi];
 			for(uint32 s = 0; s < b->numBones && s < 8; s++){
 				int32 bone = b->bones[s];
 				if(bone >= skin->numBones || slotBone[s] == bone)
 					continue;
-				setBoneMatrix(s, &skinMatrices[bone]);
+				if(header->compactPos){
+					Matrix f;
+					foldCompact(&f, &skinMatrices[bone], header);
+					setBoneMatrix(s, &f);
+				}else
+					setBoneMatrix(s, &skinMatrices[bone]);
 				slotBone[s] = bone;
 			}
-			drawArray(GU_TRIANGLES, header->vertexType, b->numVertices,
-				header->indexBuffer + idxOff, header->vertexBuffer + b->vertexOffset);
+			drawArray(GU_TRIANGLES, b->vertexType, b->numVertices,
+				(uint8*)header->indexBuffer + b->indexOffset, header->vertexBuffer + b->vertexOffset);
 			drawCalls++;
-			idxOff += b->numVertices;
 		}
 	}
+	endCompactUV(header);
 }
 
 ObjPipeline*
@@ -2243,6 +2267,149 @@ initMatFX(void)
 // the clipping setting).
 //
 uint32 nativeStats[3];	// models read ready for the GE, their bytes, ones that couldn't be (log)
+uint32 nativeSkinStats[2];	// of those, skinned ones and their bytes
+
+// a skinned one (pspmodel.h, NativeSkinHead): its batches are what
+// skinInstanceCB would have made
+static Stream*
+readNativeSkinned(Stream *stream, Geometry *geo, uint32 length)
+{
+	NativeSkinHead h;
+	uint32 left = length - 8;
+	if(left < sizeof(h)){
+		stream->seek(left);
+		nativeStats[2]++;
+		return stream;
+	}
+	stream->read8(&h, sizeof(h));
+	left -= sizeof(h);
+	if(!nativeSkinHeadValid(&h, length)){
+		stream->seek(left);
+		nativeStats[2]++;
+		return stream;
+	}
+	InstanceDataHeader *header = rwNewT(InstanceDataHeader, 1, MEMDUR_EVENT | ID_GEOMETRY);
+	memset(header, 0, sizeof(InstanceDataHeader));
+	header->platform = PLATFORM_PSP;
+	header->tessJob = -1;
+	header->serialNumber = geo->meshHeader ? geo->meshHeader->serialNum : 0;
+	header->numMeshes = h.numMeshes;
+	header->primType = GU_TRIANGLES;
+	header->offUV = header->offColor = header->offNormal = header->offPos = -1;
+	header->compactPos = h.compactPos;
+	header->compactUV = h.compactUV;
+	header->posStep = h.posStep;
+	header->posCenter.x = h.posCenter[0];
+	header->posCenter.y = h.posCenter[1];
+	header->posCenter.z = h.posCenter[2];
+	header->uvOffset[0] = h.uvOffset[0];
+	header->uvOffset[1] = h.uvOffset[1];
+	header->uvRange[0] = h.uvRange[0];
+	header->uvRange[1] = h.uvRange[1];
+	header->totalNumVertex = h.numVertices;
+	header->totalNumIndex = 0;
+	header->inst = rwNewT(InstanceData, h.numMeshes, MEMDUR_EVENT | ID_GEOMETRY);
+	memset(header->inst, 0, h.numMeshes*sizeof(InstanceData));
+	bool ok = true;
+	for(uint32 i = 0; i < h.numMeshes; i++){
+		NativeSkinMesh m;
+		stream->read8(&m, sizeof(m));
+		InstanceData *inst = &header->inst[i];
+		uint32 mat = m.matIndex < (uint32)geo->matList.numMaterials ? m.matIndex : 0;
+		inst->material = geo->matList.numMaterials ? geo->matList.materials[mat] : nil;
+		inst->firstBatch = m.firstBatch;
+		inst->numBatches = m.numBatches;
+		inst->vertexAlpha = m.vertexAlpha;
+		if(inst->material == nil || m.firstBatch + m.numBatches > h.numBatches)
+			ok = false;
+	}
+	left -= h.numMeshes*sizeof(NativeSkinMesh);
+	header->numBatches = h.numBatches;
+	header->batches = h.numBatches ? (SkinBatch*)instMalloc(h.numBatches*sizeof(SkinBatch)) : nil;
+	header->indexBuffer = (uint16*)instMalloc16(h.indexBytes + 2);
+	header->vertexBuffer = (uint8*)instMalloc16(h.vertexBytes + 4);
+	if(header->indexBuffer == nil || header->vertexBuffer == nil || (h.numBatches && header->batches == nil)){
+		freeHeaderNow(header);
+		stream->seek(left);
+		nativeStats[2]++;
+		return ok ? nil : stream;	// (no memory now: the streaming tries again)
+	}
+	uint32 vtypes = 0;
+	for(uint32 i = 0; i < h.numBatches; i++){
+		NativeSkinBatch nb;
+		stream->read8(&nb, sizeof(nb));
+		SkinBatch *b = &header->batches[i];
+		memset(b, 0, sizeof(SkinBatch));
+		memcpy(b->bones, nb.bones, 8);
+		b->numBones = nb.numBones;
+		b->vertexType = nb.vertexType;
+		b->vertexOffset = nb.vertexOffset;
+		b->indexOffset = nb.indexOffset;
+		b->numVertices = nb.numIndices;	// (the index count, as instanced ones)
+		uint32 isz = (nb.vertexType & GU_INDEX_BITS) == GU_INDEX_8BIT ? 1 : 2;
+		if(nb.numBones == 0 || nb.numBones > 8 || !(nb.vertexType & GU_WEIGHTS_BITS) ||
+		   nb.indexOffset + nb.numIndices*isz > h.indexBytes || nb.vertexOffset >= h.vertexBytes ||
+		   (nb.vertexOffset & 3) || (nb.indexOffset & 1))
+			ok = false;
+		vtypes |= nb.vertexType;
+		header->totalNumIndex += nb.numIndices;
+	}
+	left -= h.numBatches*sizeof(NativeSkinBatch);
+	if(!ok){
+		freeHeaderNow(header);
+		stream->seek(left);
+		nativeStats[2]++;
+		return stream;
+	}
+	stream->read8(header->indexBuffer, h.indexBytes);
+	stream->read8(header->vertexBuffer, h.vertexBytes);
+	left -= h.indexBytes + h.vertexBytes;
+	if(left)
+		stream->seek(left);
+	// (a skinned vertex type: the clipping and splitting leave it alone)
+	header->vertexType = vtypes | GU_WEIGHTS_BITS;
+	header->stride = 0;
+	sceKernelDcacheWritebackRange(header->indexBuffer, h.indexBytes);
+	sceKernelDcacheWritebackRange(header->vertexBuffer, h.vertexBytes);
+	geo->instData = header;
+	nativeStats[0]++;
+	nativeStats[1] += length;
+	nativeSkinStats[0]++;
+	nativeSkinStats[1] += length;
+	return stream;
+}
+
+// The skin chunk of a skinned model ready for the GE: only the bones (the
+// weights are in its batches), pspmodel.h
+Stream*
+readNativeSkin(Stream *stream, int32, void *object, int32 offset)
+{
+	Geometry *geometry = (Geometry*)object;
+	uint32 length;
+	if(!findChunk(stream, ID_STRUCT, &length, nil) || length < 8)
+		return nil;
+	uint32 platform = stream->readU32();
+	uint8 hdr[4];
+	stream->read8(hdr, 4);
+	uint32 usedPad = (hdr[1] + 3) & ~3u;
+	if(platform != PLATFORM_PSP || length != 8 + usedPad + hdr[0]*64u){
+		// (not one of ours: no skin, the model isn't drawn)
+		stream->seek(length - 8);
+		return stream;
+	}
+	Skin *skin = rwNewT(Skin, 1, MEMDUR_EVENT | ID_SKIN);
+	*PLUGINOFFSET(Skin*, geometry, offset) = skin;
+	skin->init(hdr[0], hdr[1], 0);	// (no vertices: no weights and indices)
+	skin->numWeights = hdr[2];
+	if(hdr[1])
+		stream->read8(skin->usedBones, hdr[1]);
+	stream->seek(usedPad - hdr[1]);
+	if(hdr[0])
+		stream->read32(skin->inverseMatrices, hdr[0]*64);
+	skin->numMeshes = 0;
+	skin->rleSize = 0;
+	return stream;
+}
 
 Stream*
 readNativeData(Stream *stream, int32, void *object, int32, int32)
@@ -2258,6 +2425,8 @@ readNativeData(Stream *stream, int32, void *object, int32, int32)
 	}
 	uint32 platform = stream->readU32();
 	uint32 version = stream->readU32();
+	if(platform == PLATFORM_PSP && version == NATIVE_SKIN_VERSION)
+		return readNativeSkinned(stream, geo, length);
 	NativeModelHead h;
 	stream->read8(&h, sizeof(h));
 	uint32 left = length - 8 - sizeof(h);

@@ -20,9 +20,10 @@
 //     numIndices x u16 (then 0 or 2 bytes to a multiple of 4)
 //     numVertices x stride bytes: the GE vertex buffer
 //
-// Only models drawn by the default and matfx pipelines (not skinned, one
-// morph target) are stored this way; the PSP drops the PC arrays of those
-// anyway once their GE copy exists.
+// Skinned models (people) are stored as the batches the skin pipeline
+// draws, version NATIVE_SKIN_VERSION, see NativeSkinHead below; their
+// skin chunk then only keeps the bones (NativeSkin). Models with several
+// morph targets stay PC models.
 #ifndef RW_PSP_PSPMODEL_H
 #define RW_PSP_PSPMODEL_H
 
@@ -36,10 +37,12 @@
 #define GU_TEXTURE_32BITF	((3)<<0)
 #define GU_COLOR_8888		((7)<<2)
 #define GU_NORMAL_8BIT		((1)<<5)
+#define GU_NORMAL_16BIT		((2)<<5)
 #define GU_VERTEX_16BIT		((2)<<7)
 #define GU_VERTEX_32BITF	((3)<<7)
 #define GU_VERTEX_BITS		((3)<<7)
 #define GU_WEIGHT_8BIT		((1)<<9)
+#define GU_INDEX_8BIT		((1)<<11)
 #define GU_INDEX_16BIT		((2)<<11)
 #define GU_INDEX_BITS		((3)<<11)
 #define GU_WEIGHTS(n)		((((n)-1)&7)<<14)
@@ -50,7 +53,7 @@
 namespace rw {
 namespace psp {
 
-enum { NATIVE_MODEL_VERSION = 1 };
+enum { NATIVE_MODEL_VERSION = 1, NATIVE_SKIN_VERSION = 2 };
 
 struct VertLayout
 {
@@ -62,6 +65,10 @@ struct VertLayout
 	float32 posStep;	// model units per step of a 16 bit position
 	V3d posCenter;
 	float32 uvOffset[2], uvRange[2];
+	// normals: 16 bit instead of 8, and multiplied by normalScale (skinned
+	// models with compact positions, see NativeSkinHead)
+	bool normal16;
+	float32 normalScale;
 };
 
 static inline uint32
@@ -100,6 +107,8 @@ static inline void
 chooseCompact(VertLayout *l, Geometry *geo, int32 numWeights, bool allow)
 {
 	l->compactPos = l->compactUV = false;
+	l->normal16 = false;
+	l->normalScale = 1.0f;
 	l->posStep = 1.0f;
 	l->posCenter.x = l->posCenter.y = l->posCenter.z = 0.0f;
 	l->uvOffset[0] = l->uvOffset[1] = 0.0f;
@@ -151,9 +160,8 @@ chooseCompact(VertLayout *l, Geometry *geo, int32 numWeights, bool allow)
 // element aligned to the size of its components, the whole vertex to the
 // biggest of those. The layout has to match that exactly.
 static inline void
-makeLayout(VertLayout *l, Geometry *geo, int32 numWeights, bool allowCompact)
+buildLayout(VertLayout *l, Geometry *geo, int32 numWeights)
 {
-	chooseCompact(l, geo, numWeights, allowCompact);
 	uint32 off = 0, biggest = 1;
 	l->vtype = (l->compactPos ? GU_VERTEX_16BIT : GU_VERTEX_32BITF) | GU_TRANSFORM_3D;
 	l->offWeights = l->offUV = l->offColor = l->offNormal = -1;
@@ -178,9 +186,17 @@ makeLayout(VertLayout *l, Geometry *geo, int32 numWeights, bool allowCompact)
 		l->vtype |= GU_COLOR_8888;
 	}
 	if(geo->flags & Geometry::NORMALS){
-		l->offNormal = off;
-		off += 3;
-		l->vtype |= GU_NORMAL_8BIT;
+		if(l->normal16){
+			off = alignUp(off, 2);
+			l->offNormal = off;
+			off += 6;
+			if(biggest < 2) biggest = 2;
+			l->vtype |= GU_NORMAL_16BIT;
+		}else{
+			l->offNormal = off;
+			off += 3;
+			l->vtype |= GU_NORMAL_8BIT;
+		}
 	}
 	uint32 psz = l->compactPos ? 2 : 4;
 	off = alignUp(off, psz);
@@ -188,6 +204,13 @@ makeLayout(VertLayout *l, Geometry *geo, int32 numWeights, bool allowCompact)
 	off += 3*psz;
 	if(psz > biggest) biggest = psz;
 	l->stride = alignUp(off, biggest);
+}
+
+static inline void
+makeLayout(VertLayout *l, Geometry *geo, int32 numWeights, bool allowCompact)
+{
+	chooseCompact(l, geo, numWeights, allowCompact);
+	buildLayout(l, geo, numWeights);
 }
 
 static inline int16
@@ -217,6 +240,15 @@ packNormal(float f)
 	return (int8)i;
 }
 
+static inline int16
+packNormal16(float f)
+{
+	int32 i = (int32)floorf(f*32767.0f + 0.5f);
+	if(i > 32767) i = 32767;
+	if(i < -32767) i = -32767;
+	return (int16)i;
+}
+
 // one vertex in the layout (uv, col, nrm may be nil when the layout has none)
 static inline void
 encodeVertex(uint8 *dst, const VertLayout *l, const V3d *pos, const TexCoords *tc, const RGBA *c, const V3d *n)
@@ -235,10 +267,18 @@ encodeVertex(uint8 *dst, const VertLayout *l, const V3d *pos, const TexCoords *t
 	if(l->offColor >= 0)
 		*(uint32*)(dst + l->offColor) = c->red | c->green<<8 | c->blue<<16 | (uint32)c->alpha<<24;
 	if(l->offNormal >= 0){
-		int8 *pn = (int8*)(dst + l->offNormal);
-		pn[0] = packNormal(n->x);
-		pn[1] = packNormal(n->y);
-		pn[2] = packNormal(n->z);
+		float32 ns = l->normalScale;
+		if(l->normal16){
+			int16 *pn = (int16*)(dst + l->offNormal);
+			pn[0] = packNormal16(n->x*ns);
+			pn[1] = packNormal16(n->y*ns);
+			pn[2] = packNormal16(n->z*ns);
+		}else{
+			int8 *pn = (int8*)(dst + l->offNormal);
+			pn[0] = packNormal(n->x*ns);
+			pn[1] = packNormal(n->y*ns);
+			pn[2] = packNormal(n->z*ns);
+		}
 	}
 	if(l->compactPos){
 		int16 *p = (int16*)(dst + l->offPos);
@@ -295,6 +335,99 @@ nativeModelHeadValid(const NativeModelHead *h, int32 numMaterials, uint32 size)
 	if(h->offPos < 0 || (uint32)h->offPos >= h->stride)
 		return false;
 	return nativeModelSize(h) <= size && numMaterials >= 0;
+}
+
+//
+// Skinned models (version NATIVE_SKIN_VERSION): the batches of skinRenderCB
+// (psppipe.cpp), made on the PC. Each batch is one draw of at most 8 bones
+// and has its own vertex type: as many 8 bit weights as bone slots it uses
+// (the PC has 4 float weights and 4 bone indices on every vertex), and 8
+// bit indices when it has at most 256 vertices. Positions and UVs are 16
+// bit when they fit: the bone matrices get the positions' centre and
+// scale folded in (as the world matrix of other models), so the normals,
+// which the bones scale as well, are stored divided by that scale (16 bit
+// when the scale isn't 1). Vertices the PC model has twice (same position,
+// UV, colour, normal and weights) are stored once.
+//
+//   STRUCT chunk:
+//     u32 platform (PLATFORM_PSP), u32 version (NATIVE_SKIN_VERSION)
+//     NativeSkinHead
+//     numMeshes x NativeSkinMesh
+//     numBatches x NativeSkinBatch
+//     indexBytes bytes: the batches' indices (8 or 16 bit, each batch's
+//       start a multiple of 2; the whole a multiple of 4)
+//     vertexBytes bytes: the batches' vertices (each batch's start a
+//       multiple of 4)
+//
+// and the skin chunk (ID_SKIN, instead of the PC weights and indices):
+//   STRUCT chunk: u32 platform (PLATFORM_PSP), u8 numBones, numUsedBones,
+//     maxWeights, 0, numUsedBones x u8 usedBones (then 0-3 bytes to a
+//     multiple of 4), numBones x 64 bytes inverse bone matrices
+//
+struct NativeSkinHead
+{
+	uint32 numMeshes, numBatches, indexBytes, vertexBytes, numVertices;
+	uint8 compactPos, compactUV, normal16, pad;
+	float32 posStep, posCenter[3], uvOffset[2], uvRange[2];
+};
+struct NativeSkinMesh
+{
+	uint32 matIndex, firstBatch, numBatches, vertexAlpha;
+};
+struct NativeSkinBatch
+{
+	uint8 bones[8];	// hierarchy bone of each GE bone slot (0xFF: free)
+	uint32 numBones;	// slots used (= weights per vertex)
+	uint32 vertexType;	// GU vertex type, index format included
+	uint32 vertexOffset;	// bytes into the vertices
+	uint32 indexOffset;	// bytes into the indices
+	uint32 numIndices;
+};
+
+static inline uint32
+nativeSkinSize(const NativeSkinHead *h)
+{
+	return 8 + sizeof(NativeSkinHead) + h->numMeshes*sizeof(NativeSkinMesh) +
+		h->numBatches*sizeof(NativeSkinBatch) + h->indexBytes + h->vertexBytes;
+}
+
+// the vertex size the GE works out from a skinned vertex type
+static inline uint32
+skinVertexSize(uint32 vt)
+{
+	uint32 off = 0, biggest = 1;
+	uint32 nw = ((vt >> 14) & 7) + 1;
+	off += nw;	// (8 bit weights)
+	uint32 t = vt & 3;
+	if(t){
+		uint32 sz = t == 2 ? 2 : 4;
+		off = alignUp(off, sz) + 2*sz;
+		if(sz > biggest) biggest = sz;
+	}
+	if((vt >> 2 & 7) == 7){
+		off = alignUp(off, 4) + 4;
+		biggest = 4;
+	}
+	uint32 n = vt >> 5 & 3;
+	if(n == 1)
+		off += 3;
+	else if(n == 2){
+		off = alignUp(off, 2) + 6;
+		if(biggest < 2) biggest = 2;
+	}
+	uint32 psz = (vt >> 7 & 3) == 2 ? 2 : 4;
+	off = alignUp(off, psz) + 3*psz;
+	if(psz > biggest) biggest = psz;
+	return alignUp(off, biggest);
+}
+
+static inline bool
+nativeSkinHeadValid(const NativeSkinHead *h, uint32 size)
+{
+	if(h->numMeshes == 0 || h->numMeshes > 1024 || h->numBatches > 65536 ||
+	   h->indexBytes > 4000000 || h->vertexBytes > 8000000 || (h->indexBytes & 3) || (h->vertexBytes & 3))
+		return false;
+	return nativeSkinSize(h) <= size;
 }
 
 }

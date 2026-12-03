@@ -35,10 +35,11 @@ def img(dirrel, imgrel, entries):
 
 txd = lambda n: open(os.path.join(repo, 'gamefiles/models', n), 'rb').read()
 
-# a model in the PC format: four geometries, two the converter makes ready
+# a model in the PC format: five geometries, four the converter makes ready
 # for the GE (a prelit textured one with two materials and a triangle
 # list, small enough for compact positions; a lit one with normals, as a
-# strip, too big for them) and two it leaves (skinned; two morph targets)
+# strip, too big for them; two skinned ones) and one it leaves (two morph
+# targets)
 LIB = 0x1803FFFF   # RenderWare 3.4.0.3, as GTA Vice City
 def ch(t, body):
     return struct.pack('<III', t, len(body), LIB) + body
@@ -78,13 +79,79 @@ def geometry(seed, nv, flags, prims, nmeshes, strip, extent, morphs=1, extra=b''
         meshes += struct.pack('<II', len(idx), m) + struct.pack('<%dI' % len(idx), *idx); total += len(idx)
     ext = ch(0x50E, struct.pack('<III', 1 if strip else 0, nmeshes, total) + meshes) + extra
     return ch(0x0F, ch(0x01, st) + ml + ch(0x03, ext))
+def skinned(seed, nv, nmeshes, ntri, extent, flags, nbones=20):
+    # a skinned geometry shaped like a limb or a body: a tube of rings
+    # along x, each ring on its bone and the next one (weights not quite
+    # adding up to 1, as in some files), quads between neighbouring rings
+    # (so most vertices are shared by six triangles, as in a real model),
+    # an exact copy of every tenth vertex used by some triangles (the
+    # converter merges those), the skin chunk in the 3.4 format (used bones,
+    # indices, weights, inverse matrices, split data). ntri: unused, the
+    # tube has 2*(rings-1)*cols triangles
+    import random
+    r = random.Random(seed)
+    rings = nbones * 2
+    cols = max(3, nv // rings)
+    base = []
+    for ring in range(rings):
+        x = -extent + 2 * extent * ring / (rings - 1)
+        b0 = min(nbones - 1, ring // 2)
+        for c in range(cols):
+            a = 2 * math.pi * c / cols
+            nrm = (0.0, math.cos(a), math.sin(a))
+            p = (x, 0.3 * extent * nrm[1], 0.3 * extent * nrm[2])
+            if ring % 2 and b0 + 1 < nbones:
+                f = r.uniform(0.3, 0.7)
+                idx, w = [b0, b0 + 1, 0, 0], [f, 1 - f, 0.0, 0.0]
+                if c % 3 == 0 and b0 + 2 < nbones:
+                    idx[2], w = b0 + 2, [f * 0.8, (1 - f) * 0.8, 0.2, 0.0]
+            else:
+                idx, w = [b0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]
+            t = r.uniform(0.95, 1.05)
+            base.append((p, (c / cols, ring / rings), nrm,
+                         bytes((r.randrange(256), r.randrange(256), r.randrange(256), 255 if c % 5 else 200)), idx, [v * t for v in w]))
+    ngrid = len(base)
+    copies = {}
+    for i in range(9, ngrid, 10):
+        copies[i] = len(base); base.append(base[i])
+    nv = len(base)
+    st = struct.pack('<IIII', flags | (1 << 16 if flags & 0x04 else 0), 0, nv, 1)
+    if flags & 0x08:
+        st += b''.join(v[3] for v in base)
+    if flags & 0x04:
+        st += b''.join(struct.pack('<ff', *v[1]) for v in base)
+    st += struct.pack('<4f', 0, 0, 0, extent * 2) + struct.pack('<ii', 1, 1 if flags & 0x10 else 0)
+    st += b''.join(struct.pack('<3f', *v[0]) for v in base)
+    if flags & 0x10:
+        st += b''.join(struct.pack('<3f', *v[2]) for v in base)
+    mats = [material((200, 100, 50, 255), 'skin%d' % i if flags & 0x04 else None) for i in range(nmeshes)]
+    ml = ch(0x08, ch(0x01, struct.pack('<i', nmeshes) + struct.pack('<i', -1) * nmeshes) + b''.join(mats))
+    def vid(ring, c):
+        i = ring * cols + c % cols
+        return copies[i] if i in copies and (ring + c) % 2 else i
+    meshes, total = b'', 0
+    for m in range(nmeshes):
+        idx = []
+        for ring in range(rings - 1):
+            for c in range(m * cols // nmeshes, (m + 1) * cols // nmeshes):
+                a, b_, cc, d = vid(ring, c), vid(ring + 1, c), vid(ring + 1, c + 1), vid(ring, c + 1)
+                idx += [a, b_, cc, a, cc, d]
+        meshes += struct.pack('<II', len(idx), m) + struct.pack('<%dI' % len(idx), *idx); total += len(idx)
+    sk = struct.pack('<4B', nbones, nbones, 4, 0) + bytes(range(nbones))
+    sk += b''.join(bytes(v[4]) for v in base) + b''.join(struct.pack('<4f', *v[5]) for v in base)
+    sk += b''.join(struct.pack('<16f', 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -b * 0.1, 0, 0, 1) for b in range(nbones))
+    sk += struct.pack('<3i', 0, 0, 0)
+    ext = ch(0x50E, struct.pack('<III', 0, nmeshes, total) + meshes) + ch(0x116, sk) + ch(0x253F2F9, struct.pack('<I', 1) + b'\x10' * 4 * nv)
+    return ch(0x0F, ch(0x01, st) + ml + ch(0x03, ext))
+
 def model():
     frames = ch(0x0E, ch(0x01, struct.pack('<i', 1) + struct.pack('<9f3fiI', 1,0,0, 0,1,0, 0,0,1, 0,0,0, -1, 0)) + ch(0x03, ch(0x253F2FE, b'testmodel')))
     geos = [
         geometry(1, 300, 0x02 | 0x04 | 0x08 | 0x20, 120, 2, False, 30.0, extra=ch(0x253F2F9, struct.pack('<I', 1) + b'\x10' * 4 * 300)),
         geometry(2, 200, 0x01 | 0x02 | 0x04 | 0x10 | 0x20, 150, 1, True, 200.0),
-        geometry(3, 50, 0x02 | 0x08, 20, 1, False, 1.0, extra=ch(0x116, b'\0' * 64)),
+        skinned(3, 1200, 2, 0, 1.5, 0x02 | 0x04 | 0x10 | 0x20),   # (16 bit normals: scale 2)
         geometry(4, 40, 0x02 | 0x08, 10, 1, False, 1.0, morphs=2),
+        skinned(5, 300, 1, 0, 0.8, 0x02 | 0x08 | 0x10 | 0x20, nbones=12),
     ]
     gl = ch(0x1A, ch(0x01, struct.pack('<i', len(geos))) + b''.join(geos))
     atoms = b''.join(ch(0x14, ch(0x01, struct.pack('<4i', 0, i, 5, 0)) + ch(0x03, b'')) for i in range(len(geos)))
