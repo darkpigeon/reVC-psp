@@ -1,0 +1,396 @@
+// VCPSPConverter.exe: the converter in a window (Windows). Pick your GTA
+// Vice City folder and an output folder, choose the PSP model and the sound,
+// press Convert. The work is conv.cpp's, in a thread of its own; the window
+// shows its log and progress.
+#include <windows.h>
+#include <commctrl.h>
+#include <shlobj.h>
+#include <string>
+#include <vector>
+
+#include "conv.h"
+#include "fsutil.h"
+
+namespace {
+
+enum {
+	ID_SRC = 100, ID_SRC_BROWSE, ID_DST, ID_DST_BROWSE,
+	ID_PSP2000, ID_PSP1000, ID_TEXTURES, ID_AUDIO, ID_DANCERS, ID_RIOTERS,
+	ID_CONVERT, ID_CANCEL, ID_PROGRESS, ID_LOG,
+};
+enum {
+	WM_APP_LINE = WM_APP + 1,	// lParam: std::string* (UTF-8), freed here
+	WM_APP_PROGRESS,	// wParam: 0..1000
+	WM_APP_DONE,	// wParam: 1 when it worked
+};
+
+HWND gWnd, gLog, gProgress;
+HFONT gFont;
+HANDLE gThread;
+volatile LONG gCancel;
+bool gClosing;
+conv::Options gOpt;
+int gDpi = 96;
+
+int S(int v) { return MulDiv(v, gDpi, 96); }
+
+std::wstring
+wide(const std::string &s)
+{
+	if(s.empty())
+		return std::wstring();
+	int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
+	std::wstring w(n, L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &w[0], n);
+	return w;
+}
+
+std::string
+utf8(const std::wstring &w)
+{
+	if(w.empty())
+		return std::string();
+	int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+	std::string s(n, '\0');
+	WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &s[0], n, nullptr, nullptr);
+	return s;
+}
+
+std::wstring
+text(int id)
+{
+	HWND h = GetDlgItem(gWnd, id);
+	int n = GetWindowTextLengthW(h);
+	std::wstring s(n + 1, L'\0');
+	GetWindowTextW(h, &s[0], n + 1);
+	s.resize(n);
+	// (no spaces or quotes around a pasted path)
+	while(!s.empty() && (s.back() == L' ' || s.back() == L'"')) s.pop_back();
+	while(!s.empty() && (s[0] == L' ' || s[0] == L'"')) s.erase(0, 1);
+	return s;
+}
+
+bool checked(int id) { return SendDlgItemMessageW(gWnd, id, BM_GETCHECK, 0, 0) == BST_CHECKED; }
+int selection(int id) { return (int)SendDlgItemMessageW(gWnd, id, CB_GETCURSEL, 0, 0); }
+
+void
+appendLog(const std::wstring &line)
+{
+	int end = GetWindowTextLengthW(gLog);
+	SendMessageW(gLog, EM_SETSEL, end, end);
+	std::wstring l = line + L"\r\n";
+	SendMessageW(gLog, EM_REPLACESEL, FALSE, (LPARAM)l.c_str());
+}
+
+std::wstring
+exeFolder(void)
+{
+	wchar_t path[MAX_PATH * 2];
+	DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH * 2);
+	std::wstring p(path, n);
+	size_t cut = p.find_last_of(L"\\/");
+	return cut == std::wstring::npos ? L"." : p.substr(0, cut);
+}
+
+// ---- the work, in its thread ----
+
+struct Poster : conv::Listener {
+	void line(const std::string &t) override {
+		PostMessageW(gWnd, WM_APP_LINE, 0, (LPARAM)new std::string(t));
+	}
+	void progress(double f) override {
+		PostMessageW(gWnd, WM_APP_PROGRESS, (WPARAM)(f * 1000), 0);
+	}
+	bool cancelled() override {
+		return InterlockedCompareExchange(&gCancel, 0, 0) != 0;
+	}
+};
+
+DWORD WINAPI
+work(LPVOID)
+{
+	Poster p;
+	bool ok = false;
+	try{
+		ok = conv::run(gOpt, p);
+	}catch(...){
+		p.line("ERROR: the converter stopped unexpectedly");
+	}
+	PostMessageW(gWnd, WM_APP_DONE, ok ? 1 : 0, 0);
+	return 0;
+}
+
+void
+setRunning(bool running)
+{
+	static const int inputs[] = { ID_SRC, ID_SRC_BROWSE, ID_DST, ID_DST_BROWSE, ID_PSP2000, ID_PSP1000,
+		ID_TEXTURES, ID_AUDIO, ID_DANCERS, ID_RIOTERS, ID_CONVERT };
+	for(int id : inputs)
+		EnableWindow(GetDlgItem(gWnd, id), !running);
+	if(!running)
+		EnableWindow(GetDlgItem(gWnd, ID_TEXTURES), !checked(ID_PSP1000));
+	EnableWindow(GetDlgItem(gWnd, ID_CANCEL), running);
+}
+
+bool
+folderIsEmpty(const std::string &dir)
+{
+	std::vector<fs::Entry> e;
+	return !fs::list(dir, e) || e.empty();
+}
+
+void
+startConversion(void)
+{
+	conv::Options o;
+	o.src = utf8(text(ID_SRC));
+	o.dst = utf8(text(ID_DST));
+	o.target = checked(ID_PSP1000) ? conv::PSP_1000 : conv::PSP_2000;
+	switch(selection(ID_TEXTURES)){
+	case 1: o.lowColours = true; break;
+	case 2: o.worldMax = 64; break;
+	case 3: o.worldMax = 256; break;
+	default: break;
+	}
+	int a = selection(ID_AUDIO);
+	o.audio = a == 1 ? conv::AUDIO_SFX : a == 2 ? conv::AUDIO_ALL : conv::AUDIO_NONE;
+	o.fewerDancers = checked(ID_DANCERS);
+	o.fewerRioters = checked(ID_RIOTERS);
+	o.extras = utf8(exeFolder() + L"\\gamefiles");
+
+	std::string err = conv::checkFolders(o);
+	if(!err.empty()){
+		MessageBoxW(gWnd, wide(err).c_str(), L"VC PSP Converter", MB_OK | MB_ICONWARNING);
+		return;
+	}
+	if(!fs::isDir(o.extras) &&
+	   MessageBoxW(gWnd, L"The gamefiles folder isn't next to VCPSPConverter.exe. Without it the PSP menus miss their "
+		L"button pictures and texts.\n\nConvert anyway?", L"VC PSP Converter", MB_YESNO | MB_ICONWARNING) != IDYES)
+		return;
+	if(fs::isDir(o.dst) && !folderIsEmpty(o.dst) &&
+	   MessageBoxW(gWnd, L"The output folder isn't empty. Files with the same names will be replaced.\n\nContinue?",
+		L"VC PSP Converter", MB_YESNO | MB_ICONQUESTION) != IDYES)
+		return;
+
+	gOpt = o;
+	InterlockedExchange(&gCancel, 0);
+	SetWindowTextW(gLog, L"");
+	SendMessageW(gProgress, PBM_SETPOS, 0, 0);
+	setRunning(true);
+	gThread = CreateThread(nullptr, 0, work, nullptr, 0, nullptr);
+	if(gThread == nullptr){
+		appendLog(L"ERROR: couldn't start the conversion");
+		setRunning(false);
+	}
+}
+
+void
+browse(int editId, const wchar_t *title)
+{
+	BROWSEINFOW bi = {};
+	bi.hwndOwner = gWnd;
+	bi.lpszTitle = title;
+	bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+	PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
+	if(pidl == nullptr)
+		return;
+	wchar_t path[MAX_PATH];
+	if(SHGetPathFromIDListW(pidl, path))
+		SetDlgItemTextW(gWnd, editId, path);
+	CoTaskMemFree(pidl);
+}
+
+// ---- the window ----
+
+HWND
+add(const wchar_t *cls, const wchar_t *txt, DWORD style, int x, int y, int w, int h, int id, DWORD exStyle = 0)
+{
+	HWND c = CreateWindowExW(exStyle, cls, txt, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h),
+		gWnd, (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
+	SendMessageW(c, WM_SETFONT, (WPARAM)gFont, TRUE);
+	return c;
+}
+
+void
+createControls(void)
+{
+	const int W = 600, M = 12;
+	int y = M;
+	add(L"STATIC", L"1. Your GTA Vice City folder (the PC game, any release). It is only read, never changed.", 0, M, y, W, 18, -1);
+	y += 20;
+	add(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, M, y, W - 100, 24, ID_SRC, WS_EX_CLIENTEDGE);
+	add(L"BUTTON", L"Browse...", WS_TABSTOP, M + W - 92, y, 92, 24, ID_SRC_BROWSE);
+	y += 34;
+	add(L"STATIC", L"2. Output folder: a new or empty folder. Its contents go to PSP/GAME/<name>/ with EBOOT.PBP.", 0, M, y, W, 18, -1);
+	y += 20;
+	add(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, M, y, W - 100, 24, ID_DST, WS_EX_CLIENTEDGE);
+	add(L"BUTTON", L"Browse...", WS_TABSTOP, M + W - 92, y, 92, 24, ID_DST_BROWSE);
+	y += 36;
+
+	add(L"BUTTON", L"3. PSP model", BS_GROUPBOX, M, y, W, 76, -1);
+	add(L"BUTTON", L"PSP-2000, PSP-3000, PSP Go, PSP Street (E1000)", WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON, M + 12, y + 20, W - 24, 20, ID_PSP2000);
+	add(L"BUTTON", L"PSP-1000: smaller textures with 16 colours, pre-compressed animations", BS_AUTORADIOBUTTON, M + 12, y + 44, W - 24, 20, ID_PSP1000);
+	y += 88;
+
+	add(L"STATIC", L"World textures (PSP-2000 and later):", 0, M, y + 4, 220, 18, -1);
+	HWND tex = add(L"COMBOBOX", L"", WS_TABSTOP | WS_GROUP | CBS_DROPDOWNLIST | WS_VSCROLL, M + 230, y, W - 230, 200, ID_TEXTURES);
+	const wchar_t *texItems[] = {
+		L"Normal: 128 px, 256 colours (recommended)",
+		L"Low: 128 px, 16 colours (less memory; people and cars keep 256)",
+		L"Smaller: 64 px (less memory, blurrier)",
+		L"Sharper: 256 px (may run out of memory)",
+	};
+	for(auto s : texItems) SendMessageW(tex, CB_ADDSTRING, 0, (LPARAM)s);
+	SendMessageW(tex, CB_SETCURSEL, 0, 0);
+	y += 32;
+	add(L"STATIC", L"Sound:", 0, M, y + 4, 220, 18, -1);
+	HWND au = add(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, M + 230, y, W - 230, 200, ID_AUDIO);
+	const wchar_t *auItems[] = {
+		L"No sound (copy the Audio folder yourself later)",
+		L"Sound effects only (Audio\\SFX.RAW and SFX.SDT)",
+		L"Everything: effects, radio, speech (about 1.4 GB)",
+	};
+	for(auto s : auItems) SendMessageW(au, CB_ADDSTRING, 0, (LPARAM)s);
+	SendMessageW(au, CB_SETCURSEL, 0, 0);
+	y += 34;
+
+	add(L"BUTTON", L"Malibu club: 16 dancers instead of 25 (runs faster)", WS_TABSTOP | BS_AUTOCHECKBOX, M, y, W, 20, ID_DANCERS);
+	y += 22;
+	add(L"BUTTON", L"Riot mission: 16 rioters instead of 21 (runs faster)", WS_TABSTOP | BS_AUTOCHECKBOX, M, y, W, 20, ID_RIOTERS);
+	SendDlgItemMessageW(gWnd, ID_PSP2000, BM_SETCHECK, BST_CHECKED, 0);
+	SendDlgItemMessageW(gWnd, ID_DANCERS, BM_SETCHECK, BST_CHECKED, 0);
+	SendDlgItemMessageW(gWnd, ID_RIOTERS, BM_SETCHECK, BST_CHECKED, 0);
+	y += 32;
+
+	add(L"BUTTON", L"Convert", WS_TABSTOP | BS_DEFPUSHBUTTON, M, y, 120, 28, ID_CONVERT);
+	add(L"BUTTON", L"Cancel", WS_TABSTOP, M + 130, y, 100, 28, ID_CANCEL);
+	gProgress = add(PROGRESS_CLASSW, L"", 0, M + 240, y + 4, W - 240, 20, ID_PROGRESS);
+	SendMessageW(gProgress, PBM_SETRANGE32, 0, 1000);
+	y += 38;
+	gLog = add(L"EDIT", L"", WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, M, y, W, 200, ID_LOG, WS_EX_CLIENTEDGE);
+	SendMessageW(gLog, EM_SETLIMITTEXT, 0, 0);
+	appendLog(L"Converts your own copy of GTA Vice City for the PSP port (reVC). No game files come with this program.");
+	appendLog(L"Textures are made smaller and turned into the PSP's format, models\\gta3.img is rebuilt, and the");
+	appendLog(L"rest the game needs (anim, data, models, TEXT, txd) is copied, with this port's gamefiles over it.");
+	EnableWindow(GetDlgItem(gWnd, ID_CANCEL), FALSE);
+}
+
+LRESULT CALLBACK
+wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+	switch(msg){
+	case WM_CREATE:
+		gWnd = h;
+		createControls();
+		return 0;
+	case WM_COMMAND:
+		switch(LOWORD(wp)){
+		case ID_SRC_BROWSE: browse(ID_SRC, L"Your GTA Vice City folder (the one with gta-vc.exe)"); break;
+		case ID_DST_BROWSE: browse(ID_DST, L"The output folder (a new or empty one)"); break;
+		case ID_PSP2000:
+		case ID_PSP1000:
+			EnableWindow(GetDlgItem(gWnd, ID_TEXTURES), !checked(ID_PSP1000));
+			break;
+		case ID_CONVERT: startConversion(); break;
+		case ID_CANCEL:
+			if(gThread){
+				InterlockedExchange(&gCancel, 1);
+				appendLog(L"Cancelling...");
+			}
+			break;
+		}
+		return 0;
+	case WM_APP_LINE: {
+		std::string *s = (std::string*)lp;
+		appendLog(wide(*s));
+		delete s;
+		return 0;
+	}
+	case WM_APP_PROGRESS:
+		SendMessageW(gProgress, PBM_SETPOS, wp, 0);
+		return 0;
+	case WM_APP_DONE:
+		if(gThread){
+			WaitForSingleObject(gThread, INFINITE);
+			CloseHandle(gThread);
+			gThread = nullptr;
+		}
+		setRunning(false);
+		if(gClosing){
+			DestroyWindow(h);
+			return 0;
+		}
+		if(wp)
+			MessageBoxW(h, L"Done.\n\nCopy everything in the output folder, with EBOOT.PBP, into a folder in PSP/GAME/ "
+				L"on the Memory Stick (for example PSP/GAME/Vice City/).", L"VC PSP Converter", MB_OK | MB_ICONINFORMATION);
+		else if(InterlockedCompareExchange(&gCancel, 0, 0) == 0)
+			MessageBoxW(h, L"The conversion stopped: see the log for why.", L"VC PSP Converter", MB_OK | MB_ICONERROR);
+		return 0;
+	case WM_CLOSE:
+		if(gThread){
+			if(MessageBoxW(h, L"A conversion is running. Stop it and close?", L"VC PSP Converter", MB_YESNO | MB_ICONQUESTION) == IDYES){
+				gClosing = true;
+				InterlockedExchange(&gCancel, 1);
+			}
+			return 0;
+		}
+		DestroyWindow(h);
+		return 0;
+	case WM_DESTROY:
+		PostQuitMessage(0);
+		return 0;
+	}
+	return DefWindowProcW(h, msg, wp, lp);
+}
+
+}
+
+int WINAPI
+wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show)
+{
+	CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+	INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES };
+	InitCommonControlsEx(&icc);
+
+	HDC dc = GetDC(nullptr);
+	gDpi = GetDeviceCaps(dc, LOGPIXELSY);
+	ReleaseDC(nullptr, dc);
+	NONCLIENTMETRICSW ncm = {};
+	ncm.cbSize = sizeof(ncm);
+	if(SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0))
+		gFont = CreateFontIndirectW(&ncm.lfMessageFont);
+	else
+		gFont = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+
+	WNDCLASSEXW wc = {};
+	wc.cbSize = sizeof(wc);
+	wc.lpfnWndProc = wndProc;
+	wc.hInstance = inst;
+	wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+	wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+	wc.lpszClassName = L"VCPSPConverter";
+	wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+	if(wc.hIcon == nullptr)
+		wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+	RegisterClassExW(&wc);
+
+	DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+	RECT r = { 0, 0, S(624), S(582) };
+	AdjustWindowRect(&r, style, FALSE);
+	HWND w = CreateWindowExW(0, wc.lpszClassName, L"GTA Vice City PSP Converter (reVC)", style,
+		CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr);
+	if(w == nullptr)
+		return 1;
+	ShowWindow(w, show);
+	UpdateWindow(w);
+
+	MSG m;
+	while(GetMessageW(&m, nullptr, 0, 0) > 0){
+		if(!IsDialogMessageW(w, &m)){
+			TranslateMessage(&m);
+			DispatchMessageW(&m);
+		}
+	}
+	CoUninitialize();
+	return 0;
+}

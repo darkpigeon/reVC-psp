@@ -1,0 +1,645 @@
+// The converter's work (see conv.h). Textures: shrunk, palettized (4/8 bit)
+// and swizzled for the PSP GE, so the PSP never decodes or resizes a texture
+// while you play. PSP-1000: animations pre-compressed (ANPV), so loading one
+// doesn't need the float copy and the time to compress it.
+#include "conv.h"
+#include "fsutil.h"
+#include "animconv.h"
+#include "scmpatch.h"
+
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+#include <ctype.h>
+#include <map>
+#include <set>
+#include <vector>
+
+#include <rw.h>
+
+using namespace rw;
+
+namespace conv {
+
+namespace {
+
+// ---- textures (from the old pspconv.cpp) ----
+
+int gWorldMax = 128;
+bool gLite;	// PSP-1000: everything smaller, world textures 16 colours
+bool gLow;	// PSP-2000/3000 "low": world textures keep their size but get 16 colours
+std::set<std::string> gKeepColours;	// peds, vehicles, weapons: stay 256 colours in "low"
+int gNumConverted, gNumFailed;
+
+std::string lower(const std::string &s) { return fs::lower(s); }
+
+bool
+isUiTxd(const std::string &txdName)
+{
+	std::string n = lower(txdName);
+	return n.find("loadsc") == 0 || n.find("intro") == 0 || n.find("splash") == 0 ||
+		n == "news.txd" || n == "outro.txd" || n.find("font") == 0 ||
+		n.find("fronten") == 0 || n.find("frontend") == 0 || n.find("btns") != std::string::npos ||
+		n == "hud.txd" || n == "misc.txd";
+}
+
+// cutscene characters (csplay.txd, cskent.txd...): close-ups of faces,
+// they keep 256 colours and get bigger textures
+bool
+isCutsceneCharTxd(const std::string &txdName)
+{
+	std::string n = lower(txdName);
+	return n.size() > 2 && n.compare(0, 2, "cs") == 0 && n[2] != '_';
+}
+
+int
+maxSizeFor(const std::string &txdName)
+{
+	std::string n = lower(txdName);
+	if(isCutsceneCharTxd(n))
+		return gLite ? 128 : 256;
+	if(gLite){
+		if(n.find("font") == 0)
+			return 256;	// text has to stay readable
+		if(n.find("loadsc") == 0 || n.find("intro") == 0 || n.find("splash") == 0 ||
+		   n == "news.txd" || n == "outro.txd")
+			return 128;
+		if(n.find("fronten") == 0 || n.find("frontend") == 0 || n.find("btns") != std::string::npos)
+			return 128;
+		if(n == "hud.txd" || n == "misc.txd")
+			return 64;
+		if(n == "particle.txd" || n.find("lod") != std::string::npos)
+			return 32;
+		return gWorldMax;
+	}
+	if(n.find("loadsc") == 0 || n.find("intro") == 0 || n.find("splash") == 0 ||
+	   n == "news.txd" || n == "outro.txd")
+		return 256;	// loading screens
+	if(n.find("font") == 0)
+		return 256;
+	if(n.find("fronten") == 0 || n.find("frontend") == 0 || n.find("btns") != std::string::npos)
+		return 256;
+	if(n == "hud.txd" || n == "misc.txd")
+		return 128;
+	if(n == "particle.txd")
+		return 64;
+	if(n.find("lod") != std::string::npos)
+		return 64;
+	return gWorldMax;
+}
+
+int
+palettizeFor(const std::string &txdName)
+{
+	if(isUiTxd(txdName) || isCutsceneCharTxd(txdName))
+		return 1;
+	if(gLite)
+		return 2;
+	if(gLow){
+		std::string n = lower(txdName);
+		size_t dot = n.rfind('.');
+		if(dot != std::string::npos)
+			n = n.substr(0, dot);
+		return gKeepColours.count(n) ? 1 : 2;
+	}
+	return 1;
+}
+
+// txd names of peds, vehicles and weapons from an .ide file
+void
+readKeepColoursFrom(const std::string &path)
+{
+	std::vector<uint8_t> data;
+	if(path.empty() || !fs::readAll(path, data))
+		return;
+	std::string all(data.begin(), data.end());
+	bool keep = false;
+	size_t pos = 0;
+	while(pos < all.size()){
+		size_t eol = all.find('\n', pos);
+		std::string l = lower(all.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos));
+		pos = eol == std::string::npos ? all.size() : eol + 1;
+		size_t a = l.find_first_not_of(" \t\r\n");
+		if(a == std::string::npos || l[a] == '#')
+			continue;
+		l = l.substr(a);
+		if(l.compare(0, 3, "end") == 0 && (l.size() == 3 || !isalnum((unsigned char)l[3]))){
+			keep = false;
+			continue;
+		}
+		if(l.compare(0, 4, "peds") == 0 || l.compare(0, 4, "cars") == 0 || l.compare(0, 4, "weap") == 0){
+			keep = true;
+			continue;
+		}
+		if(!keep || !isdigit((unsigned char)l[0]))
+			continue;
+		// id, model, txd, ...
+		size_t c1 = l.find(','), c2 = c1 == std::string::npos ? c1 : l.find(',', c1+1);
+		if(c2 == std::string::npos)
+			continue;
+		std::string txd = l.substr(c1+1, c2-c1-1);
+		size_t b = txd.find_first_not_of(" \t"), e = txd.find_last_not_of(" \t");
+		if(b != std::string::npos)
+			gKeepColours.insert(txd.substr(b, e-b+1));
+	}
+}
+
+void
+readKeepColours(const std::string &srcDir)
+{
+	gKeepColours.clear();
+	readKeepColoursFrom(fs::resolveNoCase(srcDir, "data/default.ide"));
+	readKeepColoursFrom(fs::resolveNoCase(srcDir, "data/peds.ide"));
+	gKeepColours.insert("player");
+	for(int i = 2; i <= 9; i++)
+		gKeepColours.insert("player" + std::to_string(i));
+	for(int i = 10; i <= 12; i++)
+		gKeepColours.insert("play" + std::to_string(i));
+}
+
+// Convert all textures of a TXD in memory, return new TXD bytes
+bool
+convertTxd(const uint8_t *data, size_t size, const std::string &name, std::vector<uint8_t> &out)
+{
+	StreamMemory in;
+	in.open((uint8*)data, (uint32)size);
+	if(!findChunk(&in, ID_TEXDICTIONARY, nil, nil)){
+		in.close();
+		return false;
+	}
+	TexDictionary *txd = TexDictionary::streamRead(&in);
+	in.close();
+	if(txd == nil)
+		return false;
+
+	int maxSize = maxSizeFor(name);
+	FORLIST(lnk, txd->textures){
+		Texture *tex = Texture::fromDict(lnk);
+		Raster *ras = tex->raster;
+		int pal = palettizeFor(name);
+		// already converted textures are only redone for the lite/low data
+		if(ras == nil)
+			continue;
+		if(ras->platform == PLATFORM_PSP){
+			if(gLow){
+				if(pal != 2 || ras->depth != 8)
+					continue;
+			}else if(!gLite)
+				continue;
+		}
+		Image *img = ras->toImage();
+		if(img == nil){
+			gNumFailed++;
+			continue;
+		}
+		Raster *n = psp::rasterFromImageEx(img, maxSize, pal, 1);
+		img->destroy();
+		if(n == nil){
+			gNumFailed++;
+			continue;
+		}
+		ras->destroy();
+		tex->raster = n;
+		gNumConverted++;
+	}
+
+	uint32 sz = txd->streamGetSize() + 12;
+	out.resize(sz + 64);
+	StreamMemory os;
+	os.open(out.data(), 0, (uint32)out.size());
+	txd->streamWrite(&os);
+	out.resize(os.getLength());
+	os.close();
+	txd->destroy();
+	return true;
+}
+
+void
+startRw(void)
+{
+	static bool started;
+	if(started)
+		return;
+	started = true;
+	Engine::init();
+	registerMeshPlugin();
+	registerNativeDataPlugin();
+	registerAnisotropyPlugin();
+	Engine::open(nil);
+	Engine::start();
+	d3d::isP8supported = 1;	// keep palettes as palettes
+}
+
+// ---- the run ----
+
+struct Stop {};	// thrown to stop (error already reported, or cancelled)
+
+struct Job {
+	const Options &opt;
+	Listener &out;
+	int64_t total = 0, done = 0;
+	double lastShown = -1;
+	int anims = 0, animsFailed = 0, animsKept = 0;
+	int filesCopied = 0;
+	int64_t bytesWritten = 0;
+	std::vector<std::string> animFailures;
+
+	Job(const Options &o, Listener &l) : opt(o), out(l) {}
+
+	void say(const char *fmt, ...) {
+		char b[1024];
+		va_list ap;
+		va_start(ap, fmt);
+		vsnprintf(b, sizeof(b), fmt, ap);
+		va_end(ap);
+		out.line(b);
+	}
+	void fail(const char *fmt, ...) {
+		char b[1024];
+		va_list ap;
+		va_start(ap, fmt);
+		vsnprintf(b, sizeof(b), fmt, ap);
+		va_end(ap);
+		out.line(std::string("ERROR: ") + b);
+		throw Stop();
+	}
+	void advance(int64_t bytes) {
+		done += bytes;
+		double f = total > 0 ? (double)done / (double)total : 0;
+		if(f > 1) f = 1;
+		if(f - lastShown >= 0.002 || f >= 1){
+			lastShown = f;
+			out.progress(f);
+		}
+		if(out.cancelled()){
+			out.line("Cancelled. The output folder is incomplete.");
+			throw Stop();
+		}
+	}
+	static void onCopied(void *job, int64_t n) { ((Job*)job)->advance(n); }
+
+	void write(const std::string &path, const std::vector<uint8_t> &data) {
+		if(!fs::writeAll(path, data))
+			fail("can't write %s (disk full or no permission?)", path.c_str());
+		bytesWritten += (int64_t)data.size();
+	}
+	void read(const std::string &path, std::vector<uint8_t> &data) {
+		if(!fs::readAll(path, data))
+			fail("can't read %s", path.c_str());
+	}
+
+	// one animation file: ANPV for the PSP-1000, otherwise as it is
+	const std::vector<uint8_t> &anim(const std::string &name, const std::vector<uint8_t> &in, std::vector<uint8_t> &conv) {
+		if(opt.target != PSP_1000 || in.empty())
+			return in;
+		if(animconv::isAnpv(in.data(), in.size())){
+			animsKept++;
+			return in;
+		}
+		std::string err;
+		if(animconv::ifpToAnpv(in.data(), in.size(), conv, err)){
+			anims++;
+			return conv;
+		}
+		animsFailed++;
+		if(animFailures.size() < 12)
+			animFailures.push_back(name + " (" + err + ")");
+		return in;
+	}
+};
+
+struct Item {
+	std::string from;	// full path
+	std::string rel;	// as written in the output
+	int64_t size;
+};
+
+void
+walk(const std::string &base, const std::string &rel, std::map<std::string, Item> &items)
+{
+	std::vector<fs::Entry> entries;
+	if(!fs::list(fs::join(base, rel), entries))
+		return;
+	for(auto &e : entries){
+		std::string r = rel.empty() ? e.name : rel + "/" + e.name;
+		if(e.isDir)
+			walk(base, r, items);
+		else{
+			// (an extras file replaces the game's one with the same name)
+			Item it{fs::join(base, r), r, e.size};
+			auto found = items.find(lower(r));
+			if(found != items.end())
+				it.rel = found->second.rel;	// keep the game's spelling
+			items[lower(r)] = it;
+		}
+	}
+}
+
+// the parts of the game the PSP port reads (not movies, mp3, the exe...)
+const char *kFolders[] = { "anim", "data", "models", "TEXT", "txd" };
+
+void
+convertImg(Job &job, const std::string &imgPath, const std::string &dirPath,
+	const std::string &outImg, const std::string &outDir, const char *what)
+{
+	std::vector<uint8_t> dirData;
+	job.read(dirPath, dirData);
+	struct DirEntry {
+		uint32_t offset;	// sectors
+		uint32_t size;	// sectors
+		char name[24];
+	};
+	size_t n = dirData.size() / sizeof(DirEntry);
+	std::vector<DirEntry> entries(n);
+	if(n)
+		memcpy(entries.data(), dirData.data(), n * sizeof(DirEntry));
+	FILE *img = fs::open(imgPath, "rb");
+	if(img == nullptr)
+		job.fail("can't read %s", imgPath.c_str());
+	FILE *out = fs::open(outImg, "wb");
+	if(out == nullptr){
+		fclose(img);
+		job.fail("can't write %s", outImg.c_str());
+	}
+	int64_t inBytes = 0, outBytes = 0;
+	int txds = 0, ifps = 0;
+	uint32_t sector = 0;
+	std::vector<uint8_t> buf, conv, padded;
+	try{
+		for(size_t i = 0; i < n; i++){
+			DirEntry &e = entries[i];
+			buf.resize((size_t)e.size * 2048);
+			std::string name(e.name, strnlen(e.name, 24));
+			if(fseek(img, (long)e.offset * 2048, SEEK_SET) != 0 ||
+			   (!buf.empty() && fread(buf.data(), 1, buf.size(), img) != buf.size()))
+				job.say("  %s: short read, copied what was there", name.c_str());
+			const std::vector<uint8_t> *data = &buf;
+			if(fs::endsWithNoCase(name, ".txd")){
+				if(convertTxd(buf.data(), buf.size(), name, conv)){
+					data = &conv;
+					txds++;
+				}else
+					job.say("  %s: couldn't convert its textures, copied", name.c_str());
+			}else if(fs::endsWithNoCase(name, ".ifp")){
+				data = &job.anim(name, buf, conv);
+				if(data == &conv)
+					ifps++;
+			}
+			uint32_t sectors = (uint32_t)((data->size() + 2047) / 2048);
+			padded.assign(data->begin(), data->end());
+			padded.resize((size_t)sectors * 2048, 0);
+			if(!padded.empty() && fwrite(padded.data(), 1, padded.size(), out) != padded.size())
+				job.fail("can't write %s (disk full?)", outImg.c_str());
+			e.offset = sector;
+			e.size = sectors;
+			sector += sectors;
+			inBytes += (int64_t)buf.size();
+			outBytes += (int64_t)padded.size();
+			job.advance((int64_t)buf.size());
+		}
+	}catch(...){
+		fclose(img);
+		fclose(out);
+		throw;
+	}
+	fclose(img);
+	if(fclose(out) != 0)
+		job.fail("can't write %s (disk full?)", outImg.c_str());
+	job.bytesWritten += outBytes;
+	std::vector<uint8_t> newDir(n * sizeof(DirEntry));
+	if(n)
+		memcpy(newDir.data(), entries.data(), newDir.size());
+	job.write(outDir, newDir);
+	if(job.opt.target == PSP_1000)
+		job.say("%s: %d files, %d texture sets and %d animation files converted, %.1f MB -> %.1f MB",
+			what, (int)n, txds, ifps, inBytes/1048576.0, outBytes/1048576.0);
+	else
+		job.say("%s: %d files, %d texture sets converted, %.1f MB -> %.1f MB",
+			what, (int)n, txds, inBytes/1048576.0, outBytes/1048576.0);
+}
+
+bool
+isTextureFolder(const std::string &relLower)
+{
+	return relLower.compare(0, 7, "models/") == 0 || relLower.compare(0, 4, "txd/") == 0;
+}
+
+}
+
+std::string
+checkFolders(const Options &opt)
+{
+	if(opt.src.empty())
+		return "Choose your GTA Vice City folder.";
+	if(opt.dst.empty())
+		return "Choose an output folder.";
+	if(!fs::isDir(opt.src))
+		return "The GTA Vice City folder doesn't exist.";
+	if(fs::resolveNoCase(opt.src, "models/gta3.img").empty() || fs::resolveNoCase(opt.src, "models/gta3.dir").empty() ||
+	   fs::resolveNoCase(opt.src, "data/main.scm").empty())
+		return "That folder isn't GTA Vice City for PC: it needs models\\gta3.img, models\\gta3.dir and data\\main.scm.";
+	if(fs::samePath(opt.src, opt.dst) || fs::isInside(opt.dst, opt.src))
+		return "The output folder can't be the game folder or inside it: choose another one.";
+	if(fs::isInside(opt.src, opt.dst))
+		return "The game folder can't be inside the output folder: choose another one.";
+	return "";
+}
+
+bool
+run(const Options &opt, Listener &listener)
+{
+	Job job(opt, listener);
+	try{
+		std::string err = checkFolders(opt);
+		if(!err.empty())
+			job.fail("%s", err.c_str());
+
+		gLite = opt.target == PSP_1000;
+		gLow = !gLite && opt.lowColours;
+		gWorldMax = gLite ? 64 : (opt.worldMax > 0 ? opt.worldMax : 128);
+		gNumConverted = gNumFailed = 0;
+		if(gLow)
+			readKeepColours(opt.src);
+		startRw();
+
+		if(gLite)
+			job.say("PSP-1000: world textures %d px with 16 colours, animations pre-compressed", gWorldMax);
+		else
+			job.say("PSP-2000/3000/Go/Street: world textures %d px%s", gWorldMax,
+				gLow ? ", 16 colours (people, vehicles and weapons keep 256)" : "");
+
+		// what goes out: the game's folders, with the repository's extras over them
+		std::map<std::string, Item> items;
+		for(const char *f : kFolders){
+			std::string real = fs::findNoCase(opt.src, f);
+			if(!real.empty()){
+				std::map<std::string, Item> part;
+				walk(opt.src, real, part);
+				for(auto &kv : part){
+					// output folder names as the port expects them
+					Item it = kv.second;
+					it.rel = std::string(f) + it.rel.substr(real.size());
+					items[kv.first] = it;
+				}
+			}
+		}
+		int extras = 0;
+		if(!opt.extras.empty()){
+			if(!fs::isDir(opt.extras))
+				job.say("WARNING: the gamefiles folder isn't next to the converter (%s): the PSP menus will miss their button pictures and texts", opt.extras.c_str());
+			else for(const char *f : kFolders){
+				std::string real = fs::findNoCase(opt.extras, f);
+				if(real.empty())
+					continue;
+				std::map<std::string, Item> part;
+				walk(opt.extras, real, part);
+				for(auto &kv : part){
+					Item it = kv.second;
+					auto found = items.find(kv.first);
+					it.rel = found != items.end() ? found->second.rel : std::string(f) + it.rel.substr(real.size());
+					items[kv.first] = it;
+					extras++;
+				}
+			}
+		}
+		std::string imgRel = "models/gta3.img", dirRel = "models/gta3.dir";
+		std::string cutsImgRel = "anim/cuts.img", cutsDirRel = "anim/cuts.dir";
+		bool cutsHere = items.count(cutsImgRel) && items.count(cutsDirRel);
+		if(!items.count(imgRel) || !items.count(dirRel))
+			job.fail("models\\gta3.img or gta3.dir is missing");
+
+		// sound
+		std::map<std::string, Item> audio;
+		if(opt.audio != AUDIO_NONE){
+			std::string real = fs::findNoCase(opt.src, "Audio");
+			if(real.empty())
+				job.say("WARNING: there's no Audio folder in the game folder: no sound");
+			else{
+				walk(opt.src, real, audio);
+				if(opt.audio == AUDIO_SFX){
+					std::map<std::string, Item> sfx;
+					for(auto &kv : audio){
+						std::string base = kv.first.substr(kv.first.find('/') + 1);
+						if(base == "sfx.raw" || base == "sfx.sdt")
+							sfx[kv.first] = kv.second;
+					}
+					audio.swap(sfx);
+					if(audio.size() < 2)
+						job.say("WARNING: SFX.RAW or SFX.SDT is missing from the Audio folder");
+				}
+				for(auto &kv : audio)
+					kv.second.rel = "Audio" + kv.second.rel.substr(real.size());
+			}
+		}
+
+		for(auto &kv : items)
+			job.total += kv.second.size;
+		for(auto &kv : audio)
+			job.total += kv.second.size;
+		job.say("%d files to write (%.0f MB to read)", (int)(items.size() + audio.size()), job.total/1048576.0);
+		if(extras)
+			job.say("%d files from gamefiles (menus, button pictures, texts) added", extras);
+
+		if(!fs::makeDirs(opt.dst))
+			job.fail("can't create the output folder %s", opt.dst.c_str());
+
+		std::vector<uint8_t> in, conv;
+		int txdFiles = 0;
+		for(auto &kv : items){
+			const std::string &key = kv.first;
+			const Item &it = kv.second;
+			if(key == imgRel || key == dirRel)
+				continue;	// below
+			if(cutsHere && opt.target == PSP_1000 && (key == cutsImgRel || key == cutsDirRel))
+				continue;	// below
+			std::string dst = fs::join(opt.dst, it.rel);
+			size_t cut = dst.find_last_of("/\\");
+			if(cut != std::string::npos && !fs::makeDirs(dst.substr(0, cut)))
+				job.fail("can't create the folder for %s", dst.c_str());
+
+			if(key == "data/main.scm"){
+				job.read(it.from, in);
+				const char *res[] = { "done", "already in the file", "skipped" };
+				std::string note;
+				if(opt.fewerDancers){
+					int r = scmpatch::fewerDancers(in, note);
+					job.say("main.scm: %s (%s)", note.c_str(), res[r]);
+				}
+				if(opt.fewerRioters){
+					int r = scmpatch::fewerRioters(in, note);
+					job.say("main.scm: %s (%s)", note.c_str(), res[r]);
+				}
+				job.write(dst, in);
+				job.advance(it.size);
+			}else if(isTextureFolder(key) && fs::endsWithNoCase(key, ".txd")){
+				job.read(it.from, in);
+				size_t slash = it.rel.find_last_of('/');
+				std::string name = slash == std::string::npos ? it.rel : it.rel.substr(slash + 1);
+				if(convertTxd(in.data(), in.size(), name, conv)){
+					job.write(dst, conv);
+					txdFiles++;
+				}else{
+					job.say("  %s: couldn't convert its textures, copied", it.rel.c_str());
+					job.write(dst, in);
+				}
+				job.advance(it.size);
+			}else if(key.compare(0, 5, "anim/") == 0 && fs::endsWithNoCase(key, ".ifp")){
+				job.read(it.from, in);
+				job.write(dst, job.anim(it.rel, in, conv));
+				job.advance(it.size);
+			}else{
+				if(!fs::copy(it.from, dst, Job::onCopied, &job))
+					job.fail("can't copy %s to %s (disk full?)", it.from.c_str(), dst.c_str());
+				job.bytesWritten += it.size;
+				job.filesCopied++;
+			}
+		}
+		job.say("%d loose texture files converted", txdFiles);
+
+		if(cutsHere && opt.target == PSP_1000){
+			const Item &ci = items[cutsImgRel], &cd = items[cutsDirRel];
+			convertImg(job, ci.from, cd.from, fs::join(opt.dst, ci.rel), fs::join(opt.dst, cd.rel), "anim\\cuts.img (cutscenes)");
+			job.advance(cd.size);
+		}
+		{
+			const Item &gi = items[imgRel], &gd = items[dirRel];
+			fs::makeDirs(fs::join(opt.dst, "models"));
+			convertImg(job, gi.from, gd.from, fs::join(opt.dst, gi.rel), fs::join(opt.dst, gd.rel), "models\\gta3.img");
+			job.advance(gd.size);
+		}
+
+		for(auto &kv : audio){
+			std::string dst = fs::join(opt.dst, kv.second.rel);
+			size_t cut = dst.find_last_of("/\\");
+			if(cut != std::string::npos && !fs::makeDirs(dst.substr(0, cut)))
+				job.fail("can't create the folder for %s", dst.c_str());
+			if(!fs::copy(kv.second.from, dst, Job::onCopied, &job))
+				job.fail("can't copy %s (disk full?)", kv.second.from.c_str());
+			job.bytesWritten += kv.second.size;
+			job.filesCopied++;
+		}
+		if(opt.audio == AUDIO_NONE)
+			job.say("sound: none (the game runs silent)");
+		else
+			job.say("sound: %d files copied", (int)audio.size());
+
+		if(opt.target == PSP_1000){
+			job.say("animations: %d files compressed, %d already compressed, %d left as they were (the game compresses those while loading)",
+				job.anims, job.animsKept, job.animsFailed);
+			for(auto &f : job.animFailures)
+				job.say("  %s", f.c_str());
+		}
+		job.say("textures: %d converted, %d failed", gNumConverted, gNumFailed);
+		job.say("%d other files copied, %.0f MB written", job.filesCopied, job.bytesWritten/1048576.0);
+		listener.progress(1.0);
+		job.say("Done. Copy the contents of %s and EBOOT.PBP into PSP/GAME/<a folder name>/ on the Memory Stick.", opt.dst.c_str());
+		return true;
+	}catch(const Stop &){
+		return false;
+	}catch(const std::bad_alloc &){
+		listener.line("ERROR: out of memory");
+		return false;
+	}
+}
+
+}

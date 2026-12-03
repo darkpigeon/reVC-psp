@@ -58,3 +58,35 @@ jobs:
         with:
           name: ${{ matrix.name }}-elf
           path: build-psp/src/reVC
+
+  # the converter for Windows: VCPSPConverter.exe (window), pspconv.exe
+  # (command line) and the gamefiles folder they add to the game
+  converter-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          cmake -S utils/pspconv -B build-conv -A x64
+          cmake --build build-conv --config Release
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item build-conv/Release/VCPSPConverter.exe, build-conv/Release/pspconv.exe out/
+          Copy-Item -Recurse gamefiles out/gamefiles
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VCPSPConverter-windows
+          path: out/
+
+  # the converter on a pretend game folder (tools/tests/converter) and the
+  # animation round trip (tools/tests/anim)
+  converter-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Converter
+        run: sh tools/tests/converter/run.sh
+      - name: Animations
+        run: sh tools/tests/anim/run.sh

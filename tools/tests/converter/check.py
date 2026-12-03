@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+# Checks the converter's output folder (tools/tests/converter/run.sh).
+# usage: check.py <game> <output> lite|normal <audio: none|sfx|all> <expected main.scm or -> <anpv tool>
+import os, struct, subprocess, sys
+
+game, out, target, audio, scm, anpv = sys.argv[1:7]
+lite = target == 'lite'
+bad = []
+
+def files(root):
+    r = set()
+    for d, _, fs in os.walk(root):
+        for f in fs:
+            r.add(os.path.relpath(os.path.join(d, f), root).replace(os.sep, '/'))
+    return r
+
+def readimg(dirp, imgp):
+    d, body = open(dirp, 'rb').read(), open(imgp, 'rb').read()
+    ents = {}
+    for i in range(0, len(d), 32):
+        off, n, name = struct.unpack_from('<II24s', d, i)
+        ents[name.split(b'\0')[0].decode()] = body[off * 2048:(off + n) * 2048]
+    return ents
+
+def expect(cond, what):
+    if not cond:
+        bad.append(what)
+
+def same_padded(got, want):
+    # an IMG entry: the file, then zeros up to the next 2048 bytes
+    return got[:len(want)] == want and got[len(want):].strip(b'\0') == b''
+
+def to_anpv(data):
+    tmp = os.path.join(out, '..', 'x.ifp')
+    open(tmp, 'wb').write(data)
+    subprocess.check_call([anpv, tmp, tmp + '.anpv'])
+    return open(tmp + '.anpv', 'rb').read()
+
+got = files(out)
+for f in ['anim/ped.ifp', 'anim/cuts.img', 'anim/cuts.dir', 'data/main.scm', 'data/default.ide',
+          'models/gta3.img', 'models/gta3.dir', 'models/Fonts.txd', 'models/generic/wheels.TXD',
+          'models/coll/peds.col', 'txd/LOADSC0.TXD', 'TEXT/american.gxt', 'models/ps3btns.txd',
+          'data/freeroam_miami.scm']:
+    expect(f in got, 'missing ' + f)
+for f in got:
+    expect(not f.startswith(('movies/', 'gta-vc', 'neo/')) and f != 'gamecontrollerdb.txt', 'should not be there: ' + f)
+want_audio = {'none': set(), 'sfx': {'Audio/SFX.RAW', 'Audio/SFX.SDT'},
+              'all': {'Audio/SFX.RAW', 'Audio/SFX.SDT', 'Audio/FLASH.ADF'}}[audio]
+expect({f for f in got if f.startswith('Audio/')} == want_audio, 'sound files: %s' % sorted(f for f in got if f.startswith('Audio/')))
+
+# gamefiles over the game's files
+expect(open(os.path.join(out, 'TEXT/american.gxt'), 'rb').read() != b'old text', 'TEXT/american.gxt not from gamefiles')
+
+# textures: every texture of the TXD is now a PSP one (platform 10 at the
+# start of each native texture's struct)
+def is_psp_txd(data):
+    if len(data) < 12 or struct.unpack_from('<I', data, 0)[0] != 0x16:
+        return False
+    end = 12 + struct.unpack_from('<I', data, 4)[0]
+    p = 12 + 12 + struct.unpack_from('<I', data, 16)[0]   # past the TXD's own struct
+    platforms = []
+    while p + 12 <= min(end, len(data)):
+        cid, size = struct.unpack_from('<II', data, p)
+        if cid == 0x15:
+            platforms.append(struct.unpack_from('<I', data, p + 24)[0])
+        p += 12 + size
+    return len(platforms) > 0 and all(x == 10 for x in platforms)
+for f in ['models/Fonts.txd', 'models/generic/wheels.TXD', 'txd/LOADSC0.TXD', 'models/ps3btns.txd']:
+    expect(is_psp_txd(open(os.path.join(out, f), 'rb').read()), f + ' not converted')
+
+src = readimg(os.path.join(game, 'models/gta3.dir'), os.path.join(game, 'models/gta3.img'))
+dst = readimg(os.path.join(out, 'models/gta3.dir'), os.path.join(out, 'models/gta3.img'))
+expect(list(src) == list(dst), 'gta3.img entries differ: %s' % list(dst))
+for name in src:
+    a, b = src[name], dst.get(name, b'')
+    if name.endswith('.txd'):
+        expect(is_psp_txd(b), 'gta3.img ' + name + ' not converted')
+    elif name.endswith('.ifp'):
+        if lite:
+            expect(same_padded(b, to_anpv(a)), 'gta3.img ' + name + ' not the ANPV of the original')
+        else:
+            expect(a == b, 'gta3.img ' + name + ' changed')
+    else:
+        expect(a == b, 'gta3.img ' + name + ' changed')
+
+cs = readimg(os.path.join(game, 'anim/cuts.dir'), os.path.join(game, 'anim/cuts.img'))
+cd = readimg(os.path.join(out, 'anim/cuts.dir'), os.path.join(out, 'anim/cuts.img'))
+expect(cs['COL_1.DAT'] == cd['COL_1.DAT'], 'cuts.img COL_1.DAT changed')
+ped_in = open(os.path.join(game, 'anim/ped.ifp'), 'rb').read()
+ped_out = open(os.path.join(out, 'anim/ped.ifp'), 'rb').read()
+if lite:
+    expect(same_padded(cd['COL_1.IFP'], to_anpv(cs['COL_1.IFP'])), 'cuts.img COL_1.IFP not the ANPV of the original')
+    expect(ped_out == to_anpv(ped_in), 'anim/ped.ifp not the ANPV of the original')
+else:
+    expect(cd['COL_1.IFP'] == cs['COL_1.IFP'], 'cuts.img COL_1.IFP changed')
+    expect(ped_out == ped_in, 'anim/ped.ifp changed')
+
+if scm != '-':
+    expect(open(os.path.join(out, 'data/main.scm'), 'rb').read() == open(scm, 'rb').read(), 'main.scm not the expected one')
+
+if bad:
+    print('FAIL (%s, sound %s):' % (target, audio))
+    for b in bad:
+        print('  ' + b)
+    sys.exit(1)
+print('ok (%s, sound %s): %d files' % (target, audio, len(got)))

@@ -1,0 +1,38 @@
+#!/bin/sh
+# The converter (utils/pspconv) on a PC, without game files: mkgame.py makes a
+# pretend GTA Vice City folder (real layout, the repository's own textures,
+# synthetic animations), pspconv converts it for both PSP models and every
+# sound choice, and check.py checks the output folder: the files that should
+# be there (and not), textures converted, gta3.img and cuts.img rebuilt with
+# the other files unchanged, animations pre-compressed for the PSP-1000 only
+# (the same bytes as tools/animtool.cpp writes), gamefiles over the game's
+# files. With a main.scm (the PC one) it also checks the script changes
+# against an expected file.
+#   usage: tools/tests/converter/run.sh [main.scm expected-main.scm]
+set -e
+R=$(cd "$(dirname "$0")/../../.." && pwd)
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+cmake -S "$R/utils/pspconv" -B "$T/build" -DCMAKE_BUILD_TYPE=Release > "$T/cmake.log" 2>&1 || { cat "$T/cmake.log"; exit 1; }
+cmake --build "$T/build" -j 4 > "$T/build.log" 2>&1 || { grep -E "error" "$T/build.log"; exit 1; }
+c++ -std=c++17 -O2 -w "$R/tools/animtool.cpp" -o "$T/animtool"
+# animtool writes the ANPV file then checks it; this wrapper prints nothing
+cat > "$T/anpv.sh" <<EOF
+#!/bin/sh
+exec "$T/animtool" "\$1" "\$2"
+EOF
+chmod +x "$T/anpv.sh"
+
+python3 "$R/tools/tests/converter/mkgame.py" "$T/game" "$R" ${1:+"$1"}
+EXPECT=${2:--}
+for target in normal lite; do
+	for audio in none sfx all; do
+		arg=""; [ $target = lite ] && arg=lite
+		"$T/build/pspconv" "$T/game" "$T/out-$target-$audio" $arg --audio $audio --extras "$R/gamefiles" > "$T/log.txt" || { cat "$T/log.txt"; exit 1; }
+		python3 "$R/tools/tests/converter/check.py" "$T/game" "$T/out-$target-$audio" $target $audio "$EXPECT" "$T/anpv.sh"
+	done
+done
+echo "last log:"; sed 's/^/  /' "$T/log.txt" | tr '\r' '\n' | grep -v '^ *[0-9]*%$'
+# refuses an output folder inside the game folder
+if "$T/build/pspconv" "$T/game" "$T/game/out" > "$T/log.txt"; then echo "FAIL: output inside the game folder accepted"; exit 1; fi
+grep -q "can't be the game folder or inside it" "$T/log.txt" && echo "ok: output inside the game folder refused"

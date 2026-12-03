@@ -21,64 +21,72 @@ work this port would not exist.**
 - **PSP-1000:** not supported yet. We are collecting donations to buy a PSP-1000 to test the
   game on it; if you'd like to help, contact us on Instagram or YouTube (@PSPNATIVEPORTS).
 - Your GTA Vice City PC folder (any PC release).
-- From the `release/V5.5` folder of this repository:
-  - `EBOOT.PBP` (the game for the PSP)
-  - `pspconv.exe` (the converter that turns the PC game data into PSP data; Windows)
+- From the `release/V5.5` folder of this repository: `EBOOT.PBP` (the game for the PSP).
+- The converter for Windows, `VCPSPConverter.exe`, with its `gamefiles` folder next to it (from
+  the `VCPSPConverter-windows` download of the repository's builds, or built from
+  `utils/pspconv`). It turns your PC game data into PSP data.
 - About 450 MB free on the Memory Stick, or about 1.9 GB with the full sound.
 
-## Step 1 — Make a working copy of the PC game
+## Step 1 — Convert your game with VCPSPConverter.exe
 
-Copy your whole GTA Vice City folder somewhere else, for example `C:\VC-PSP`. Everything below
-is done on that copy, so your PC game stays as it is.
+Start `VCPSPConverter.exe` (keep the `gamefiles` folder next to it) and fill in its window:
 
-## Step 2 — Add the reVC files
+1. **Your GTA Vice City folder**: the PC game folder (the one with `gta-vc.exe`). It is only
+   read, never changed.
+2. **Output folder**: a new or empty folder, for example `C:\VC-PSP`.
+3. **PSP model**: PSP-2000/3000/Go/Street, or PSP-1000.
+4. **World textures** (PSP-2000 and later): Normal (recommended), Low (16 colours: half the
+   texture memory, looks almost the same; people, vehicles and weapons keep 256), Smaller
+   (64 px) or Sharper (256 px, may run out of memory).
+5. **Sound**: none, sound effects only (`SFX.RAW`, `SFX.SDT`), or everything (radio, cutscene
+   music, mission speech: about 1.4 GB). Without sound the game runs silent.
+6. **Malibu club: 16 dancers instead of 25** and **Riot mission: 16 rioters instead of 21**:
+   both on by default; they make those places run faster (see below).
 
-Copy everything inside the `gamefiles` folder of this repository into `C:\VC-PSP`, and say
-**yes** to overwrite. These are reVC's own extra files: the menu texts (`TEXT\*.gxt`), the
-button pictures and fonts (`models\*.txd`) the port uses.
+Press **Convert**. It takes a few minutes and shows what it does. The output folder then has
+everything the PSP needs: `anim`, `data`, `models`, `TEXT`, `txd` (and `Audio` if you chose
+sound), with:
 
-## Step 3 — Convert the game data with pspconv.exe
+- the textures shrunk (128 px for the world; 64 px with 16 colours for the PSP-1000), turned into
+  palettes and arranged the way the PSP's GE reads them fastest, in the loose `.txd` files and
+  inside `models\gta3.img` (which is rebuilt, with `gta3.dir`);
+- PSP-1000: the animations pre-compressed (`anim\ped.ifp`, the ones in `models\gta3.img` and
+  the cutscenes' in `anim\cuts.img`), so loading one needs no extra memory or time;
+- `data\main.scm` with the changes you ticked;
+- this port's own files from `gamefiles` (menu texts, button pictures, fonts) over the game's.
 
-Open a command prompt (Windows key, type `cmd`, Enter) in the folder where `pspconv.exe` is and run:
+It doesn't copy what the PSP doesn't use (`movies`, `mp3`, the PC program).
+
+**main.scm changes.** They are made in place without moving any code, so saves keep working.
+They are made only to the PC `main.scm` they were written for: the converter checks the exact
+bytes first and skips a change (saying so in its log) when the file is different, for example
+another release or a modded script. Their source is in the
+[UndefinifiedMiami](https://github.com/darkpigeon/UndefinifiedMiami) scripts, branch
+`psp-fewer-dancers` (`main/interiors.sc`, `main/lawyer4.sc`).
+
+- Malibu: the club's script creates 25 dancers when you walk in; it creates 16. The bar's five
+  and the bouncers stay.
+- Riot: the mission creates 16 of its 21 rioters. The riot still starts when you anger more than
+  3 of them or kill more than 2.
+
+**From the command line** (Windows or Linux), `pspconv.exe` does the same:
 
 ```
-pspconv.exe "C:\VC-PSP" "C:\VC-PSP-out"
+pspconv.exe "C:\Games\Vice City" "C:\VC-PSP"                  (PSP-2000 and later)
+pspconv.exe "C:\Games\Vice City" "C:\VC-PSP" lite             (PSP-1000)
+pspconv.exe "C:\Games\Vice City" "C:\VC-PSP" low --audio sfx  (16 colours, sound effects)
 ```
 
-- The first folder is your working copy, the second one is created for the converted files.
-- It takes a few minutes and prints every file it converts, then
-  `done: N textures converted, M failed` (a few failed ones are normal).
-- It writes PSP versions of `models\gta3.img`, `models\gta3.dir`, the loose texture files in
-  `models\` (fonts, HUD, menus, particles, button icons, `generic\wheels.TXD`) and the loading
-  screens in `txd\`. The textures are shrunk (128 px for the world), turned into
-  256-colour palettes and arranged the way the PSP's GE reads them fastest.
+Other words: `64`, `256` (world texture size), `--audio none|sfx|all`, `--no-dancers`,
+`--no-rioters`, `--extras <gamefiles folder>`. `low` also works on data that is already
+converted.
 
-**Options** (a third word after the two folders):
-
-| Command | What it does |
-|---|---|
-| `pspconv.exe "C:\VC-PSP" "C:\VC-PSP-out"` | Normal conversion (recommended). |
-| `pspconv.exe "C:\VC-PSP" "C:\VC-PSP-out" low` | World textures with 16 colours instead of 256: half the texture memory, looks almost the same. People, vehicles, weapons, menus and fonts are unchanged. |
-| `pspconv.exe "C:\VC-PSP" "C:\VC-PSP-out" 64` | Smaller world textures (64 px): less memory, blurrier. `256` makes them sharper but they may not fit in memory. |
-
-`low` also works on data that is already converted (for example the game folder on your
-Memory Stick), so you can try it later without starting over.
-
-## Step 4 — Put the game on the Memory Stick
+## Step 2 — Put the game on the Memory Stick
 
 1. Create a folder for the game in `PSP/GAME/` on the Memory Stick, for example
    `PSP/GAME/Vice City/` (PSP Go: on the internal storage or the Memory Stick Micro).
-2. Copy `EBOOT.PBP` into it.
-3. From `C:\VC-PSP` copy these folders into it: `anim`, `data`, `models`, `TEXT`.
-4. From `C:\VC-PSP-out` copy `models` and `txd` into it and say **yes** to overwrite.
-   The converted `gta3.img`, `gta3.dir` and textures must replace the PC ones.
-5. Sound (optional), from `C:\VC-PSP\Audio` into an `Audio` folder next to `EBOOT.PBP`:
-   - sound effects only: `SFX.RAW` and `SFX.SDT`;
-   - everything (radio, cutscene music, mission speech): the whole `Audio` folder (about 1.4 GB).
-
-   Without the `Audio` folder the game runs silent.
-
-Do **not** copy `movies` or `mp3` (not used).
+2. Copy `EBOOT.PBP` into it (the PSP-1000 has its own, `EBOOT-PSP-1000`).
+3. Copy everything in the converter's output folder into it.
 
 The folder should look like this:
 
@@ -86,11 +94,11 @@ The folder should look like this:
 PSP/GAME/Vice City/
     EBOOT.PBP
     anim/
-    Audio/          (optional)
+    Audio/          (if you chose sound)
     data/
-    models/         (with the converted gta3.img, gta3.dir and .txd files)
+    models/
     TEXT/
-    txd/            (converted)
+    txd/
 ```
 
 Start the game from the XMB (Game > Memory Stick). Plugins (cheat devices, screen recorders,
@@ -212,7 +220,13 @@ cmake --build build-psp                 # -> build-psp/src/EBOOT.PBP
 # the converter (PC; for Windows build it with MinGW or Visual Studio)
 cmake -S utils/pspconv -B build-pspconv
 cmake --build build-pspconv --config Release
+# -> pspconv (command line, Windows and Linux) and, on Windows, VCPSPConverter.exe (the window);
+#    ship gamefiles/ next to them
 ```
+
+The converter is in `utils/pspconv`: `conv.cpp` (the work), `animconv.cpp` (animations to ANPV,
+the same bytes as `tools/animtool.cpp`), `scmpatch.cpp` (the main.scm changes), `gui.cpp` (the
+window) and `pspconv.cpp` (the command line).
 
 The PSP code is mostly in `src/skel/psp` (platform, input, saves, cheat menu, GPS),
 `src/audio/sampman_psp.cpp` (sound) and `vendor/librw/src/psp` (graphics). The tuning limits
@@ -223,6 +237,8 @@ are in `src/core/config.h`, section "Sony PSP". The XMB pictures are `res/psp/IC
 
 ```
 tools/tests/anim/run.sh        # delta-compressed animations (PSP-1000 build)
+tools/tests/converter/run.sh   # the converter on a pretend game folder (add main.scm and the
+                               # expected result to check the script changes too)
 tools/tests/textures/run.sh    # shared textures
 PSPSDK_INC=$PSPDEV/psp/sdk/include tools/tests/vertices/run.sh   # 16 bit world vertices
 tools/tests/sfxadpcm/run.sh     # 4-bit sound effects (sfx_adpcm)
@@ -308,8 +324,8 @@ other unused models. The streaming budget's own making room is unchanged.
 
 ## Known limitations
 
-- Textures must be converted with `pspconv.exe`: unconverted PC data loads slowly and runs out
-  of memory.
+- The game data must be converted with the converter (`VCPSPConverter.exe` or `pspconv`):
+  unconverted PC data loads slowly and runs out of memory.
 - Objects pop in instead of fading in (saves a lot of CPU).
 - No full-motion videos.
 
