@@ -58,7 +58,8 @@ struct PspCutsceneDraw {
 };
 extern PspCutsceneDraw pspCutsceneDraw;
 void pspCutsceneDrawDistance(bool on);	// START_CUTSCENE / CLEAR_CUTSCENE
-void pspCutsceneCleared(void);	// CLEAR_CUTSCENE: the emergency reserve is taken back if used (psp.cpp)
+void pspCutsceneCleared(void);	// CLEAR_CUTSCENE: models let go of unloaded, the emergency reserve taken back if used (psp.cpp)
+void pspScriptReleasedModel(int32 id);	// mark_model_as_no_longer_needed / unload_special_character
 float pspDrawDistanceNow(void);	// the one in use now: cutscene or pspDynDrawDistance
 extern float pspDynLodScale;	// lod scale in use
 extern float pspDynDensity;	// people/traffic multiplier in use (auto quality, 0.6 - 1)

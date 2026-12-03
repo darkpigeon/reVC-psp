@@ -831,6 +831,9 @@ int8 CRunningScript::ProcessCommands500To599(int32 command)
 		if (model < 0)
 			model = CTheScripts::UsedObjectArray[-model].index;
 		CStreaming::SetMissionDoesntRequireModel(model);
+#ifdef PSP
+		pspScriptReleasedModel(model);	// (unloaded right away after CLEAR_CUTSCENE)
+#endif
 		return 0;
 	}
 	case COMMAND_GRAB_PHONE:
@@ -1293,6 +1296,9 @@ int8 CRunningScript::ProcessCommands600To699(int32 command)
 	case COMMAND_UNLOAD_SPECIAL_CHARACTER:
 		CollectParameters(&m_nIp, 1);
 		CStreaming::SetMissionDoesntRequireSpecialChar(ScriptParams[0] - 1);
+#ifdef PSP
+		pspScriptReleasedModel(ScriptParams[0] - 1 + MI_SPECIAL01);
+#endif
 		return 0;
 	case COMMAND_RESET_NUM_OF_MODELS_KILLED_BY_PLAYER:
 		CDarkel::ResetModelsKilledByPlayer();
