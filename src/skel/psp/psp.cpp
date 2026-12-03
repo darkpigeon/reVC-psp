@@ -2124,10 +2124,49 @@ memoryMaintenance(void)
 			if(pspFreeHeapKB() < (interior ? MIN_FREE_TRIGGER_INTERIOR_KB : MIN_FREE_TRIGGER_KB))
 				pspEnsureFreeMemory(MIN_FREE_KB);
 		}
-		if((frame % 30) == 15 && !CCutsceneMgr::IsRunning()){
+		// Paused for 30 s when it didn't help: in the Malibu the largest
+		// block stayed at 255 KB however much went, and what went was the
+		// club's own outside walls (club_exterior02/10, in view), streamed
+		// straight back in; with the budget held at what's loaded each
+		// reload pushed out another of the club's textures (cl_vegbits.txd
+		// was read 99 times in a few minutes, 8-18 frames over 33 ms per
+		// second instead of 1). It stops when the largest block didn't grow
+		// by 32 KB, or when a model it unloaded in the last 30 s is back.
+		static struct {
+			uint32 pauseUntil;
+			uint32 when[32];
+			int16 id[32];
+			int n;
+		} back;
+		uint32 nowMs = CTimer::GetTimeInMilliseconds();
+		if((frame % 30) == 15 && !CCutsceneMgr::IsRunning() && back.n > 0 &&
+		   (int32)(nowMs - back.pauseUntil) >= 0){
+			// anything unloaded here lately loaded again?
+			int keep = 0, again = -1;
+			for(int k = 0; k < back.n; k++){
+				if(nowMs - back.when[k] > 30000)
+					continue;
+				if(again < 0 && CStreaming::HasModelLoaded(back.id[k]))
+					again = back.id[k];
+				back.id[keep] = back.id[k];
+				back.when[keep++] = back.when[k];
+			}
+			back.n = keep;
+			if(again >= 0){
+				back.pauseUntil = nowMs + 30000;
+				back.n = 0;
+				char name[32], b[192];
+				pspStreamName(again, name, sizeof(name));
+				snprintf(b, sizeof(b), "memory: free memory in small pieces, but %s came straight back after being unloaded: not unloading for that for 30 s (largest block %d KB)\n",
+					name, pspLargestFreeKB(1024));
+				pspLog(b);
+			}
+		}
+		if((frame % 30) == 15 && !CCutsceneMgr::IsRunning() && (int32)(nowMs - back.pauseUntil) >= 0){
 			// the free memory got cut up into small gaps: unload a few
 			// unused models so they join up again (big loads need 512 KB+)
 			int largest = pspLargestFreeKB(1024);
+			int largestBefore = largest;
 			if(largest < 768){
 				// which ones, for the log (the same ones again and again
 				// means they're streamed straight back in)
@@ -2141,6 +2180,10 @@ memoryMaintenance(void)
 						break;
 					n++;
 					int id = pspLastRemovedModel;
+					if(id >= 0 && back.n < (int)ARRAY_SIZE(back.id)){
+						back.id[back.n] = (int16)id;
+						back.when[back.n++] = nowMs;
+					}
 					if(id >= 0){
 						int k;
 						for(k = 0; k < un.n && un.id[k] != id; k++);
@@ -2154,11 +2197,17 @@ memoryMaintenance(void)
 					if((n & 7) == 0) largest = pspLargestFreeKB(1024);
 				}
 				un.total += n;
+				// didn't join anything up: leave it for 30 s
+				bool useless = n > 0 && pspLargestFreeKB(1024) < largestBefore + 32;
+				if(useless){
+					back.pauseUntil = nowMs + 30000;
+					back.n = 0;
+				}
 				// (every time, at most once in 5 s: a cap of 40 lines ran
 				// out long before the crash it would have explained)
 				static uint32 lastLog;
 				uint32 now = CTimer::GetTimeInMilliseconds();
-				if(now - lastLog >= 5000 || lastLog == 0){
+				if(now - lastLog >= 5000 || lastLog == 0 || useless){
 					lastLog = now;
 					char b[640];
 					int len = snprintf(b, sizeof(b), "memory: free memory in small pieces, unloaded %d models (since the last such line), largest block now %d KB", un.total, pspLargestFreeKB(1024));
@@ -2171,6 +2220,8 @@ memoryMaintenance(void)
 					}
 					if(len < (int)sizeof(b) - 8 && un.n == (int)ARRAY_SIZE(un.id))
 						len += snprintf(b + len, sizeof(b) - len, ", ...");
+					if(useless && len < (int)sizeof(b) - 48)
+						len += snprintf(b + len, sizeof(b) - len, " (didn't help: not unloading for 30 s)");
 					snprintf(b + (len < (int)sizeof(b) - 2 ? len : (int)sizeof(b) - 2), 2, "\n");
 					pspLog(b);
 					un.n = un.total = 0;

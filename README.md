@@ -264,7 +264,12 @@ loaded car model fell off it.
 PSP-1000: the free-memory check (every 10 frames) unloads unused models only when less than 1 MB
 is free (860 KB inside interiors, like the Malibu), and then up to 1.5 MB. It used to unload whenever less than 1.5 MB was free, which in
 busy interiors (the Malibu with 37 people sat at 1.2-1.5 MB) unloaded and reloaded the same models
-three times a second. The log's `WHERE` lines also say how many characters are in the world and
+three times a second. When the free memory is cut up into small pieces (largest under 768 KB),
+unused models are unloaded every second so the pieces join up; that stops for 30 s when it didn't
+make the largest piece 32 KB bigger, or when a model it unloaded in the last 30 s is loaded again
+(in the Malibu it kept unloading the club's outside walls, which came straight back and pushed out
+the club's textures: `free memory in small pieces ... (didn't help: not unloading for 30 s)` and
+`... came straight back after being unloaded` in the log). The log's `WHERE` lines also say how many characters are in the world and
 how many are drawn a frame (on average and at most). A character within 30 m in front of the
 camera that isn't drawn gets a `character not drawn` line with the reason (no model copy, invisible
 flag, in a vehicle, judged off-screen, behind an occluder, or never looked at), again after 5 s if
