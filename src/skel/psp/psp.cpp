@@ -896,7 +896,7 @@ pspCutsceneDrawDistance(bool on)
 void
 pspCutsceneCleared(void)
 {
-	pspStartAfterRelease(CCutsceneMgr::GetCutsceneName());
+	pspStartAfterRelease(CCutsceneMgr::GetCutsceneName(), true);
 }
 
 //
@@ -935,6 +935,10 @@ static int batches;	// model batches unloaded for failed allocations this frame
 #define MIN_FREE_TRIGGER_KB MIN_FREE_KB
 #define MIN_FREE_TRIGGER_INTERIOR_KB MIN_FREE_KB
 #endif
+// the reserve is taken back (after it was used) only with this much free
+// besides it: taken back while memory is short, the next big allocation
+// fails and uses it straight away again
+#define RESERVE_MARGIN_KB (1024)
 
 static void
 memLog(const char *what, size_t size)
@@ -964,8 +968,9 @@ static struct {
 	// 5 s): the models the script lets go of are unloaded, and the emergency
 	// reserve taken back if it was used (memoryMaintenance)
 	uint32 clearUntil;
-	char why[24];		// for the log: the cutscene's name, or "area N"
-	bool refill;		// the reserve is to be taken back
+	char why[24];		// for the log: the cutscene's name, "area N", "respawn"
+	bool unloadForReserve;	// may unload unused models to take the reserve back (cutscenes)
+	bool reserveMissing;	// the reserve was used at some point in the window
 	int unloadedReleased;	// models the script let go of, unloaded
 	int unloadedForReserve;	// unused models unloaded for the reserve
 	int numReleased;
@@ -1877,10 +1882,14 @@ pspScriptReleasedModel(int32 id)
 		memState.released[memState.numReleased++] = (int16)id;
 }
 
-// CLEAR_CUTSCENE (pspCutsceneCleared) or SET_AREA_VISIBLE (Script7.cpp):
-// 5 s from now. Again while it's on: 5 s from then, what's noted is kept.
+// CLEAR_CUTSCENE (pspCutsceneCleared), SET_AREA_VISIBLE (Script7.cpp), a
+// respawn after dying or being busted (GameLogic.cpp) or a loaded save
+// (Game.cpp): 5 s from now. Again while it's on: 5 s from then, what's
+// noted is kept. Unused models are unloaded to make room for the reserve
+// only after cutscenes (the screen's faded): elsewhere they'd stream
+// straight back in (the Malibu).
 void
-pspStartAfterRelease(const char *why)
+pspStartAfterRelease(const char *why, bool unloadForReserve)
 {
 	bool on = memState.clearUntil != 0;
 	memState.clearUntil = CTimer::GetTimeInMillisecondsPauseMode() + 5000;
@@ -1890,10 +1899,11 @@ pspStartAfterRelease(const char *why)
 		memState.unloadedReleased = 0;
 		memState.unloadedForReserve = 0;
 		memState.numReleased = 0;
-		memState.refill = false;
+		memState.unloadForReserve = false;
+		memState.reserveMissing = false;
 	}
-	if(emergencyReserve == nil)
-		memState.refill = true;
+	if(unloadForReserve)
+		memState.unloadForReserve = true;
 	strncpy(memState.why, why ? why : "", sizeof(memState.why)-1);
 	memState.why[sizeof(memState.why)-1] = '\0';
 }
@@ -1956,29 +1966,30 @@ pspAfterCutsceneStep(void)
 			memState.released[i] = -1;	// done
 		}
 
-	if(memState.refill){
-		if(emergencyReserve == nil)
-			emergencyReserve = __real_malloc(RESERVE_SIZE);
-		if(emergencyReserve == nil){
-			// no piece that big yet: a batch of unused models, then again
+	// The reserve, whenever it's missing in the window (it may be used up
+	// after the window opened: the Malibu's load scene). Taken back only
+	// with 1 MB free besides it, or the next big allocation fails and uses
+	// it straight away again.
+	if(emergencyReserve == nil){
+		memState.reserveMissing = true;
+		for(int pass = 0; pass < 2 && emergencyReserve == nil; pass++){
+			if(pspFreeHeapKB() >= RESERVE_SIZE/1024 + RESERVE_MARGIN_KB)
+				emergencyReserve = __real_malloc(RESERVE_SIZE);
+			if(emergencyReserve || pass > 0 || !memState.unloadForReserve)
+				break;
+			// (after cutscenes) no room or no piece that big yet: a batch of
+			// unused models (LODs first), then again
 			int k = 0;
 			while(k < 32 && CStreaming::RemoveModelForMemory())
 				k++;
 			memState.unloadedForReserve += k;
-			if(k > 0)
-				emergencyReserve = __real_malloc(RESERVE_SIZE);
-			if(emergencyReserve == nil && (k == 0 || CTimer::GetTimeInMillisecondsPauseMode() > memState.clearUntil)){
-				snprintf(b, sizeof(b), "memory: emergency reserve not refilled after %s: no %d KB piece (largest %d KB, %d KB free); %d models the script let go of and %d more unloaded\n",
-					cut, RESERVE_SIZE/1024, pspLargestFreeKB(1024), pspFreeHeapKB(), memState.unloadedReleased, memState.unloadedForReserve);
-				pspLog(b);
-				memState.refill = false;
-			}
+			if(k == 0)
+				break;
 		}
 		if(emergencyReserve){
 			snprintf(b, sizeof(b), "memory: emergency reserve refilled after %s: %d KB; %d models the script let go of and %d more unloaded, %d KB free, largest piece %d KB\n",
 				cut, RESERVE_SIZE/1024, memState.unloadedReleased, memState.unloadedForReserve, pspFreeHeapKB(), pspLargestFreeKB(1024));
 			pspLog(b);
-			memState.refill = false;
 		}
 	}
 
@@ -2002,8 +2013,14 @@ pspAfterCutsceneStep(void)
 		}
 		sprintf(p, "; %d KB free, largest piece %d KB\n", pspFreeHeapKB(), pspLargestFreeKB(1024));
 		pspLog(b);
+		if(emergencyReserve == nil && memState.reserveMissing){
+			int fr = pspFreeHeapKB(), lg = pspLargestFreeKB(1024);
+			snprintf(b, sizeof(b), "memory: emergency reserve not refilled after %s: %s (%d KB free, largest piece %d KB)%s\n",
+				cut, fr < RESERVE_SIZE/1024 + RESERVE_MARGIN_KB ? "not enough free memory besides it" : "no piece that big",
+				fr, lg, memState.unloadForReserve ? "" : "; taken back later, when there's a piece");
+			pspLog(b);
+		}
 		memState.clearUntil = 0;
-		memState.refill = false;
 	}
 }
 
@@ -2181,7 +2198,7 @@ memoryMaintenance(void)
 #endif
 	}
 	pspAfterCutsceneStep();	// after CLEAR_CUTSCENE (pspCutsceneCleared)
-	if(emergencyReserve == nil){
+	if(emergencyReserve == nil && pspFreeHeapKB() >= RESERVE_SIZE/1024 + RESERVE_MARGIN_KB){
 		emergencyReserve = __real_malloc(RESERVE_SIZE);
 		if(emergencyReserve){
 			char b[96];

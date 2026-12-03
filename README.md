@@ -245,12 +245,12 @@ failed allocation it doesn't go up for 10 s. An allocation that fails with enoug
 (in pieces too small for it) leaves the budget as it is. The `memory: streaming budget` lines in the log show it. `fixed_data_kb = 7200` (testing aid) uses a fixed value instead, without the following;
 7200 is the old estimate.
 
-After `CLEAR_CUTSCENE` or `SET_AREA_VISIBLE` (entering or leaving an interior), for 5 s, the models the script lets go of (`unload_special_character`,
+After `CLEAR_CUTSCENE`, `SET_AREA_VISIBLE` (entering or leaving an interior), a respawn (dying, busted) or a loaded save, for 5 s, the models the script lets go of (`unload_special_character`,
 `mark_model_as_no_longer_needed`: the cutscene's characters, the yacht) are unloaded at the end
 of the frame as soon as nothing uses them; let go of, they'd otherwise count as just used and go
-last, after the streets. If the cutscene used the emergency reserve (512 KB, PSP-1000; 1 MB
-otherwise), it's taken back then too; with no piece that big yet, unused models go a batch a
-frame. The original game tidied memory up at that point (`CGame::DrasticTidyUpMemory`, which
+last, after the streets. If the emergency reserve (512 KB, PSP-1000; 1 MB otherwise) is missing at
+any point then, it's taken back, with 1 MB free besides it (the usual refill waits for that too);
+after a cutscene only, with no room or piece that big yet, unused models go a batch a frame. The original game tidied memory up at that point (`CGame::DrasticTidyUpMemory`, which
 moves everything together); with `malloc` that's an empty function. The log says how it went
 (`emergency reserve refilled after ...` / `not refilled`, and `after ...: N models the script let
 go of unloaded; still in use (kept): ...; cars, left to the car slots: ...`; after an area change

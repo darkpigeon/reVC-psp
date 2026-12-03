@@ -974,6 +974,11 @@ void CGame::InitialiseWhenRestarting(void)
 #ifdef USE_TEXTURE_POOL
 	_TexturePoolsUnknown(true);
 #endif
+#ifdef PSP
+	// a loaded save (or a restart): the emergency reserve is taken back if
+	// it was used
+	pspStartAfterRelease("loaded save");
+#endif
 }
 
 void CGame::Process(void) 
