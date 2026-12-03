@@ -893,11 +893,10 @@ pspCutsceneDrawDistance(bool on)
 // back at the end of the frame (memoryMaintenance): by then the script has
 // let go of the cutscene's characters and objects (unload_special_character
 // follows clear_cutscene) and the streets haven't streamed back in yet.
-static void pspStartAfterCutscene(void);
 void
 pspCutsceneCleared(void)
 {
-	pspStartAfterCutscene();
+	pspStartAfterRelease(CCutsceneMgr::GetCutsceneName());
 }
 
 //
@@ -961,10 +960,11 @@ static struct {
 	uint32 lastInstLetGo;	// memoryMaintenance, a model's first draw starved
 	uint32 lastStarveLog, loggedFailures;	// models still put off (quiet tries)
 	uint32 prepUntil;	// cutscene models made ready to draw as they load until then
-	// after CLEAR_CUTSCENE (pspCutsceneCleared, for 5 s): the models the
-	// script lets go of are unloaded, and the emergency reserve taken back
-	// if the cutscene used it (memoryMaintenance)
+	// after CLEAR_CUTSCENE or SET_AREA_VISIBLE (pspStartAfterRelease, for
+	// 5 s): the models the script lets go of are unloaded, and the emergency
+	// reserve taken back if it was used (memoryMaintenance)
 	uint32 clearUntil;
+	char why[24];		// for the log: the cutscene's name, or "area N"
 	bool refill;		// the reserve is to be taken back
 	int unloadedReleased;	// models the script let go of, unloaded
 	int unloadedForReserve;	// unused models unloaded for the reserve
@@ -1863,8 +1863,8 @@ followFreeMemory(bool failed)
 }
 #endif
 
-// models the script lets go of after CLEAR_CUTSCENE (Script3.cpp:
-// mark_model_as_no_longer_needed, unload_special_character)
+// models the script lets go of after CLEAR_CUTSCENE or SET_AREA_VISIBLE
+// (Script3.cpp: mark_model_as_no_longer_needed, unload_special_character)
 void
 pspScriptReleasedModel(int32 id)
 {
@@ -1877,16 +1877,25 @@ pspScriptReleasedModel(int32 id)
 		memState.released[memState.numReleased++] = (int16)id;
 }
 
-static void
-pspStartAfterCutscene(void)
+// CLEAR_CUTSCENE (pspCutsceneCleared) or SET_AREA_VISIBLE (Script7.cpp):
+// 5 s from now. Again while it's on: 5 s from then, what's noted is kept.
+void
+pspStartAfterRelease(const char *why)
 {
+	bool on = memState.clearUntil != 0;
 	memState.clearUntil = CTimer::GetTimeInMillisecondsPauseMode() + 5000;
 	if(memState.clearUntil == 0)
 		memState.clearUntil = 1;
-	memState.refill = emergencyReserve == nil;
-	memState.unloadedReleased = 0;
-	memState.unloadedForReserve = 0;
-	memState.numReleased = 0;
+	if(!on){
+		memState.unloadedReleased = 0;
+		memState.unloadedForReserve = 0;
+		memState.numReleased = 0;
+		memState.refill = false;
+	}
+	if(emergencyReserve == nil)
+		memState.refill = true;
+	strncpy(memState.why, why ? why : "", sizeof(memState.why)-1);
+	memState.why[sizeof(memState.why)-1] = '\0';
 }
 
 // a model the script has let go of: loaded, nothing uses it, removable
@@ -1920,7 +1929,8 @@ pspUnloadReleased(int32 id)
 	return true;
 }
 
-// End of every frame for 5 s after CLEAR_CUTSCENE (pspCutsceneCleared).
+// End of every frame for 5 s after CLEAR_CUTSCENE (pspCutsceneCleared) or
+// SET_AREA_VISIBLE.
 // The script's let go of models only count as just used (removed last by the
 // streamer, after the streets): the cutscene's characters and objects and
 // whatever it marked no longer needed (the yacht) are unloaded as soon as
@@ -1933,7 +1943,7 @@ pspAfterCutsceneStep(void)
 	if(memState.clearUntil == 0)
 		return;
 	char b[320];
-	const char *cut = CCutsceneMgr::GetCutsceneName();
+	const char *cut = memState.why;
 	for(int32 id = MI_SPECIAL01; id <= MI_SPECIAL21; id++)
 		if(pspUnloadReleased(id))
 			memState.unloadedReleased++;
@@ -1976,15 +1986,19 @@ pspAfterCutsceneStep(void)
 		// the end: what the script let go of that's still in use stays
 		char *p = b;
 		p += snprintf(b, sizeof(b), "memory: after %s: %d models the script let go of unloaded", cut, memState.unloadedReleased);
-		int kept = 0;
-		for(int i = 0; i < memState.numReleased && p - b < 240; i++){
-			int32 id = memState.released[i];
-			if(id < 0)
-				continue;
-			CBaseModelInfo *mi = CModelInfo::GetModelInfo(id);
-			if(mi == nil || CStreaming::ms_aInfoForModel[id].m_loadState != STREAMSTATE_LOADED)
-				continue;
-			p += sprintf(p, "%s %s", kept++ ? "," : "; still in use (kept):", mi->GetModelName());
+		// (two lists: cars are left to the car slots, the rest stayed in use)
+		for(int cars = 0; cars < 2; cars++){
+			int kept = 0;
+			for(int i = 0; i < memState.numReleased && p - b < 240; i++){
+				int32 id = memState.released[i];
+				if(id < 0)
+					continue;
+				CBaseModelInfo *mi = CModelInfo::GetModelInfo(id);
+				if(mi == nil || CStreaming::ms_aInfoForModel[id].m_loadState != STREAMSTATE_LOADED ||
+				   (mi->GetModelType() == MITYPE_VEHICLE) != (cars == 1))
+					continue;
+				p += sprintf(p, "%s %s", kept++ ? "," : cars ? "; cars, left to the car slots:" : "; still in use (kept):", mi->GetModelName());
+			}
 		}
 		sprintf(p, "; %d KB free, largest piece %d KB\n", pspFreeHeapKB(), pspLargestFreeKB(1024));
 		pspLog(b);

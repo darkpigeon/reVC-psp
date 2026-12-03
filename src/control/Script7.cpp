@@ -1,4 +1,7 @@
 #include "common.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 #include "Script.h"
 #include "ScriptCommands.h"
@@ -135,6 +138,15 @@ int8 CRunningScript::ProcessCommands1200To1299(int32 command)
 		CollectParameters(&m_nIp, 1);
 		CGame::currArea = ScriptParams[0];
 		CStreaming::RemoveBuildingsNotInArea(ScriptParams[0]); 
+#ifdef PSP
+		{
+			// models the script lets go of from here are unloaded right away
+			// (5 s), as after CLEAR_CUTSCENE
+			char why[24];
+			snprintf(why, sizeof(why), "area %d", ScriptParams[0]);
+			pspStartAfterRelease(why);
+		}
+#endif
 		return 0;
 	case COMMAND_SET_CUTSCENE_ANIM_TO_LOOP:
 	{
