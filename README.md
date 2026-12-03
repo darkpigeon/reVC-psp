@@ -151,7 +151,7 @@ delete it to get the defaults back) and restart the game.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `draw_distance` | 450 (PSP-1000: 120, at most 250) | The furthest the world is drawn, in metres. With `auto_quality` on it's the upper limit. Not in cutscenes: they always draw up to 750 m (`PSP_CUTSCENE_DRAW_DISTANCE`, psptune.h, no setting), or less where the weather or time of day has the fog closer. |
+| `draw_distance` | 450 (PSP-1000: 120, at most 250) | The furthest the world is drawn, in metres. With `auto_quality` on it's the upper limit. Not in cutscenes: from the script's `LOAD_CUTSCENE` to its `CLEAR_CUTSCENE` the world is drawn up to 800 m (PSP-1000: 500; `PSP_CUTSCENE_DRAW_DISTANCE`, psptune.h, no setting), or less where the weather or time of day has the fog closer. |
 | `min_draw_distance` | 400 | The shortest draw distance `auto_quality` may use. |
 | `auto_quality` | 1 | Holds the frame rate: when frames get slow, detail switches to low models sooner, then the draw distance comes in, then people and cars are thinned out (never below 80%). 0 = fixed settings. |
 | `lod_scale` | 0.60 | How far detailed models are kept before the low detail ones. |

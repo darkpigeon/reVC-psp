@@ -864,10 +864,27 @@ psCameraBeginUpdate(RwCamera *camera)
 
 
 // draw distance in use now: cutscenes have their own (psptune.h)
+int pspFreeHeapKB(void);
+PspCutsceneDraw pspCutsceneDraw;
+
 float
 pspDrawDistanceNow(void)
 {
-	return CCutsceneMgr::IsRunning() ? PSP_CUTSCENE_DRAW_DISTANCE : pspDynDrawDistance;
+	return pspCutsceneDraw.on ? PSP_CUTSCENE_DRAW_DISTANCE : pspDynDrawDistance;
+}
+
+void
+pspCutsceneDrawDistance(bool on, const char *name)
+{
+	if(on){
+		strncpy(pspCutsceneDraw.name, name ? name : "", sizeof(pspCutsceneDraw.name)-1);
+		pspCutsceneDraw.name[sizeof(pspCutsceneDraw.name)-1] = '\0';
+		debug("cutscene: %s loaded, draw distance %d m until it's cleared, %d KB free\n",
+			pspCutsceneDraw.name, (int)PSP_CUTSCENE_DRAW_DISTANCE, pspFreeHeapKB());
+	}else if(pspCutsceneDraw.on)
+		debug("cutscene: %s cleared, draw distance back to %d m, %d KB free\n",
+			pspCutsceneDraw.name, (int)pspDynDrawDistance, pspFreeHeapKB());
+	pspCutsceneDraw.on = on;
 }
 
 //
@@ -3492,6 +3509,7 @@ void CapturePad(RwInt32 padID)
 				CStreaming::RequestSpecialChar(0, "csplay", STREAMFLAGS_DEPENDENCY | STREAMFLAGS_SCRIPTOWNED);
 				CStreaming::LoadAllRequestedModels(false);
 				CCutsceneMgr::LoadCutsceneData(cutName);
+				pspCutsceneDrawDistance(true, cutName);	// (as the script's LOAD_CUTSCENE)
 				CCutsceneMgr::ms_cutsceneLoadStatus = 1;
 				state = 2;
 			}else if(state == 2 && CCutsceneMgr::IsRunning() && CCutsceneMgr::HasCutsceneFinished()){
