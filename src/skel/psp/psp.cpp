@@ -2112,20 +2112,51 @@ memoryMaintenance(void)
 			// unused models so they join up again (big loads need 512 KB+)
 			int largest = pspLargestFreeKB(1024);
 			if(largest < 768){
+				// which ones, for the log (the same ones again and again
+				// means they're streamed straight back in)
+				static struct { int n, total; int16 id[48]; uint8 times[48]; } un;
 				int n = 0;
-				while(n < 32 && largest < 1024 && CStreaming::RemoveModelForMemory()){	// (LODs first)
+				for(;;){
+					if(n >= 32 || largest >= 1024)
+						break;
+					pspLastRemovedModel = -1;
+					if(!CStreaming::RemoveModelForMemory())	// (LODs first)
+						break;
 					n++;
+					int id = pspLastRemovedModel;
+					if(id >= 0){
+						int k;
+						for(k = 0; k < un.n && un.id[k] != id; k++);
+						if(k < un.n){
+							if(un.times[k] < 255) un.times[k]++;
+						}else if(un.n < (int)ARRAY_SIZE(un.id)){
+							un.id[un.n] = (int16)id;
+							un.times[un.n++] = 1;
+						}
+					}
 					if((n & 7) == 0) largest = pspLargestFreeKB(1024);
 				}
+				un.total += n;
 				// (every time, at most once in 5 s: a cap of 40 lines ran
 				// out long before the crash it would have explained)
 				static uint32 lastLog;
 				uint32 now = CTimer::GetTimeInMilliseconds();
 				if(now - lastLog >= 5000 || lastLog == 0){
 					lastLog = now;
-					char b[128];
-					snprintf(b, sizeof(b), "memory: free memory in small pieces, unloaded %d models, largest block now %d KB\n", n, pspLargestFreeKB(1024));
+					char b[640];
+					int len = snprintf(b, sizeof(b), "memory: free memory in small pieces, unloaded %d models (since the last such line), largest block now %d KB", un.total, pspLargestFreeKB(1024));
+					for(int k = 0; k < un.n && len < (int)sizeof(b) - 48; k++){
+						char name[32];
+						pspStreamName(un.id[k], name, sizeof(name));
+						len += snprintf(b + len, sizeof(b) - len, "%s %s", k ? "," : ":", name);
+						if(un.times[k] > 1)
+							len += snprintf(b + len, sizeof(b) - len, " x%d", un.times[k]);
+					}
+					if(len < (int)sizeof(b) - 8 && un.n == (int)ARRAY_SIZE(un.id))
+						len += snprintf(b + len, sizeof(b) - len, ", ...");
+					snprintf(b + (len < (int)sizeof(b) - 2 ? len : (int)sizeof(b) - 2), 2, "\n");
 					pspLog(b);
+					un.n = un.total = 0;
 				}
 			}
 		}
