@@ -279,9 +279,11 @@ added on top of the pose), are posed every frame. A skipped pose keeps last fram
 only counts the animation's time; the next pose catches up with the key frames in one go and makes
 the rotations (the costly part, sin/cos) of the last two only, not of every key frame passed. The
 same goes for looking key frames up from the start of an animation (a character coming on screen).
-The log's `PROF process` line has the animations' time (`anims`) apart from `control`, and a
+A character whose pose was skipped and who hasn't moved or turned since keeps its skeleton too
+(the bones' matrices, rebuilt every frame otherwise before drawing); anyone posed, moving, driving
+or just shot is rebuilt. The log's `PROF process` line has the animations' time (`anims`) apart from `control`, and a
 `PROF characters` line says how many were animated on screen a frame, how many posed and how many
-skipped, the share of frames in crowd mode, and the scene and GE wait times next to them.
+skipped, how many skeletons were rebuilt and kept (and the time rebuilding), the share of frames in crowd mode, and the scene and GE wait times next to them.
 
 Batch loads (a mission's `load_all_models_now`, loading a scene or a save, a cutscene's objects)
 take the biggest file that's ready first, while the heap still has its big free pieces, instead of

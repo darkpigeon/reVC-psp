@@ -82,6 +82,16 @@ struct PspPedDraws {
 	int animated, posed, skipped, crowdFrames, animFrames;
 	uint32 geWaitMark;	// GE wait counter at the last PROF lines
 	uint32 clearSince;	// frame the screen was last faded or a menu up (not-drawn check)
+	// Skeletons (CPed::PreRender): the bones' matrices are rebuilt only when
+	// the pose or the ped's place changed. Per ped pool slot: the frame its
+	// pose was last made / last skipped (CWorld::Process), the frame its
+	// skeleton was last rebuilt, for which clump and at which matrix
+	uint32 posedFrame[NUMPEDS], skippedFrame[NUMPEDS], skelFrame[NUMPEDS];
+	void *skelClump[NUMPEDS];
+	float skelMatrix[NUMPEDS][12];
+	// over the PROF window: skeletons rebuilt, kept; time rebuilding (us)
+	int skelRebuilt, skelKept;
+	uint32 skelUs;
 };
 extern PspPedDraws pspPedDraws;
 int pspStreamingBudget(void);	// bytes for streamed models

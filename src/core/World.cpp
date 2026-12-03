@@ -1998,11 +1998,19 @@ CWorld::Process(void)
 									skip = (k & 1) != 0;
 							}
 						}
-						if(skip)
+						int slot = CPools::GetPedPool()->GetJustIndex(ped);
+						if(skip){
 							pspPedDraws.skipped++;
-						else
+							pspPedDraws.skippedFrame[slot] = pspFrame;
+						}else{
 							pspPedDraws.posed++;
+							pspPedDraws.posedFrame[slot] = pspFrame;
+						}
 					}
+					if(!pose && movingEnt->IsPed())
+						// off screen: the next pose is a full one (key frames
+						// looked up again), its skeleton is rebuilt then
+						pspPedDraws.posedFrame[CPools::GetPedPool()->GetJustIndex((CPed*)movingEnt)] = pspFrame;
 					RpAnimBlendClumpUpdateAnimations(movingEnt->GetClump(), CTimer::GetTimeStepInSeconds(), pose, skip);
 #else
 					RpAnimBlendClumpUpdateAnimations(movingEnt->GetClump(), CTimer::GetTimeStepInSeconds(), !movingEnt->bOffscreen);

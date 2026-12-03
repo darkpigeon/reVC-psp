@@ -4789,7 +4789,41 @@ CPed::PreRender(void)
 		CTimeCycle::m_fShadowFrontX[CTimeCycle::m_CurrentStoredValue], CTimeCycle::m_fShadowFrontY[CTimeCycle::m_CurrentStoredValue],
 		CTimeCycle::m_fShadowSideX[CTimeCycle::m_CurrentStoredValue], CTimeCycle::m_fShadowSideY[CTimeCycle::m_CurrentStoredValue]);
 
+#ifdef PSP
+	{
+		// The bones' matrices are kept from the last rebuild when this
+		// character's pose was skipped this frame (crowd mode, distance) and
+		// it hasn't moved or turned since: they're in world space, made from
+		// the same pose at the same place. Anyone posed this frame, moved,
+		// or posed since the last rebuild (it wasn't drawn then) is rebuilt.
+		// Also anyone driving (the wind shakes some bones of bike riders,
+		// scaled on top of the rebuilt matrices below) and a head just shot
+		// off (scaled to nothing below): those would pile up.
+		PspPedDraws &pd = pspPedDraws;
+		int slot = CPools::GetPedPool()->GetJustIndex(this);
+		uint32 f = CTimer::GetFrameCounter();
+		float mat[12] = { GetRight().x, GetRight().y, GetRight().z,
+			GetForward().x, GetForward().y, GetForward().z,
+			GetUp().x, GetUp().y, GetUp().z,
+			GetPosition().x, GetPosition().y, GetPosition().z };
+		if(pd.skippedFrame[slot] == f && pd.skelClump[slot] == (void*)GetClump() &&
+		   GetPedState() != PED_DRIVING && !bBodyPartJustCameOff &&
+		   (int32)(pd.skelFrame[slot] - pd.posedFrame[slot]) >= 0 &&
+		   memcmp(pd.skelMatrix[slot], mat, sizeof(mat)) == 0){
+			pd.skelKept++;
+		}else{
+			unsigned int t0 = pspTimeUs();
+			UpdateRpHAnim();
+			pd.skelUs += pspTimeUs() - t0;
+			pd.skelRebuilt++;
+			pd.skelFrame[slot] = f;
+			pd.skelClump[slot] = GetClump();
+			memcpy(pd.skelMatrix[slot], mat, sizeof(mat));
+		}
+	}
+#else
 	UpdateRpHAnim();
+#endif
 
 	bool bIsWindModifierTurnedOn = false;
 	float fAnyDirectionShift = 1.0f;
