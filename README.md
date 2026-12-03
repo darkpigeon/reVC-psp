@@ -56,7 +56,7 @@ sound), with:
   with `gta3.dir`);
 - PSP-1000: the animations pre-compressed (`anim\ped.ifp`, the ones in `models\gta3.img` and
   the cutscenes' in `anim\cuts.img`), so loading one needs no extra memory or time;
-- the models in `models\gta3.img` ready for the PSP's graphics chip (**Models ready for the
+- the models (in `models\gta3.img` and loose ones) ready for the PSP's graphics chip (**Models ready for the
   PSP**, on by default): like the Dreamcast port does for its own, the converter makes on the
   PC the copy of each model the PSP would make the first time it's drawn, and stores that
   instead of the PC data (float positions, normals, UVs, colours and two copies of the

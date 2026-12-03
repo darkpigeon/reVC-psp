@@ -539,7 +539,7 @@ run(const Options &opt, Listener &listener)
 			job.fail("can't create the output folder %s", opt.dst.c_str());
 
 		std::vector<uint8_t> in, conv;
-		int txdFiles = 0;
+		int txdFiles = 0, dffFiles = 0;
 		for(auto &kv : items){
 			const std::string &key = kv.first;
 			const Item &it = kv.second;
@@ -587,6 +587,19 @@ run(const Options &opt, Listener &listener)
 					job.write(dst, in);
 				}
 				job.advance(it.size);
+			}else if(opt.nativeModels && fs::endsWithNoCase(key, ".dff")){
+				job.read(it.from, in);
+				std::string err;
+				if(modelconv::convertDff(in.data(), in.size(), conv, job.models, err)){
+					job.write(dst, conv);
+					dffFiles++;
+				}else{
+					job.modelFilesFailed++;
+					if(job.modelFailures.size() < 8)
+						job.modelFailures.push_back(it.rel + " (" + err + ")");
+					job.write(dst, in);
+				}
+				job.advance(it.size);
 			}else if(key.compare(0, 5, "anim/") == 0 && fs::endsWithNoCase(key, ".ifp")){
 				job.read(it.from, in);
 				job.write(dst, job.anim(it.rel, in, conv));
@@ -598,7 +611,7 @@ run(const Options &opt, Listener &listener)
 				job.filesCopied++;
 			}
 		}
-		job.say("%d loose texture files converted", txdFiles);
+		job.say("%d loose texture files and %d loose model files converted", txdFiles, dffFiles);
 
 		if(cutsHere && opt.target == PSP_1000){
 			const Item &ci = items[cutsImgRel], &cd = items[cutsDirRel];

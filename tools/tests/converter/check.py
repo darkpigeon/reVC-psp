@@ -41,7 +41,7 @@ def to_anpv(data):
 
 got = files(out)
 for f in ['anim/ped.ifp', 'anim/cuts.img', 'anim/cuts.dir', 'data/main.scm', 'data/default.ide',
-          'models/gta3.img', 'models/gta3.dir', 'models/Fonts.txd', 'models/generic/wheels.TXD',
+          'models/gta3.img', 'models/gta3.dir', 'models/Fonts.txd', 'models/generic/wheels.TXD', 'models/generic/arrow.DFF',
           'models/coll/peds.col', 'txd/LOADSC0.TXD', 'TEXT/american.gxt', 'models/ps3btns.txd',
           'data/freeroam_miami.scm']:
     expect(f in got, 'missing ' + f)
@@ -153,6 +153,15 @@ for name in src:
             expect(a == b, 'gta3.img ' + name + ' changed')
     else:
         expect(a == b, 'gta3.img ' + name + ' changed')
+
+la = open(os.path.join(game, 'models/generic/arrow.DFF'), 'rb').read()
+lb = open(os.path.join(out, 'models/generic/arrow.DFF'), 'rb').read()
+if native:
+    r = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), 'checkdff.py'),
+                        os.path.join(game, 'models/generic/arrow.DFF'), os.path.join(out, 'models/generic/arrow.DFF')], capture_output=True, text=True)
+    expect(r.returncode == 0 and '2 geometries converted, 2 kept' in r.stdout, 'loose arrow.DFF: ' + r.stdout.strip())
+else:
+    expect(la == lb, 'loose arrow.DFF changed (models left as they were)')
 
 cs = readimg(os.path.join(game, 'anim/cuts.dir'), os.path.join(game, 'anim/cuts.img'))
 cd = readimg(os.path.join(out, 'anim/cuts.dir'), os.path.join(out, 'anim/cuts.img'))

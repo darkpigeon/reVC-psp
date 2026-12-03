@@ -103,6 +103,7 @@ img('models/gta3.dir', 'models/gta3.img', [
 put('models/Fonts.txd', txd('fonts_r.txd'))          # (another spelling than gamefiles')
 put('models/generic/wheels.TXD', txd('generic.txd'))
 put('models/coll/peds.col', b'COLL' * 100)
+put('models/generic/arrow.DFF', model())              # a loose model
 put('txd/LOADSC0.TXD', txd('particle.txd'))
 # anim: ped.ifp and the cutscenes
 put('anim/ped.ifp', ifp(5))
