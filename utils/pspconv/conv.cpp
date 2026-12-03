@@ -27,7 +27,7 @@ namespace {
 // ---- textures (from the old pspconv.cpp) ----
 
 int gShrink = 2;	// 1: original size, 2: half, 4: a quarter
-bool gLite;	// PSP-1000 (only the animations differ now)
+bool gLite;	// PSP-1000 (only the name in the log and the 16 colours suggested in the window differ now)
 bool gLow;	// PSP-2000/3000 "low": world textures keep their size but get 16 colours
 std::set<std::string> gKeepColours;	// peds, vehicles, weapons: stay 256 colours in "low"
 int gNumConverted, gNumFailed;
@@ -278,9 +278,9 @@ struct Job {
 			fail("can't read %s", path.c_str());
 	}
 
-	// one animation file: ANPV for the PSP-1000, otherwise as it is
+	// one animation file: ANPV (every PSP's EBOOT reads it)
 	const std::vector<uint8_t> &anim(const std::string &name, const std::vector<uint8_t> &in, std::vector<uint8_t> &conv) {
-		if(opt.target != PSP_1000 || in.empty())
+		if(in.empty())
 			return in;
 		if(animconv::isAnpv(in.data(), in.size())){
 			animsKept++;
@@ -459,9 +459,8 @@ run(const Options &opt, Listener &listener)
 		startRw();
 
 		const char *size = gShrink == 1 ? "their original size" : gShrink == 2 ? "2x smaller" : "4x smaller (fonts and menus 2x)";
-		job.say("%s: textures %s, %s%s", gLite ? "PSP-1000" : "PSP-2000/3000/Go/Street", size,
-			gLow ? "world textures with 16 colours (people, vehicles and weapons keep 256)" : "256 colours",
-			gLite ? ", animations pre-compressed" : "");
+		job.say("%s: textures %s, %s, animations pre-compressed", gLite ? "PSP-1000" : "PSP-2000/3000/Go/Street", size,
+			gLow ? "world textures with 16 colours (people, vehicles and weapons keep 256)" : "256 colours");
 
 		// what goes out: the game's folders, with the repository's extras over them
 		std::map<std::string, Item> items;
@@ -657,12 +656,10 @@ run(const Options &opt, Listener &listener)
 		else
 			job.say("sound: %d files copied", (int)audio.size());
 
-		if(opt.target == PSP_1000){
-			job.say("animations: %d files compressed, %d already compressed, %d left as they were (the game compresses those while loading)",
-				job.anims, job.animsKept, job.animsFailed);
-			for(auto &f : job.animFailures)
-				job.say("  %s", f.c_str());
-		}
+		job.say("animations: %d files compressed, %d already compressed, %d left as they were (the game compresses those while loading)",
+			job.anims, job.animsKept, job.animsFailed);
+		for(auto &f : job.animFailures)
+			job.say("  %s", f.c_str());
 		job.say("textures: %d converted, %d failed", gNumConverted, gNumFailed);
 		if(opt.nativeModels){
 			const modelconv::Stats &m = job.models;

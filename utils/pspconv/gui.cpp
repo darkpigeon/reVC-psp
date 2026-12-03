@@ -225,7 +225,7 @@ createControls(void)
 
 	add(L"BUTTON", L"3. PSP model", BS_GROUPBOX, M, y, W, 76, -1);
 	add(L"BUTTON", L"PSP-2000, PSP-3000, PSP Go, PSP Street (E1000)", WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON, M + 12, y + 20, W - 24, 20, ID_PSP2000);
-	add(L"BUTTON", L"PSP-1000 (animations pre-compressed)", BS_AUTORADIOBUTTON, M + 12, y + 44, W - 24, 20, ID_PSP1000);
+	add(L"BUTTON", L"PSP-1000", BS_AUTORADIOBUTTON, M + 12, y + 44, W - 24, 20, ID_PSP1000);
 	y += 88;
 
 	add(L"STATIC", L"Texture size:", 0, M, y + 4, 220, 18, -1);

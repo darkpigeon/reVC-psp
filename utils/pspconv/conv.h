@@ -10,7 +10,7 @@ namespace conv {
 
 enum Target {
 	PSP_2000,	// PSP-2000/3000/Go/Street (64 MB)
-	PSP_1000,	// PSP-1000 (32 MB): pre-compressed animations
+	PSP_1000,	// PSP-1000 (32 MB): the same files (16 colours suggested in the window)
 };
 
 enum Audio {

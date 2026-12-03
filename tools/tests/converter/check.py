@@ -7,7 +7,6 @@ game, out, target, audio, scm, anpv, shrink = sys.argv[1:8]
 shrink = int(shrink)
 low = 'low' in sys.argv[8:]
 native = 'nomodels' not in sys.argv[8:]
-lite = target == 'lite'
 bad = []
 
 def files(root):
@@ -147,10 +146,8 @@ for name in src:
         else:
             expect(a == b, 'gta3.img ' + name + ' changed (models left as they were)')
     elif name.endswith('.ifp'):
-        if lite:
-            expect(same_padded(b, to_anpv(a)), 'gta3.img ' + name + ' not the ANPV of the original')
-        else:
-            expect(a == b, 'gta3.img ' + name + ' changed')
+        # (every PSP gets the animations as ANPV)
+        expect(same_padded(b, to_anpv(a)), 'gta3.img ' + name + ' not the ANPV of the original')
     else:
         expect(a == b, 'gta3.img ' + name + ' changed')
 
@@ -181,12 +178,8 @@ expect(list(os_) == list(od), 'other.img entries differ: %s' % list(od))
 check_archived_dff(os_['extra.dff'], od['extra.dff'], 'other.img extra.dff')
 ped_in = open(os.path.join(game, 'anim/ped.ifp'), 'rb').read()
 ped_out = open(os.path.join(out, 'anim/ped.ifp'), 'rb').read()
-if lite:
-    expect(same_padded(cd['COL_1.IFP'], to_anpv(cs['COL_1.IFP'])), 'cuts.img COL_1.IFP not the ANPV of the original')
-    expect(ped_out == to_anpv(ped_in), 'anim/ped.ifp not the ANPV of the original')
-else:
-    expect(cd['COL_1.IFP'] == cs['COL_1.IFP'], 'cuts.img COL_1.IFP changed')
-    expect(ped_out == ped_in, 'anim/ped.ifp changed')
+expect(same_padded(cd['COL_1.IFP'], to_anpv(cs['COL_1.IFP'])), 'cuts.img COL_1.IFP not the ANPV of the original')
+expect(ped_out == to_anpv(ped_in), 'anim/ped.ifp not the ANPV of the original')
 
 if scm != '-':
     expect(open(os.path.join(out, 'data/main.scm'), 'rb').read() == open(scm, 'rb').read(), 'main.scm not the expected one')

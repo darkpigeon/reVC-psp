@@ -38,7 +38,8 @@ usage(const char *me)
 {
 	printf("usage: %s <GTA Vice City folder> <output folder> [lite] [low] [options]\n"
 	       "  (nothing)  for the PSP-2000/3000/Go/Street\n"
-	       "  lite       for the PSP-1000: animations pre-compressed\n"
+	       "  lite       for the PSP-1000 (the same files; every PSP gets the animations\n"
+	       "             pre-compressed)\n"
 	       "  low        world textures with 16 colours (half their memory)\n"
 	       "options:\n"
 	       "  --size original|half|quarter   texture size: their own, 2x smaller (default:\n"

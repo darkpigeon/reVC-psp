@@ -34,7 +34,8 @@ Start `VCPSPConverter.exe` (keep the `gamefiles` folder next to it) and fill in 
 1. **Your GTA Vice City folder**: the PC game folder (the one with `gta-vc.exe`). It is only
    read, never changed.
 2. **Output folder**: a new or empty folder, for example `C:\VC-PSP`.
-3. **PSP model**: PSP-2000/3000/Go/Street, or PSP-1000 (its animations are pre-compressed).
+3. **PSP model**: PSP-2000/3000/Go/Street, or PSP-1000 (it ticks 16 colours for you; the
+   files are otherwise the same).
 4. **Texture size**, for every texture (world, people, vehicles, menus, fonts): its **original
    size**, **2x smaller** (128x64 becomes 64x32; the default) or **4x smaller** (128x64 becomes
    32x16; fonts, menus, loading screens and the HUD only 2x, so their text stays readable).
@@ -54,8 +55,11 @@ sound), with:
 - the textures at the size you chose, turned into palettes and arranged the way the PSP's GE
   reads them fastest, in the loose `.txd` files and inside the archives (`models\gta3.img`,
   `anim\cuts.img` and any other `.img` with its `.dir`, which are rebuilt);
-- PSP-1000: the animations pre-compressed (`anim\ped.ifp`, the ones in `models\gta3.img` and
-  the cutscenes' in `anim\cuts.img`), so loading one needs no extra memory or time;
+- the animations pre-compressed, on every PSP model (`anim\ped.ifp`, the ones in
+  `models\gta3.img` and the cutscenes' in `anim\cuts.img`), so loading one needs no extra
+  memory or time. Every PSP EBOOT from the `dca3-native-models` branch on keeps them
+  compressed in memory (before, only the PSP-1000 one did); an older PSP-2000 EBOOT can't
+  read them;
 - every model (`.dff`), loose or inside an archive, ready for the PSP's graphics chip, on
   every PSP model (**Models ready for the PSP**, on by default): like the Dreamcast port does for its own, the converter makes on the
   PC the copy of each model the PSP would make the first time it's drawn, and stores that
@@ -249,7 +253,7 @@ are in `src/core/config.h`, section "Sony PSP". The XMB pictures are `res/psp/IC
 ### Host tests (PC, no game files)
 
 ```
-tools/tests/anim/run.sh        # delta-compressed animations (PSP-1000 build)
+tools/tests/anim/run.sh        # delta-compressed animations (both PSP builds)
 tools/tests/converter/run.sh   # the converter on a pretend game folder (add main.scm and the
                                # expected result to check the script changes too)
 tools/tests/textures/run.sh    # shared textures
