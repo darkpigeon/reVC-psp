@@ -2848,6 +2848,15 @@ psCameraShowRaster(RwCamera *camera)
 				debug("VTX compact: %u models with 16 bit positions, %u with 16 bit UVs, %u KB of vertices saved so far\n",
 					(unsigned)rp::compactStats[0], (unsigned)rp::compactStats[1], (unsigned)(rp::compactStats[2]/1024));
 			}
+#ifndef N3DS
+			// models the converter made ready for the GE (pspmodel.h)
+			static uint32 lastNative = ~0u;
+			if(rp::nativeStats[0] + rp::nativeStats[2] != lastNative){
+				lastNative = rp::nativeStats[0] + rp::nativeStats[2];
+				debug("MODELS ready for the GE: %u loaded (%u KB), %u couldn't be (convert the game data again)\n",
+					(unsigned)rp::nativeStats[0], (unsigned)(rp::nativeStats[1]/1024), (unsigned)rp::nativeStats[2]);
+			}
+#endif
 			static uint32 lastShared = ~0u;
 			if(rp::sharedTexHits != lastShared){
 				lastShared = rp::sharedTexHits;

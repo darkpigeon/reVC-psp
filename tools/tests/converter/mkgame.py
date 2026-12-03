@@ -3,7 +3,7 @@
 # real folder layout, with the repository's own .txd files as textures,
 # synthetic animations (tools/tests/anim/mkifp.py) and dummy files.
 # usage: mkgame.py <folder> <repository> [main.scm]
-import os, shutil, struct, subprocess, sys
+import math, os, shutil, struct, subprocess, sys
 
 dst, repo = sys.argv[1], sys.argv[2]
 os.makedirs(dst, exist_ok=True)
@@ -35,11 +35,68 @@ def img(dirrel, imgrel, entries):
 
 txd = lambda n: open(os.path.join(repo, 'gamefiles/models', n), 'rb').read()
 
+# a model in the PC format: four geometries, two the converter makes ready
+# for the GE (a prelit textured one with two materials and a triangle
+# list, small enough for compact positions; a lit one with normals, as a
+# strip, too big for them) and two it leaves (skinned; two morph targets)
+LIB = 0x1803FFFF   # RenderWare 3.4.0.3, as GTA Vice City
+def ch(t, body):
+    return struct.pack('<III', t, len(body), LIB) + body
+def string(s):
+    b = s.encode() + b'\0'
+    return ch(0x02, b + b'\0' * (-len(b) % 4))
+def material(rgba, tex=None):
+    st = struct.pack('<i4Biifff', 0, *rgba, 0, 1 if tex else 0, 1.0, 1.0, 1.0)
+    body = ch(0x01, st)
+    if tex:
+        body += ch(0x06, ch(0x01, struct.pack('<I', 0x1106)) + string(tex) + string('') + ch(0x03, b''))
+    return ch(0x07, body + ch(0x03, b''))
+def geometry(seed, nv, flags, prims, nmeshes, strip, extent, morphs=1, extra=b''):
+    import random
+    r = random.Random(seed)
+    pos = [(r.uniform(-extent, extent), r.uniform(-extent, extent), r.uniform(-extent / 4, extent / 4)) for _ in range(nv)]
+    st = struct.pack('<IIII', flags | (1 << 16 if flags & 0x04 else 0), 0, nv, morphs)
+    if flags & 0x08:
+        st += b''.join(struct.pack('<4B', r.randrange(256), r.randrange(256), r.randrange(256), 255 if i % 7 else 128) for i in range(nv))
+    if flags & 0x04:
+        st += b''.join(struct.pack('<ff', r.uniform(-2, 3), r.uniform(-1, 1)) for _ in range(nv))
+    for m in range(morphs):
+        st += struct.pack('<4f', 0, 0, 0, extent * 2) + struct.pack('<ii', 1, 1 if flags & 0x10 else 0)
+        st += b''.join(struct.pack('<3f', x + m, y, z) for x, y, z in pos)
+        if flags & 0x10:
+            for _ in range(nv):
+                n = [r.uniform(-1, 1) for _ in range(3)]; l = math.sqrt(sum(c * c for c in n)) or 1
+                st += struct.pack('<3f', *[c / l for c in n])
+    mats = [material((200, 100, 50, 255), 'wall%d' % i if flags & 0x04 else None) for i in range(nmeshes)]
+    ml = ch(0x08, ch(0x01, struct.pack('<i', nmeshes) + struct.pack('<i', -1) * nmeshes) + b''.join(mats))
+    meshes, total = b'', 0
+    for m in range(nmeshes):
+        if strip:
+            idx = [r.randrange(nv) for _ in range(prims + 2)]
+        else:
+            idx = [r.randrange(m * nv // nmeshes, (m + 1) * nv // nmeshes) for _ in range(prims * 3)]
+        meshes += struct.pack('<II', len(idx), m) + struct.pack('<%dI' % len(idx), *idx); total += len(idx)
+    ext = ch(0x50E, struct.pack('<III', 1 if strip else 0, nmeshes, total) + meshes) + extra
+    return ch(0x0F, ch(0x01, st) + ml + ch(0x03, ext))
+def model():
+    frames = ch(0x0E, ch(0x01, struct.pack('<i', 1) + struct.pack('<9f3fiI', 1,0,0, 0,1,0, 0,0,1, 0,0,0, -1, 0)) + ch(0x03, ch(0x253F2FE, b'testmodel')))
+    geos = [
+        geometry(1, 300, 0x02 | 0x04 | 0x08 | 0x20, 120, 2, False, 30.0, extra=ch(0x253F2F9, struct.pack('<I', 1) + b'\x10' * 4 * 300)),
+        geometry(2, 200, 0x01 | 0x02 | 0x04 | 0x10 | 0x20, 150, 1, True, 200.0),
+        geometry(3, 50, 0x02 | 0x08, 20, 1, False, 1.0, extra=ch(0x116, b'\0' * 64)),
+        geometry(4, 40, 0x02 | 0x08, 10, 1, False, 1.0, morphs=2),
+    ]
+    gl = ch(0x1A, ch(0x01, struct.pack('<i', len(geos))) + b''.join(geos))
+    atoms = b''.join(ch(0x14, ch(0x01, struct.pack('<4i', 0, i, 5, 0)) + ch(0x03, b'')) for i in range(len(geos)))
+    clump = ch(0x10, ch(0x01, struct.pack('<3i', len(geos), 0, 0)) + frames + gl + atoms + ch(0x03, b''))
+    return ch(0x2B, ch(0x01, struct.pack('<i', 0))) + clump     # (a UV animation dictionary first, as some files have)
+
 # models: gta3.img with textures, animations and a model
 img('models/gta3.dir', 'models/gta3.img', [
     ('generic.txd', txd('generic.txd')),
     ('baseball.ifp', ifp(3)),
-    ('cutobj01.dff', b'DFF' * 1000),
+    ('cutobj01.dff', b'DFF' * 1000),         # (not a model: copied)
+    ('testmodel.dff', model()),
     ('particle.txd', txd('particle.txd')),
     ('colt45.ifp', ifp(4)),
 ])

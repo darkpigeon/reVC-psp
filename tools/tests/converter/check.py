@@ -5,7 +5,8 @@ import os, struct, subprocess, sys
 
 game, out, target, audio, scm, anpv, shrink = sys.argv[1:8]
 shrink = int(shrink)
-low = len(sys.argv) > 8 and sys.argv[8] == 'low'
+low = 'low' in sys.argv[8:]
+native = 'nomodels' not in sys.argv[8:]
 lite = target == 'lite'
 bad = []
 
@@ -137,6 +138,14 @@ for name in src:
             expect(all(x == 4 for x in psms(b)), 'gta3.img ' + name + ' not all 16 colours: %s' % psms(b)[:8])
         else:
             expect(5 in psms(b), 'gta3.img ' + name + ' has no 256 colour texture: %s' % psms(b)[:8])
+    elif name.endswith('.dff') and name != 'cutobj01.dff':
+        if native:
+            fa, fb = os.path.join(out, '..', 'a.dff'), os.path.join(out, '..', 'b.dff')
+            open(fa, 'wb').write(a.rstrip(b'\0')); open(fb, 'wb').write(b)
+            r = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), 'checkdff.py'), fa, fb], capture_output=True, text=True)
+            expect(r.returncode == 0 and '2 geometries converted, 2 kept' in r.stdout, 'gta3.img ' + name + ': ' + r.stdout.strip())
+        else:
+            expect(a == b, 'gta3.img ' + name + ' changed (models left as they were)')
     elif name.endswith('.ifp'):
         if lite:
             expect(same_padded(b, to_anpv(a)), 'gta3.img ' + name + ' not the ANPV of the original')

@@ -213,6 +213,8 @@ void initSkin(void);
 void initMatFX(void);
 
 void *destroyNativeData(void *object, int32, int32);
+Stream *readNativeData(Stream *stream, int32 len, void *object, int32, int32);	// models ready for the GE (pspmodel.h)
+extern uint32 nativeStats[3];
 
 #ifdef RW_PSP
 

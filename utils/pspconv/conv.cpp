@@ -6,6 +6,7 @@
 #include "fsutil.h"
 #include "animconv.h"
 #include "scmpatch.h"
+#include "modelconv.h"
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -227,6 +228,9 @@ struct Job {
 	double lastShown = -1;
 	int anims = 0, animsFailed = 0, animsKept = 0;
 	int filesCopied = 0;
+	modelconv::Stats models;
+	int modelFilesFailed = 0;
+	std::vector<std::string> modelFailures;
 	int64_t bytesWritten = 0;
 	std::vector<std::string> animFailures;
 
@@ -348,7 +352,7 @@ convertImg(Job &job, const std::string &imgPath, const std::string &dirPath,
 		job.fail("can't write %s", outImg.c_str());
 	}
 	int64_t inBytes = 0, outBytes = 0;
-	int txds = 0, ifps = 0;
+	int txds = 0, ifps = 0, dffs = 0;
 	uint32_t sector = 0;
 	std::vector<uint8_t> buf, conv, padded;
 	try{
@@ -370,6 +374,16 @@ convertImg(Job &job, const std::string &imgPath, const std::string &dirPath,
 				data = &job.anim(name, buf, conv);
 				if(data == &conv)
 					ifps++;
+			}else if(fs::endsWithNoCase(name, ".dff") && job.opt.nativeModels){
+				std::string err;
+				if(modelconv::convertDff(buf.data(), buf.size(), conv, job.models, err)){
+					data = &conv;
+					dffs++;
+				}else{
+					job.modelFilesFailed++;
+					if(job.modelFailures.size() < 8)
+						job.modelFailures.push_back(name + " (" + err + ")");
+				}
 			}
 			uint32_t sectors = (uint32_t)((data->size() + 2047) / 2048);
 			padded.assign(data->begin(), data->end());
@@ -396,12 +410,8 @@ convertImg(Job &job, const std::string &imgPath, const std::string &dirPath,
 	if(n)
 		memcpy(newDir.data(), entries.data(), newDir.size());
 	job.write(outDir, newDir);
-	if(job.opt.target == PSP_1000)
-		job.say("%s: %d files, %d texture sets and %d animation files converted, %.1f MB -> %.1f MB",
-			what, (int)n, txds, ifps, inBytes/1048576.0, outBytes/1048576.0);
-	else
-		job.say("%s: %d files, %d texture sets converted, %.1f MB -> %.1f MB",
-			what, (int)n, txds, inBytes/1048576.0, outBytes/1048576.0);
+	job.say("%s: %d files (%d texture sets, %d models, %d animation files converted), %.1f MB -> %.1f MB",
+		what, (int)n, txds, dffs, ifps, inBytes/1048576.0, outBytes/1048576.0);
 }
 
 bool
@@ -624,6 +634,15 @@ run(const Options &opt, Listener &listener)
 				job.say("  %s", f.c_str());
 		}
 		job.say("textures: %d converted, %d failed", gNumConverted, gNumFailed);
+		if(opt.nativeModels){
+			const modelconv::Stats &m = job.models;
+			job.say("models: %d of %d parts made ready for the PSP's GE (%.1f MB -> %.1f MB); %d skinned and %d others left as they were",
+				m.converted, m.geometries, m.geometryBytesIn/1048576.0, m.geometryBytesOut/1048576.0, m.skinned, m.otherKept);
+			if(job.modelFilesFailed)
+				job.say("  %d model files couldn't be read and were copied as they were:", job.modelFilesFailed);
+			for(auto &f : job.modelFailures)
+				job.say("    %s", f.c_str());
+		}
 		job.say("%d other files copied, %.0f MB written", job.filesCopied, job.bytesWritten/1048576.0);
 		listener.progress(1.0);
 		job.say("Done. Copy the contents of %s and EBOOT.PBP into PSP/GAME/<a folder name>/ on the Memory Stick.", opt.dst.c_str());

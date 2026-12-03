@@ -6,7 +6,8 @@
 # be there (and not), textures converted, gta3.img and cuts.img rebuilt with
 # the other files unchanged, animations pre-compressed for the PSP-1000 only
 # (the same bytes as tools/animtool.cpp writes), gamefiles over the game's
-# files. With a main.scm (the PC one) it also checks the script changes
+# files, models made ready for the GE (checkdff.py decodes them and compares
+# them with the originals). With a main.scm (the PC one) it also checks the script changes
 # against an expected file.
 #   usage: tools/tests/converter/run.sh [main.scm expected-main.scm]
 set -e
@@ -34,8 +35,10 @@ for target in normal lite; do
 		arg=""; [ $target = lite ] && arg=lite; [ $((n % 2)) = 0 ] && arg="$arg low"
 		shrink=1; [ $size = half ] && shrink=2; [ $size = quarter ] && shrink=4
 		out="$T/out-$target-$size"
-		"$T/build/pspconv" "$T/game" "$out" $arg --size $size --audio $audio --extras "$R/gamefiles" > "$T/log.txt" || { cat "$T/log.txt"; exit 1; }
-		python3 "$R/tools/tests/converter/check.py" "$T/game" "$out" $target $audio "$EXPECT" "$T/anpv.sh" $shrink $(case "$arg" in *low*) echo low;; esac)
+		# (the models left in the PC format once)
+		models=""; [ $n = 3 ] && models="--no-native-models"
+		"$T/build/pspconv" "$T/game" "$out" $arg --size $size --audio $audio $models --extras "$R/gamefiles" > "$T/log.txt" || { cat "$T/log.txt"; exit 1; }
+		python3 "$R/tools/tests/converter/check.py" "$T/game" "$out" $target $audio "$EXPECT" "$T/anpv.sh" $shrink $(case "$arg" in *low*) echo low;; esac) $([ -n "$models" ] && echo nomodels)
 	done
 done
 echo "last log:"; sed 's/^/  /' "$T/log.txt" | tr '\r' '\n' | grep -v '^ *[0-9]*%$'

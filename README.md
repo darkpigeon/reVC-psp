@@ -56,6 +56,15 @@ sound), with:
   with `gta3.dir`);
 - PSP-1000: the animations pre-compressed (`anim\ped.ifp`, the ones in `models\gta3.img` and
   the cutscenes' in `anim\cuts.img`), so loading one needs no extra memory or time;
+- the models in `models\gta3.img` ready for the PSP's graphics chip (**Models ready for the
+  PSP**, on by default): like the Dreamcast port does for its own, the converter makes on the
+  PC the copy of each model the PSP would make the first time it's drawn, and stores that
+  instead of the PC data (float positions, normals, UVs, colours and two copies of the
+  triangles). The models take about half the space (the yacht: 256 KB -> 140 KB), load
+  without the PC data passing through memory, and need no converting on the PSP. Skinned
+  models (people) stay as they are. This needs an EBOOT built from the
+  `dca3-native-models` branch or later; an older one leaves those models invisible, so untick
+  it for one;
 - `data\main.scm` with the changes you ticked;
 - this port's own files from `gamefiles` (menu texts, button pictures, fonts) over the game's.
 
@@ -82,7 +91,7 @@ pspconv.exe "C:\Games\Vice City" "C:\VC-PSP" low --audio sfx        (16 colours,
 ```
 
 Other words: `--size original|half|quarter` (default `half`), `--audio none|sfx|all`,
-`--no-dancers`, `--no-rioters`, `--extras <gamefiles folder>`. `low` also works on data that is
+`--no-dancers`, `--no-rioters`, `--no-native-models`, `--extras <gamefiles folder>`. `low` also works on data that is
 already converted (textures already converted keep their size).
 
 ## Step 2 — Put the game on the Memory Stick

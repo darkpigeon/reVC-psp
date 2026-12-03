@@ -15,7 +15,7 @@ namespace {
 
 enum {
 	ID_SRC = 100, ID_SRC_BROWSE, ID_DST, ID_DST_BROWSE,
-	ID_PSP2000, ID_PSP1000, ID_TEXTURES, ID_LOWCOLOURS, ID_AUDIO, ID_DANCERS, ID_RIOTERS,
+	ID_PSP2000, ID_PSP1000, ID_TEXTURES, ID_LOWCOLOURS, ID_AUDIO, ID_DANCERS, ID_RIOTERS, ID_MODELS,
 	ID_CONVERT, ID_CANCEL, ID_PROGRESS, ID_LOG,
 };
 enum {
@@ -124,7 +124,7 @@ void
 setRunning(bool running)
 {
 	static const int inputs[] = { ID_SRC, ID_SRC_BROWSE, ID_DST, ID_DST_BROWSE, ID_PSP2000, ID_PSP1000,
-		ID_TEXTURES, ID_LOWCOLOURS, ID_AUDIO, ID_DANCERS, ID_RIOTERS, ID_CONVERT };
+		ID_TEXTURES, ID_LOWCOLOURS, ID_AUDIO, ID_DANCERS, ID_RIOTERS, ID_MODELS, ID_CONVERT };
 	for(int id : inputs)
 		EnableWindow(GetDlgItem(gWnd, id), !running);
 	EnableWindow(GetDlgItem(gWnd, ID_CANCEL), running);
@@ -151,6 +151,7 @@ startConversion(void)
 	o.audio = a == 1 ? conv::AUDIO_SFX : a == 2 ? conv::AUDIO_ALL : conv::AUDIO_NONE;
 	o.fewerDancers = checked(ID_DANCERS);
 	o.fewerRioters = checked(ID_RIOTERS);
+	o.nativeModels = checked(ID_MODELS);
 	o.extras = utf8(exeFolder() + L"\\gamefiles");
 
 	std::string err = conv::checkFolders(o);
@@ -254,6 +255,9 @@ createControls(void)
 	add(L"BUTTON", L"Malibu club: 16 dancers instead of 25 (runs faster)", WS_TABSTOP | BS_AUTOCHECKBOX, M, y, W, 20, ID_DANCERS);
 	y += 22;
 	add(L"BUTTON", L"Riot mission: 16 rioters instead of 21 (runs faster)", WS_TABSTOP | BS_AUTOCHECKBOX, M, y, W, 20, ID_RIOTERS);
+	y += 22;
+	add(L"BUTTON", L"Models ready for the PSP: smaller gta3.img, faster loading (needs a matching EBOOT)", WS_TABSTOP | BS_AUTOCHECKBOX, M, y, W, 20, ID_MODELS);
+	SendDlgItemMessageW(gWnd, ID_MODELS, BM_SETCHECK, BST_CHECKED, 0);
 	SendDlgItemMessageW(gWnd, ID_PSP2000, BM_SETCHECK, BST_CHECKED, 0);
 	SendDlgItemMessageW(gWnd, ID_DANCERS, BM_SETCHECK, BST_CHECKED, 0);
 	SendDlgItemMessageW(gWnd, ID_RIOTERS, BM_SETCHECK, BST_CHECKED, 0);
@@ -373,7 +377,7 @@ wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show)
 	RegisterClassExW(&wc);
 
 	DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-	RECT r = { 0, 0, S(624), S(608) };
+	RECT r = { 0, 0, S(624), S(630) };
 	AdjustWindowRect(&r, style, FALSE);
 	HWND w = CreateWindowExW(0, wc.lpszClassName, L"GTA Vice City PSP Converter (reVC)", style,
 		CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr);

@@ -22,6 +22,7 @@
 #include <pspkernel.h>
 #include <pspgu.h>
 #endif
+#include "pspmodel.h"	// (after pspgu.h)
 
 namespace rw {
 namespace psp {
@@ -493,147 +494,16 @@ ObjPipeline::create(void)
 }
 
 //
-// Vertex layout helpers
+// Vertex layout helpers: pspmodel.h (shared with the converter)
 //
 
-struct VertLayout
-{
-	uint32 stride;
-	int32 offWeights, offUV, offColor, offNormal, offPos;
-	uint32 vtype;
-	// compact formats (chooseCompact)
-	bool compactPos, compactUV;
-	float32 posStep;	// model units per step of a 16 bit position
-	V3d posCenter;
-	float32 uvOffset[2], uvRange[2];
-};
-
-static uint32
-alignUp(uint32 x, uint32 a)
-{
-	return (x + a-1) & ~(a-1);
-}
-
-//
-// Compact vertex formats, from the Dreamcast port (dca3 stores positions
-// as 16 bit values relative to each meshlet's centre and radius). The GE
-// reads 16 bit positions and UVs itself, as fixed point fractions: a
-// position q is q/32768, a UV q/32768 times the texture scale plus the
-// texture offset. So nothing is decoded on the CPU:
-//  - positions: q = (p - centre)/step; the world matrix gets the centre and
-//    32768*step folded in (setAtomicWorldMatrix). Only for models without
-//    normals: the scale in the matrix would scale the normals the lighting
-//    uses too. That's the prelit world geometry, most of the map. Lit ones
-//    get the ambient only (disableDiffuseLights), as on the PC where a
-//    missing normal is zero and the directional lights add nothing. And only
-//    up to POS_MAX_EXTENT from the centre (steps of 2 mm at most, about the
-//    GE's own matrix precision there): neighbouring models quantize their
-//    shared edges separately, bigger steps could open gaps at the seams.
-//  - UVs, for models without normals: q = (uv - offset)/range*32767, kept to
-//    0..32767 so they read the same whether the GE takes 16 bit UVs as
-//    signed or unsigned; sceGuTexScale/Offset turn them back around the
-//    draw (beginCompactUV). Only when the UVs span at most UV_MAX_RANGE:
-//    the step is range/32767, 1/8 texel of a 256 texture at 16.
-// A textured prelit vertex goes from 24 to 16 bytes (20 with only one of
-// the two), an untextured one from 16 to 12. The CPU clipping and the cell grid decode positions with
-// vertexPos. compact_vertices = 0 in psp_settings.txt turns it off.
-//
 int32 compactVertices = 1;
 uint32 compactStats[3];	// models with 16 bit positions, with 16 bit UVs, vertex bytes saved (log)
-enum { UV_MAX_RANGE = 16, POS_MAX_EXTENT = 64 };
-
+// the layout for a model as the settings allow (compact_vertices = 0: never compact)
 static void
-chooseCompact(VertLayout *l, Geometry *geo, int32 numWeights, bool allow)
+layoutFor(VertLayout *l, Geometry *geo, int32 numWeights, bool allowCompact = true)
 {
-	l->compactPos = l->compactUV = false;
-	l->posStep = 1.0f;
-	l->posCenter.x = l->posCenter.y = l->posCenter.z = 0.0f;
-	l->uvOffset[0] = l->uvOffset[1] = 0.0f;
-	l->uvRange[0] = l->uvRange[1] = 1.0f;
-	if(!allow || !compactVertices || numWeights || (geo->flags & Geometry::NORMALS) ||
-	   geo->numMorphTargets != 1 || geo->numVertices <= 0)
-		return;
-	const V3d *v = geo->morphTargets[0].vertices;
-	if(v == nil)
-		return;
-	V3d mn = v[0], mx = v[0];
-	for(int32 i = 1; i < geo->numVertices; i++){
-		if(v[i].x < mn.x) mn.x = v[i].x; if(v[i].x > mx.x) mx.x = v[i].x;
-		if(v[i].y < mn.y) mn.y = v[i].y; if(v[i].y > mx.y) mx.y = v[i].y;
-		if(v[i].z < mn.z) mn.z = v[i].z; if(v[i].z > mx.z) mx.z = v[i].z;
-	}
-	float32 ext = mx.x - mn.x;
-	if(mx.y - mn.y > ext) ext = mx.y - mn.y;
-	if(mx.z - mn.z > ext) ext = mx.z - mn.z;
-	ext *= 0.5f;
-	if(ext <= POS_MAX_EXTENT){	// (false for NaN)
-		if(ext < 0.001f)
-			ext = 0.001f;
-		l->posCenter.x = (mn.x + mx.x)*0.5f;
-		l->posCenter.y = (mn.y + mx.y)*0.5f;
-		l->posCenter.z = (mn.z + mx.z)*0.5f;
-		l->posStep = ext/32767.0f;
-		l->compactPos = true;
-	}
-
-	if(geo->numTexCoordSets > 0 && geo->texCoords[0]){
-		const TexCoords *tc = geo->texCoords[0];
-		float32 u0 = tc[0].u, u1 = tc[0].u, v0 = tc[0].v, v1 = tc[0].v;
-		for(int32 i = 1; i < geo->numVertices; i++){
-			if(tc[i].u < u0) u0 = tc[i].u; if(tc[i].u > u1) u1 = tc[i].u;
-			if(tc[i].v < v0) v0 = tc[i].v; if(tc[i].v > v1) v1 = tc[i].v;
-		}
-		if(u1 - u0 <= UV_MAX_RANGE && v1 - v0 <= UV_MAX_RANGE){
-			l->compactUV = true;
-			l->uvOffset[0] = u0;
-			l->uvOffset[1] = v0;
-			l->uvRange[0] = u1 - u0 > 0.0f ? u1 - u0 : 1.0f;
-			l->uvRange[1] = v1 - v0 > 0.0f ? v1 - v0 : 1.0f;
-		}
-	}
-}
-
-// The GE works out the vertex size from the vertex type itself: every
-// element aligned to the size of its components, the whole vertex to the
-// biggest of those. The layout has to match that exactly.
-static void
-makeLayout(VertLayout *l, Geometry *geo, int32 numWeights, bool allowCompact = true)
-{
-	chooseCompact(l, geo, numWeights, allowCompact);
-	uint32 off = 0, biggest = 1;
-	l->vtype = (l->compactPos ? GU_VERTEX_16BIT : GU_VERTEX_32BITF) | GU_TRANSFORM_3D;
-	l->offWeights = l->offUV = l->offColor = l->offNormal = -1;
-	if(numWeights){
-		l->offWeights = off;
-		off += numWeights;
-		l->vtype |= GU_WEIGHTS(numWeights) | GU_WEIGHT_8BIT;
-	}
-	if(geo->numTexCoordSets > 0){
-		uint32 sz = l->compactUV ? 2 : 4;
-		off = alignUp(off, sz);
-		l->offUV = off;
-		off += 2*sz;
-		if(sz > biggest) biggest = sz;
-		l->vtype |= l->compactUV ? GU_TEXTURE_16BIT : GU_TEXTURE_32BITF;
-	}
-	if(geo->flags & Geometry::PRELIT){
-		off = alignUp(off, 4);
-		l->offColor = off;
-		off += 4;
-		biggest = 4;
-		l->vtype |= GU_COLOR_8888;
-	}
-	if(geo->flags & Geometry::NORMALS){
-		l->offNormal = off;
-		off += 3;
-		l->vtype |= GU_NORMAL_8BIT;
-	}
-	uint32 psz = l->compactPos ? 2 : 4;
-	off = alignUp(off, psz);
-	l->offPos = off;
-	off += 3*psz;
-	if(psz > biggest) biggest = psz;
-	l->stride = alignUp(off, biggest);
+	makeLayout(l, geo, numWeights, allowCompact && compactVertices);
 }
 
 // what the drawing, clipping and splitting need to know about the layout
@@ -656,24 +526,6 @@ applyLayout(InstanceDataHeader *header, const VertLayout *l)
 	header->uvRange[1] = l->uvRange[1];
 }
 
-static inline int16
-packPos(float32 v, float32 centre, float32 step)
-{
-	float32 q = floorf((v - centre)/step + 0.5f);
-	if(q > 32767.0f) q = 32767.0f;
-	if(q < -32767.0f) q = -32767.0f;
-	return (int16)q;
-}
-
-static inline uint16
-packUV(float32 u, float32 offset, float32 range)
-{
-	float32 q = floorf((u - offset)/range*32767.0f + 0.5f);
-	if(q > 32767.0f) q = 32767.0f;
-	if(q < 0.0f) q = 0.0f;
-	return (uint16)q;
-}
-
 // model space position of vertex i (decodes compact positions into tmp)
 static inline const float32*
 vertexPos(const InstanceDataHeader *header, uint32 i, float32 *tmp)
@@ -686,60 +538,6 @@ vertexPos(const InstanceDataHeader *header, uint32 i, float32 *tmp)
 	tmp[1] = header->posCenter.y + q[1]*header->posStep;
 	tmp[2] = header->posCenter.z + q[2]*header->posStep;
 	return tmp;
-}
-
-static inline int8
-packNormal(float f)
-{
-	int32 i = (int32)(f*127.0f);
-	if(i > 127) i = 127;
-	if(i < -127) i = -127;
-	return (int8)i;
-}
-
-// one vertex in the layout (uv, col, nrm may be nil when the layout has none)
-static void
-encodeVertex(uint8 *dst, const VertLayout *l, const V3d *pos, const TexCoords *tc, const RGBA *c, const V3d *n)
-{
-	if(l->offUV >= 0){
-		if(l->compactUV){
-			uint16 *uv = (uint16*)(dst + l->offUV);
-			uv[0] = packUV(tc->u, l->uvOffset[0], l->uvRange[0]);
-			uv[1] = packUV(tc->v, l->uvOffset[1], l->uvRange[1]);
-		}else{
-			float *uv = (float*)(dst + l->offUV);
-			uv[0] = tc->u;
-			uv[1] = tc->v;
-		}
-	}
-	if(l->offColor >= 0)
-		*(uint32*)(dst + l->offColor) = c->red | c->green<<8 | c->blue<<16 | (uint32)c->alpha<<24;
-	if(l->offNormal >= 0){
-		int8 *pn = (int8*)(dst + l->offNormal);
-		pn[0] = packNormal(n->x);
-		pn[1] = packNormal(n->y);
-		pn[2] = packNormal(n->z);
-	}
-	if(l->compactPos){
-		int16 *p = (int16*)(dst + l->offPos);
-		p[0] = packPos(pos->x, l->posCenter.x, l->posStep);
-		p[1] = packPos(pos->y, l->posCenter.y, l->posStep);
-		p[2] = packPos(pos->z, l->posCenter.z, l->posStep);
-	}else{
-		float *p = (float*)(dst + l->offPos);
-		p[0] = pos->x;
-		p[1] = pos->y;
-		p[2] = pos->z;
-	}
-}
-
-static void
-writeVertex(uint8 *dst, VertLayout *l, Geometry *geo, int32 i)
-{
-	encodeVertex(dst, l, &geo->morphTargets[0].vertices[i],
-		l->offUV >= 0 ? &geo->texCoords[0][i] : nil,
-		l->offColor >= 0 ? &geo->colors[i] : nil,
-		l->offNormal >= 0 ? &geo->morphTargets[0].normals[i] : nil);
 }
 
 //
@@ -995,7 +793,7 @@ tessTry(rw::ObjPipeline *rwpipe, Geometry *geo, float32 maxEdge, bool *tooBig)
 
 	InstanceDataHeader *header = nil;
 	VertLayout l;
-	makeLayout(&l, geo, 0);
+	layoutFor(&l, geo, 0);
 	uint16 *tessIdx = nil;
 	uint8 *tessVerts = nil;
 	if(!b.overflow && b.numIdx > 0){
@@ -1244,7 +1042,7 @@ void
 defaultInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 {
 	VertLayout l;
-	makeLayout(&l, geo, 0);
+	layoutFor(&l, geo, 0);
 	if(reinstance && (l.stride != header->stride || (l.vtype | GU_INDEX_16BIT) != header->vertexType)){
 		// (a locked geometry whose UVs left the compact range): new buffer;
 		// the recorded draws hold the old address
@@ -1260,7 +1058,7 @@ defaultInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 			return;	// (instance() gives up on it)
 		if(l.compactPos || l.compactUV){
 			VertLayout fl;
-			makeLayout(&fl, geo, 0, false);
+			layoutFor(&fl, geo, 0, false);
 			compactStats[0] += l.compactPos;
 			compactStats[1] += l.compactUV;
 			compactStats[2] += (fl.stride - l.stride)*header->totalNumVertex;
@@ -2220,7 +2018,7 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 {
 	Skin *skin = Skin::get(geo);
 	VertLayout l;
-	makeLayout(&l, geo, 8);
+	layoutFor(&l, geo, 8);
 
 	if(reinstance){
 		// rebuilding the batches is expensive; skinned geometry is never locked in practice
@@ -2435,6 +2233,110 @@ initMatFX(void)
 {
 	Driver::registerPlugin(PLATFORM_PSP, 0, ID_MATFX,
 	                       matfxOpen, matfxClose);
+}
+
+//
+// Models that come ready for the GE (the converter made their GE copy on
+// the PC, pspmodel.h): the buffers are read straight from the file, there
+// are no PC arrays to read, convert and drop, and nothing to do at the first
+// draw. Only the cell grid of the CPU clipping is made here (it depends on
+// the clipping setting).
+//
+uint32 nativeStats[3];	// models read ready for the GE, their bytes, ones that couldn't be (log)
+
+Stream*
+readNativeData(Stream *stream, int32, void *object, int32, int32)
+{
+	Geometry *geo = (Geometry*)object;
+	uint32 length;
+	if(!findChunk(stream, ID_STRUCT, &length, nil))
+		return nil;
+	if(length < 8 + sizeof(NativeModelHead)){
+		stream->seek(length);
+		nativeStats[2]++;
+		return stream;
+	}
+	uint32 platform = stream->readU32();
+	uint32 version = stream->readU32();
+	NativeModelHead h;
+	stream->read8(&h, sizeof(h));
+	uint32 left = length - 8 - sizeof(h);
+	if(platform != PLATFORM_PSP || version != NATIVE_MODEL_VERSION ||
+	   !nativeModelHeadValid(&h, geo->matList.numMaterials, length)){
+		// (not drawn: the model needs converting again)
+		stream->seek(left);
+		nativeStats[2]++;
+		return stream;
+	}
+
+	InstanceDataHeader *header = rwNewT(InstanceDataHeader, 1, MEMDUR_EVENT | ID_GEOMETRY);
+	memset(header, 0, sizeof(InstanceDataHeader));
+	header->platform = PLATFORM_PSP;
+	header->tessJob = -1;
+	header->serialNumber = geo->meshHeader ? geo->meshHeader->serialNum : 0;
+	header->numMeshes = h.numMeshes;
+	header->primType = h.primType;
+	header->vertexType = h.vertexType;
+	header->stride = h.stride;
+	header->totalNumVertex = h.numVertices;
+	header->totalNumIndex = h.numIndices;
+	header->offUV = h.offUV;
+	header->offColor = h.offColor;
+	header->offNormal = h.offNormal;
+	header->offPos = h.offPos;
+	header->compactPos = h.compactPos;
+	header->compactUV = h.compactUV;
+	header->posStep = h.posStep;
+	header->posCenter.x = h.posCenter[0];
+	header->posCenter.y = h.posCenter[1];
+	header->posCenter.z = h.posCenter[2];
+	header->uvOffset[0] = h.uvOffset[0];
+	header->uvOffset[1] = h.uvOffset[1];
+	header->uvRange[0] = h.uvRange[0];
+	header->uvRange[1] = h.uvRange[1];
+	header->inst = rwNewT(InstanceData, h.numMeshes ? h.numMeshes : 1, MEMDUR_EVENT | ID_GEOMETRY);
+	memset(header->inst, 0, (h.numMeshes ? h.numMeshes : 1)*sizeof(InstanceData));
+	bool ok = true;
+	for(uint32 i = 0; i < h.numMeshes; i++){
+		NativeModelMesh m;
+		stream->read8(&m, sizeof(m));
+		InstanceData *inst = &header->inst[i];
+		uint32 mat = m.matIndex < (uint32)geo->matList.numMaterials ? m.matIndex : 0;
+		inst->material = geo->matList.numMaterials ? geo->matList.materials[mat] : nil;
+		inst->minVert = m.minVert;
+		inst->numVertices = m.numVertices;
+		inst->numIndex = m.numIndices;
+		inst->indexOffset = m.indexOffset;
+		inst->vertexAlpha = m.vertexAlpha;
+		if(inst->material == nil || m.indexOffset + m.numIndices > h.numIndices)
+			ok = false;
+	}
+	left -= h.numMeshes*sizeof(NativeModelMesh);
+	uint32 indexBytes = alignUp(h.numIndices*2, 4);
+	header->indexBuffer = (uint16*)instMalloc16(h.numIndices*2 + 2);
+	header->vertexBuffer = (uint8*)instMalloc16(h.numVertices*h.stride);
+	if(!ok || header->indexBuffer == nil || header->vertexBuffer == nil){
+		// no memory now (or a broken file): the model doesn't load; the
+		// streaming tries it again later
+		freeHeaderNow(header);
+		stream->seek(left);
+		nativeStats[2]++;
+		return ok ? nil : stream;
+	}
+	stream->read8(header->indexBuffer, h.numIndices*2);
+	stream->seek(indexBytes - h.numIndices*2);
+	stream->read8(header->vertexBuffer, h.numVertices*h.stride);
+	left -= indexBytes + h.numVertices*h.stride;
+	if(left)
+		stream->seek(left);
+	sceKernelDcacheWritebackRange(header->indexBuffer, h.numIndices*2);
+	sceKernelDcacheWritebackRange(header->vertexBuffer, h.numVertices*h.stride);
+	geo->instData = header;
+	if(clipEnabled)
+		buildChunks(header);
+	nativeStats[0]++;
+	nativeStats[1] += length;
+	return stream;
 }
 
 #else

@@ -47,6 +47,8 @@ usage(const char *me)
 	       "  --audio none|sfx|all   sound: none (default), sound effects only, everything (~1.4 GB)\n"
 	       "  --no-dancers           keep the Malibu's 25 dancers (default: 16)\n"
 	       "  --no-rioters           keep Riot's 21 rioters (default: 16)\n"
+	       "  --no-native-models     leave the models (.dff) in the PC format (the PSP converts\n"
+	       "                         them while playing; for EBOOTs that can't read GE-ready models)\n"
 	       "  --extras <folder>      the repository's gamefiles folder (default: gamefiles next to\n"
 	       "                         this program, or in the current folder); --extras none to leave out\n", me);
 }
@@ -84,6 +86,8 @@ main(int argc, char *argv[])
 			opt.fewerDancers = false;
 		}else if(a == "--no-rioters"){
 			opt.fewerRioters = false;
+		}else if(a == "--no-native-models"){
+			opt.nativeModels = false;
 		}else if(a == "--extras" && i+1 < argc){
 			opt.extras = argv[++i];
 			if(fs::lower(opt.extras) == "none")
