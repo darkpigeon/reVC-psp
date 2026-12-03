@@ -2015,9 +2015,6 @@ int8 CRunningScript::ProcessCommands700To799(int32 command)
 		strncpy(name, (const char*)&CTheScripts::ScriptSpace[m_nIp], KEY_LENGTH_IN_SCRIPT);
 		m_nIp += KEY_LENGTH_IN_SCRIPT;
 		CCutsceneMgr::LoadCutsceneData(name);
-#ifdef PSP
-		pspCutsceneDrawDistance(true, name);	// the cutscene's draw distance, until CLEAR_CUTSCENE
-#endif
 		return 0;
 	}
 	case COMMAND_CREATE_CUTSCENE_OBJECT:
@@ -2041,6 +2038,9 @@ int8 CRunningScript::ProcessCommands700To799(int32 command)
 	}
 	case COMMAND_START_CUTSCENE:
 		CCutsceneMgr::ms_cutsceneLoadStatus = 1;
+#ifdef PSP
+		pspCutsceneDrawDistance(true);	// the cutscene's draw distance, until CLEAR_CUTSCENE
+#endif
 		return 0;
 	case COMMAND_GET_CUTSCENE_TIME:
 		ScriptParams[0] = CCutsceneMgr::GetCutsceneTimeInMilleseconds();

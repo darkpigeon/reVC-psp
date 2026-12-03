@@ -43,7 +43,7 @@ extern PspTune pspTune;
 static inline int pspSfxCacheMemKB(void) { return pspTune.sfxAdpcm ? pspTune.sfxCacheKB * 68 / 256 : pspTune.sfxCacheKB; }
 extern float pspDynDrawDistance;	// draw distance in use (auto quality)
 // Draw distance for cutscenes, apart from draw_distance (fixed, no setting):
-// in use from the script's LOAD_CUTSCENE to its CLEAR_CUTSCENE (or the
+// in use from the script's START_CUTSCENE to its CLEAR_CUTSCENE (or the
 // cutscene's data deleted on a restart). The far clip is never more than
 // the time cycle's either.
 #ifdef PSP_LITE
@@ -54,10 +54,10 @@ extern float pspDynDrawDistance;	// draw distance in use (auto quality)
 // (a struct: the small-data area is full)
 struct PspCutsceneDraw {
 	bool on;
-	char name[15];	// the cutscene loaded, for the log
+	int pad[3];
 };
 extern PspCutsceneDraw pspCutsceneDraw;
-void pspCutsceneDrawDistance(bool on, const char *name);	// LOAD_CUTSCENE / CLEAR_CUTSCENE
+void pspCutsceneDrawDistance(bool on);	// START_CUTSCENE / CLEAR_CUTSCENE
 float pspDrawDistanceNow(void);	// the one in use now: cutscene or pspDynDrawDistance
 extern float pspDynLodScale;	// lod scale in use
 extern float pspDynDensity;	// people/traffic multiplier in use (auto quality, 0.6 - 1)
