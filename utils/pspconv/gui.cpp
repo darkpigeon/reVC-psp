@@ -256,7 +256,7 @@ createControls(void)
 	y += 22;
 	add(L"BUTTON", L"Riot mission: 16 rioters instead of 21 (runs faster)", WS_TABSTOP | BS_AUTOCHECKBOX, M, y, W, 20, ID_RIOTERS);
 	y += 22;
-	add(L"BUTTON", L"Models ready for the PSP: smaller gta3.img, faster loading (needs a matching EBOOT)", WS_TABSTOP | BS_AUTOCHECKBOX, M, y, W, 20, ID_MODELS);
+	add(L"BUTTON", L"Models ready for the PSP: smaller model files, faster loading (needs a matching EBOOT)", WS_TABSTOP | BS_AUTOCHECKBOX, M, y, W, 20, ID_MODELS);
 	SendDlgItemMessageW(gWnd, ID_MODELS, BM_SETCHECK, BST_CHECKED, 0);
 	SendDlgItemMessageW(gWnd, ID_PSP2000, BM_SETCHECK, BST_CHECKED, 0);
 	SendDlgItemMessageW(gWnd, ID_DANCERS, BM_SETCHECK, BST_CHECKED, 0);

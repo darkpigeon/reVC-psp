@@ -3,7 +3,7 @@
 # pretend GTA Vice City folder (real layout, the repository's own textures,
 # synthetic animations), pspconv converts it for both PSP models, every
 # texture size and sound choice, and check.py checks the output folder: the files that should
-# be there (and not), textures converted, gta3.img and cuts.img rebuilt with
+# be there (and not), textures converted, every .img (gta3, cuts, another) rebuilt with
 # the other files unchanged, animations pre-compressed for the PSP-1000 only
 # (the same bytes as tools/animtool.cpp writes), gamefiles over the game's
 # files, models made ready for the GE (checkdff.py decodes them and compares

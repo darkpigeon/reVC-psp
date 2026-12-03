@@ -29,7 +29,7 @@ struct Options {
 	Audio audio = AUDIO_NONE;
 	bool fewerDancers = true;	// main.scm: 16 dancers in the Malibu
 	bool fewerRioters = true;	// main.scm: 16 rioters in Riot
-	bool nativeModels = true;	// models in gta3.img made ready for the GE (modelconv.h; needs an EBOOT that reads them)
+	bool nativeModels = true;	// every .dff (in any .img or loose) made ready for the GE (modelconv.h; needs an EBOOT that reads them)
 };
 
 // what the converter reports while it works (called from its own thread)

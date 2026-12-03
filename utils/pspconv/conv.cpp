@@ -498,10 +498,27 @@ run(const Options &opt, Listener &listener)
 			}
 		}
 		std::string imgRel = "models/gta3.img", dirRel = "models/gta3.dir";
-		std::string cutsImgRel = "anim/cuts.img", cutsDirRel = "anim/cuts.dir";
-		bool cutsHere = items.count(cutsImgRel) && items.count(cutsDirRel);
 		if(!items.count(imgRel) || !items.count(dirRel))
 			job.fail("models\\gta3.img or gta3.dir is missing");
+		// every archive (an .img with its .dir: gta3.img, the cutscenes' cuts.img,
+		// any other one) is rebuilt with its models, textures and animations
+		// converted like the loose files; gta3.img last
+		std::vector<std::pair<std::string, std::string>> archives;
+		std::set<std::string> inArchives;
+		for(auto &kv : items){
+			const std::string &key = kv.first;
+			if(key == imgRel || key.size() < 4 || key.compare(key.size() - 4, 4, ".img") != 0)
+				continue;
+			std::string dir = key.substr(0, key.size() - 4) + ".dir";
+			if(items.count(dir)){
+				archives.push_back({key, dir});
+				inArchives.insert(key);
+				inArchives.insert(dir);
+			}
+		}
+		archives.push_back({imgRel, dirRel});
+		inArchives.insert(imgRel);
+		inArchives.insert(dirRel);
 
 		// sound
 		std::map<std::string, Item> audio;
@@ -543,9 +560,7 @@ run(const Options &opt, Listener &listener)
 		for(auto &kv : items){
 			const std::string &key = kv.first;
 			const Item &it = kv.second;
-			if(key == imgRel || key == dirRel)
-				continue;	// below
-			if(cutsHere && opt.target == PSP_1000 && (key == cutsImgRel || key == cutsDirRel))
+			if(inArchives.count(key))
 				continue;	// below
 			std::string dst = fs::join(opt.dst, it.rel);
 			size_t cut = dst.find_last_of("/\\");
@@ -613,15 +628,17 @@ run(const Options &opt, Listener &listener)
 		}
 		job.say("%d loose texture files and %d loose model files converted", txdFiles, dffFiles);
 
-		if(cutsHere && opt.target == PSP_1000){
-			const Item &ci = items[cutsImgRel], &cd = items[cutsDirRel];
-			convertImg(job, ci.from, cd.from, fs::join(opt.dst, ci.rel), fs::join(opt.dst, cd.rel), "anim\\cuts.img (cutscenes)");
-			job.advance(cd.size);
-		}
-		{
-			const Item &gi = items[imgRel], &gd = items[dirRel];
-			fs::makeDirs(fs::join(opt.dst, "models"));
-			convertImg(job, gi.from, gd.from, fs::join(opt.dst, gi.rel), fs::join(opt.dst, gd.rel), "models\\gta3.img");
+		for(auto &a : archives){
+			const Item &gi = items[a.first], &gd = items[a.second];
+			std::string outImg = fs::join(opt.dst, gi.rel);
+			size_t cut = outImg.find_last_of("/\\");
+			if(cut != std::string::npos && !fs::makeDirs(outImg.substr(0, cut)))
+				job.fail("can't create the folder for %s", outImg.c_str());
+			std::string what = gi.rel;
+			for(char &c : what)
+				if(c == '/')
+					c = '\\';
+			convertImg(job, gi.from, gd.from, outImg, fs::join(opt.dst, gd.rel), what.c_str());
 			job.advance(gd.size);
 		}
 

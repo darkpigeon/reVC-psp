@@ -110,6 +110,10 @@ put('anim/ped.ifp', ifp(5))
 img('anim/cuts.dir', 'anim/cuts.img', [
     ('COL_1.IFP', ifp(6)),
     ('COL_1.DAT', b'camera data' * 50),
+    ('CSPROP.DFF', model()),                 # a model in cuts.img
+])
+img('models/other.dir', 'models/other.img', [  # any other archive
+    ('extra.dff', model()),
 ])
 # data, text, sound, and things the PSP doesn't use
 put('data/main.scm', open(scm, 'rb').read() if scm else b'\x02\x00\x01\x00\x00\x00\x00' * 4)

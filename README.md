@@ -52,12 +52,12 @@ everything the PSP needs: `anim`, `data`, `models`, `TEXT`, `txd` (and `Audio` i
 sound), with:
 
 - the textures at the size you chose, turned into palettes and arranged the way the PSP's GE
-  reads them fastest, in the loose `.txd` files and inside `models\gta3.img` (which is rebuilt,
-  with `gta3.dir`);
+  reads them fastest, in the loose `.txd` files and inside the archives (`models\gta3.img`,
+  `anim\cuts.img` and any other `.img` with its `.dir`, which are rebuilt);
 - PSP-1000: the animations pre-compressed (`anim\ped.ifp`, the ones in `models\gta3.img` and
   the cutscenes' in `anim\cuts.img`), so loading one needs no extra memory or time;
-- the models (in `models\gta3.img` and loose ones) ready for the PSP's graphics chip (**Models ready for the
-  PSP**, on by default): like the Dreamcast port does for its own, the converter makes on the
+- every model (`.dff`), loose or inside an archive, ready for the PSP's graphics chip, on
+  every PSP model (**Models ready for the PSP**, on by default): like the Dreamcast port does for its own, the converter makes on the
   PC the copy of each model the PSP would make the first time it's drawn, and stores that
   instead of the PC data (float positions, normals, UVs, colours and two copies of the
   triangles). The models take about half the space (the yacht: 256 KB -> 140 KB), load

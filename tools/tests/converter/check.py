@@ -40,7 +40,7 @@ def to_anpv(data):
     return open(tmp + '.anpv', 'rb').read()
 
 got = files(out)
-for f in ['anim/ped.ifp', 'anim/cuts.img', 'anim/cuts.dir', 'data/main.scm', 'data/default.ide',
+for f in ['anim/ped.ifp', 'anim/cuts.img', 'anim/cuts.dir', 'models/other.img', 'models/other.dir', 'data/main.scm', 'data/default.ide',
           'models/gta3.img', 'models/gta3.dir', 'models/Fonts.txd', 'models/generic/wheels.TXD', 'models/generic/arrow.DFF',
           'models/coll/peds.col', 'txd/LOADSC0.TXD', 'TEXT/american.gxt', 'models/ps3btns.txd',
           'data/freeroam_miami.scm']:
@@ -166,6 +166,19 @@ else:
 cs = readimg(os.path.join(game, 'anim/cuts.dir'), os.path.join(game, 'anim/cuts.img'))
 cd = readimg(os.path.join(out, 'anim/cuts.dir'), os.path.join(out, 'anim/cuts.img'))
 expect(cs['COL_1.DAT'] == cd['COL_1.DAT'], 'cuts.img COL_1.DAT changed')
+def check_archived_dff(a, b, what):
+    if native:
+        fa, fb = os.path.join(out, '..', 'a.dff'), os.path.join(out, '..', 'b.dff')
+        open(fa, 'wb').write(a.rstrip(b'\0')); open(fb, 'wb').write(b)
+        r = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), 'checkdff.py'), fa, fb], capture_output=True, text=True)
+        expect(r.returncode == 0 and '2 geometries converted, 2 kept' in r.stdout, what + ': ' + r.stdout.strip())
+    else:
+        expect(a == b, what + ' changed (models left as they were)')
+check_archived_dff(cs['CSPROP.DFF'], cd['CSPROP.DFF'], 'cuts.img CSPROP.DFF')
+os_ = readimg(os.path.join(game, 'models/other.dir'), os.path.join(game, 'models/other.img'))
+od = readimg(os.path.join(out, 'models/other.dir'), os.path.join(out, 'models/other.img'))
+expect(list(os_) == list(od), 'other.img entries differ: %s' % list(od))
+check_archived_dff(os_['extra.dff'], od['extra.dff'], 'other.img extra.dff')
 ped_in = open(os.path.join(game, 'anim/ped.ifp'), 'rb').read()
 ped_out = open(os.path.join(out, 'anim/ped.ifp'), 'rb').read()
 if lite:
