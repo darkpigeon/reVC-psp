@@ -67,9 +67,11 @@ sound), with:
   triangles). The models take about half the space (the yacht: 256 KB -> 140 KB), load
   without the PC data passing through memory, and need no converting on the PSP. Skinned
   models (the player, people, cutscene characters) become the batches the PSP draws them in
-  (at most 8 bones each, 16 bit positions and UVs, only as many weights as the batch has
-  bones, 8 bit indices, vertices the PC file has twice stored once; the PC weights and bone
-  indices are dropped): about 2.5 times smaller, as dca3's. This needs an EBOOT built from the
+  (triangles sorted by bones, batches of the number of bones that comes out smallest, 16 bit
+  positions and UVs, only as many weights as the batch has bones, 8 bit indices in strips,
+  vertices the PC file has twice stored once; the PC weights and bone indices are dropped):
+  about 2.5 times smaller, as dca3's (`CSdiaz.dff`: 140 KB -> 57 KB; dca3's 55 KB). This
+  needs an EBOOT built from the
   `dca3-native-models` branch or later; an older one leaves those models invisible, so untick
   it for one;
 - `data\main.scm` with the changes you ticked;

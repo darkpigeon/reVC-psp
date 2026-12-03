@@ -14,6 +14,7 @@
 #include <string.h>
 #include <math.h>
 #include <map>
+#include <algorithm>
 #include <stdexcept>
 
 #include <rw.h>
@@ -205,6 +206,87 @@ readPcSkin(const Chunk &c, int32 numVertices, PcSkin &sk)
 	return true;
 }
 
+// A triangle list (local indices) as one strip joined with degenerate
+// triangles, each triangle drawn with the same winding: greedy, starting
+// each strip at a triangle with the fewest free neighbours and trying it in
+// its three rotations.
+std::vector<uint8_t>
+stripify(const std::vector<uint8_t> &list)
+{
+	int32 nt = list.size()/3;
+	std::map<uint32, std::vector<int32>> edges;
+	auto key = [](uint32 a, uint32 b) { return a < b ? a<<8 | b : b<<8 | a; };
+	for(int32 t = 0; t < nt; t++)
+		for(int32 k = 0; k < 3; k++)
+			edges[key(list[t*3+k], list[t*3+(k+1)%3])].push_back(t);
+	std::vector<char> used(nt, 0);
+	std::vector<int32> stamp(nt, -1);
+	int32 pass = 0;
+	auto freeNeighbours = [&](int32 t) {
+		int32 n = 0;
+		for(int32 k = 0; k < 3; k++)
+			for(int32 o : edges[key(list[t*3+k], list[t*3+(k+1)%3])])
+				if(o != t && !used[o]) n++;
+		return n;
+	};
+	// triangle t drawn as (a, b, x)?
+	auto sameWinding = [&](int32 t, uint8_t a, uint8_t b, uint8_t x) {
+		for(int32 r = 0; r < 3; r++)
+			if(list[t*3+r] == a && list[t*3+(r+1)%3] == b && list[t*3+(r+2)%3] == x)
+				return true;
+		return false;
+	};
+	std::vector<uint8_t> out, s, bestS;
+	std::vector<int32> tris, bestTris;
+	for(;;){
+		int32 start = -1, fewest = 99;
+		for(int32 t = 0; t < nt; t++)
+			if(!used[t]){
+				int32 n = freeNeighbours(t);
+				if(n < fewest){ fewest = n; start = t; }
+			}
+		if(start < 0)
+			break;
+		bestS.clear();
+		for(int32 r = 0; r < 3; r++){
+			pass++;
+			s.assign({ list[start*3+r], list[start*3+(r+1)%3], list[start*3+(r+2)%3] });
+			tris.assign({ start });
+			stamp[start] = pass;
+			for(;;){
+				size_t n = s.size();
+				uint8_t a = s[n-2], b = s[n-1];
+				int32 next = -1;
+				uint8_t nx = 0;
+				for(int32 o : edges[key(a, b)]){
+					if(used[o] || stamp[o] == pass) continue;
+					uint8_t x = list[o*3] ^ list[o*3+1] ^ list[o*3+2] ^ a ^ b;	// (the third corner)
+					bool ok = (n-2) % 2 == 0 ? sameWinding(o, a, b, x) : sameWinding(o, b, a, x);
+					if(ok){ next = o; nx = x; break; }
+				}
+				if(next < 0) break;
+				s.push_back(nx);
+				tris.push_back(next);
+				stamp[next] = pass;
+			}
+			if(s.size() > bestS.size()){
+				bestS = s;
+				bestTris = tris;
+			}
+		}
+		for(int32 t : bestTris)
+			used[t] = 1;
+		if(!out.empty()){
+			out.push_back(out.back());
+			out.push_back(bestS[0]);
+			if(out.size() & 1)
+				out.push_back(bestS[0]);
+		}
+		out.insert(out.end(), bestS.begin(), bestS.end());
+	}
+	return out;
+}
+
 struct SkinBatchOut {
 	uint8 bones[8];
 	uint32 numBones = 0;
@@ -319,13 +401,18 @@ makeNativeSkinned(Geometry *geo, PcSkin &sk, Bytes &payload, Bytes &skinChunk, u
 		return n;
 	};
 
-	// batches, mesh by mesh (the same choices as skinBuild: bones keep the
-	// GE slot they had in the batch before, so fewer are uploaded)
-	std::vector<SkinBatchOut> batches;
+	// The batches. A vertex carries one weight for each bone slot its batch
+	// uses, so batches of fewer bones make smaller vertices but more
+	// batches (more vertices on two batches, more draws): the triangles of
+	// a mesh are sorted by the bones they need (their order within a mesh
+	// doesn't matter to the depth buffer), then cut into batches of at
+	// most maxBones bones (more for a triangle that needs more), for each
+	// maxBones from 1 to 8; the smallest wins, a draw counted as 128 bytes.
+	// Bones keep the slot they had in the batch before where they can (as
+	// skinBuild), so fewer are uploaded.
+	struct Tri { int32 v[3]; uint8 tb[8]; int32 ntb; };
+	std::vector<std::vector<Tri>> meshTris(mh->numMeshes);
 	std::vector<psp::NativeSkinMesh> meshes(mh->numMeshes);
-	uint8 prevBones[8];
-	memset(prevBones, 0xFF, 8);
-	std::vector<int32> remap(nv, -1);
 	bool strip = mh->flags == MeshHeader::TRISTRIP;
 	Mesh *mesh = mh->getMeshes();
 	for(uint32 mi = 0; mi < mh->numMeshes; mi++){
@@ -334,30 +421,30 @@ makeNativeSkinned(Geometry *geo, PcSkin &sk, Bytes &payload, Bytes &skinChunk, u
 		if(mat < 0) return "a mesh without its material";
 		psp::NativeSkinMesh &m = meshes[mi];
 		m.matIndex = mat;
-		m.firstBatch = batches.size();
-		m.numBatches = 0;
 		m.vertexAlpha = 0;
-		SkinBatchOut *b = nullptr;
-		int32 batchUsed = 0;
 		for(uint32 i = 0; i+2 < ms->numIndices; i += strip ? 1 : 3){
 			uint32 ia = ms->indices[i], ib = ms->indices[i+1], ic = ms->indices[i+2];
 			if(ia >= (uint32)nv || ib >= (uint32)nv || ic >= (uint32)nv) return "an index past the vertices";
-			int32 tri[3];
+			Tri t;
 			if(strip){
 				if(ia == ib || ib == ic || ia == ic)
 					continue;
-				if(i & 1){ tri[0] = ib; tri[1] = ia; tri[2] = ic; }
-				else{ tri[0] = ia; tri[1] = ib; tri[2] = ic; }
+				if(i & 1){ t.v[0] = ib; t.v[1] = ia; t.v[2] = ic; }
+				else{ t.v[0] = ia; t.v[1] = ib; t.v[2] = ic; }
 			}else{
-				tri[0] = ia; tri[1] = ib; tri[2] = ic;
+				t.v[0] = ia; t.v[1] = ib; t.v[2] = ic;
 			}
-			for(int k = 0; k < 3; k++)
-				tri[k] = canon[tri[k]];
 			uint8 tb[12];
 			int32 ntb = 0;
-			for(int32 k = 0; k < 3; k++){
+			for(int k = 0; k < 3; k++)
+				t.v[k] = canon[t.v[k]];
+			if(t.v[0] == t.v[1] || t.v[1] == t.v[2] || t.v[0] == t.v[2])
+				continue;	// (nothing to draw)
+			for(int k = 0; k < 3; k++){
+				if(prelit && geo->colors[t.v[k]].alpha != 0xFF)
+					m.vertexAlpha = 1;
 				uint8 vb[4];
-				int32 nvb = vertexBones(tri[k], vb);
+				int32 nvb = vertexBones(t.v[k], vb);
 				for(int32 j = 0; j < nvb; j++){
 					int32 q;
 					for(q = 0; q < ntb; q++)
@@ -366,73 +453,118 @@ makeNativeSkinned(Geometry *geo, PcSkin &sk, Bytes &payload, Bytes &skinChunk, u
 				}
 			}
 			if(ntb > 8) ntb = 8;	// (pathological: extra influences dropped)
-			bool fits = false;
-			if(b){
-				int32 need = 0;
-				for(int32 j = 0; j < ntb; j++){
-					uint32 q;
-					for(q = 0; q < 8; q++)
-						if(b->bones[q] == tb[j]) break;
-					if(q == 8) need++;
-				}
-				int32 newVerts = 0;
-				for(int32 k = 0; k < 3; k++)
-					if(remap[tri[k]] < 0 &&
-					   (k == 0 || tri[k] != tri[0]) && (k < 2 || tri[k] != tri[1]))
-						newVerts++;
-				fits = batchUsed + need <= 8 && b->verts.size() + newVerts <= 256;
-			}
-			if(!fits){
-				if(b)
-					memcpy(prevBones, b->bones, 8);
-				batches.emplace_back();
-				b = &batches.back();
-				memset(b->bones, 0xFF, 8);
-				m.numBatches++;
-				batchUsed = 0;
-				std::fill(remap.begin(), remap.end(), -1);
-			}
-			for(int32 j = 0; j < ntb; j++){
-				uint32 q;
-				for(q = 0; q < 8; q++)
-					if(b->bones[q] == tb[j]) break;
-				if(q < 8 || batchUsed >= 8)
-					continue;
-				int32 slot = -1;
-				for(int32 r = 0; r < 8; r++)
-					if(prevBones[r] == tb[j] && b->bones[r] == 0xFF){ slot = r; break; }
-				if(slot < 0)
-					for(int32 r = 0; r < 8; r++)
-						if(b->bones[r] == 0xFF && prevBones[r] == 0xFF){ slot = r; break; }
-				if(slot < 0)
-					for(int32 r = 0; r < 8; r++){
-						if(b->bones[r] != 0xFF) continue;
-						bool wanted = false;
-						for(int32 t = 0; t < ntb; t++)
-							if(prevBones[r] == tb[t]) wanted = true;
-						if(!wanted){ slot = r; break; }
-					}
-				if(slot < 0)
-					for(int32 r = 0; r < 8; r++)
-						if(b->bones[r] == 0xFF){ slot = r; break; }
-				b->bones[slot] = tb[j];
-				batchUsed++;
-				if((uint32)slot + 1 > b->numBones)
-					b->numBones = slot + 1;
-			}
-			for(int32 k = 0; k < 3; k++){
-				int32 v = tri[k];
-				if(remap[v] < 0){
-					remap[v] = b->verts.size();
-					b->verts.push_back(v);
-					if(prelit && geo->colors[v].alpha != 0xFF)
-						m.vertexAlpha = 1;
-				}
-				b->idx.push_back((uint8_t)remap[v]);
-			}
+			std::sort(tb, tb + ntb);
+			memcpy(t.tb, tb, 8);
+			t.ntb = ntb;
+			meshTris[mi].push_back(t);
 		}
-		if(b)
-			memcpy(prevBones, b->bones, 8);
+		std::stable_sort(meshTris[mi].begin(), meshTris[mi].end(), [](const Tri &a, const Tri &b) {
+			return std::lexicographical_compare(a.tb, a.tb + a.ntb, b.tb, b.tb + b.ntb);
+		});
+	}
+
+	std::vector<int32> remap(nv, -1);
+	auto build = [&](int32 maxBones, std::vector<SkinBatchOut> &batches, std::vector<psp::NativeSkinMesh> &outMeshes) {
+		batches.clear();
+		outMeshes = meshes;
+		uint8 prevBones[8];
+		memset(prevBones, 0xFF, 8);
+		for(uint32 mi = 0; mi < mh->numMeshes; mi++){
+			psp::NativeSkinMesh &m = outMeshes[mi];
+			m.firstBatch = batches.size();
+			m.numBatches = 0;
+			int32 b = -1, batchUsed = 0, lim = 0;
+			for(const Tri &t : meshTris[mi]){
+				bool fits = false;
+				if(b >= 0){
+					SkinBatchOut &B = batches[b];
+					int32 need = 0;
+					for(int32 j = 0; j < t.ntb; j++){
+						int32 q;
+						for(q = 0; q < lim; q++)
+							if(B.bones[q] == t.tb[j]) break;
+						if(q == lim) need++;
+					}
+					int32 newVerts = 0;
+					for(int32 k = 0; k < 3; k++)
+						if(remap[t.v[k]] < 0 &&
+						   (k == 0 || t.v[k] != t.v[0]) && (k < 2 || t.v[k] != t.v[1]))
+							newVerts++;
+					fits = batchUsed + need <= lim && B.verts.size() + newVerts <= 256;
+				}
+				if(!fits){
+					if(b >= 0)
+						memcpy(prevBones, batches[b].bones, 8);
+					batches.emplace_back();
+					b = batches.size() - 1;
+					memset(batches[b].bones, 0xFF, 8);
+					m.numBatches++;
+					batchUsed = 0;
+					lim = t.ntb > maxBones ? t.ntb : maxBones;
+					std::fill(remap.begin(), remap.end(), -1);
+				}
+				SkinBatchOut &B = batches[b];
+				for(int32 j = 0; j < t.ntb; j++){
+					int32 q;
+					for(q = 0; q < lim; q++)
+						if(B.bones[q] == t.tb[j]) break;
+					if(q < lim || batchUsed >= lim)
+						continue;
+					int32 slot = -1;
+					for(int32 r = 0; r < lim; r++)
+						if(prevBones[r] == t.tb[j] && B.bones[r] == 0xFF){ slot = r; break; }
+					if(slot < 0)
+						for(int32 r = 0; r < lim; r++)
+							if(B.bones[r] == 0xFF && prevBones[r] == 0xFF){ slot = r; break; }
+					if(slot < 0)
+						for(int32 r = 0; r < lim; r++){
+							if(B.bones[r] != 0xFF) continue;
+							bool wanted = false;
+							for(int32 u = 0; u < t.ntb; u++)
+								if(prevBones[r] == t.tb[u]) wanted = true;
+							if(!wanted){ slot = r; break; }
+						}
+					if(slot < 0)
+						for(int32 r = 0; r < lim; r++)
+							if(B.bones[r] == 0xFF){ slot = r; break; }
+					B.bones[slot] = t.tb[j];
+					batchUsed++;
+					if((uint32)slot + 1 > B.numBones)
+						B.numBones = slot + 1;
+				}
+				for(int32 k = 0; k < 3; k++){
+					int32 v = t.v[k];
+					if(remap[v] < 0){
+						remap[v] = B.verts.size();
+						B.verts.push_back(v);
+					}
+					B.idx.push_back((uint8_t)remap[v]);
+				}
+			}
+			if(b >= 0)
+				memcpy(prevBones, batches[b].bones, 8);
+		}
+	};
+	auto cost = [&](const std::vector<SkinBatchOut> &batches) {
+		uint32 c = 0;
+		for(const SkinBatchOut &B : batches){
+			psp::VertLayout l = base;
+			psp::buildLayout(&l, geo, B.numBones ? B.numBones : 1);
+			c += B.verts.size()*l.stride + B.idx.size() + sizeof(psp::NativeSkinBatch) + 128;
+		}
+		return c;
+	};
+	std::vector<SkinBatchOut> batches, tryBatches;
+	std::vector<psp::NativeSkinMesh> tryMeshes;
+	uint32 best = ~0u;
+	for(int32 maxBones = 1; maxBones <= 8; maxBones++){
+		build(maxBones, tryBatches, tryMeshes);
+		uint32 c = cost(tryBatches);
+		if(c < best){
+			best = c;
+			batches.swap(tryBatches);
+			meshes.swap(tryMeshes);
+		}
 	}
 	if(batches.empty()) return "no triangles";
 
@@ -453,9 +585,12 @@ makeNativeSkinned(Geometry *geo, PcSkin &sk, Bytes &payload, Bytes &skinChunk, u
 		psp::buildLayout(&l, geo, b.numBones);
 		nb.vertexType = l.vtype | GU_INDEX_8BIT;
 		if(psp::skinVertexSize(nb.vertexType) != l.stride) return "vertex size mismatch";
+		std::vector<uint8_t> strip = stripify(b.idx);
+		nb.strip = strip.size() < b.idx.size();
+		const std::vector<uint8_t> &ind = nb.strip ? strip : b.idx;
 		nb.indexOffset = idxBuf.size();
-		nb.numIndices = b.idx.size();
-		putBytes(idxBuf, b.idx.data(), b.idx.size());
+		nb.numIndices = ind.size();
+		putBytes(idxBuf, ind.data(), ind.size());
 		if(idxBuf.size() & 1) idxBuf.push_back(0);
 		while(vtxBuf.size() & 3) vtxBuf.push_back(0);
 		nb.vertexOffset = vtxBuf.size();

@@ -113,8 +113,9 @@ def check_skinned(A, b, q, end, B, w, expect, worst):
     batches = []
     for i in range(nbt):
         bones = b[q:q + 8]
-        nbones, vt, voff, ioff, nidx = struct.unpack_from('<5I', b, q + 8)
-        batches.append((bones, nbones, vt, voff, ioff, nidx)); q += 28
+        nbones, strip = b[q + 8], b[q + 9]
+        vt, voff, ioff, nidx = struct.unpack_from('<4I', b, q + 12)
+        batches.append((bones, nbones, vt, voff, ioff, nidx, strip)); q += 28
     ibuf = b[q:q + ib]; q += ib
     vbuf = b[q:q + vb]; q += vb
     expect(q == end and ib % 4 == 0 and vb % 4 == 0, w + 'skinned sizes')
@@ -130,14 +131,20 @@ def check_skinned(A, b, q, end, B, w, expect, worst):
     scale = step * 32768 if cpos else 1.0
     ma = A['mesh']
     ntri_total = 0
+    strips_used = [0, 0]
     vdecoded = 0
     for mi, (mat, first, count, valpha) in enumerate(meshes):
         expect(mat == ma[3][mi][1], w + 'mesh %d material' % mi)
-        want = triangles(ma[0], ma[3][mi][2])
+        # (triangles with two corners in the same place draw nothing: left out on both sides)
+        def flat(ps):
+            return ps[0] == ps[1] or ps[1] == ps[2] or ps[0] == ps[2]
+        want = [t for t in triangles(ma[0], ma[3][mi][2]) if not flat([A['pos'][v] for v in t])]
         got = []
         alpha = False
         for bi in range(first, first + count):
-            bones, nbones, vt, voff, ioff, nidx = batches[bi]
+            bones, nbones, vt, voff, ioff, nidx, strip = batches[bi]
+            expect(strip in (0, 1), w + 'batch %d strip flag' % bi)
+            strips_used[0] += strip; strips_used[1] += 1
             expect(1 <= nbones <= 8 and ((vt >> 14) & 7) + 1 == nbones, w + 'batch %d weights' % bi)
             expect((vt >> 11 & 3) == 1, w + 'batch %d 8 bit indices' % bi)
             expect((vt >> 7 & 3) == (2 if cpos else 3) and (vt & 3) == ((2 if cuv else 3) if A['nts'] else 0), w + 'batch %d formats' % bi)
@@ -156,7 +163,7 @@ def check_skinned(A, b, q, end, B, w, expect, worst):
             off = (off + psz - 1) // psz * psz; offP = off; off += 3 * psz; big = max(big, psz)
             stride = (off + big - 1) // big * big
             loc = list(ibuf[ioff:ioff + nidx])
-            expect(nidx % 3 == 0 and max(loc) < 256, w + 'batch %d indices' % bi)
+            expect((strip or nidx % 3 == 0) and max(loc) < 256, w + 'batch %d indices' % bi)
             nverts = max(loc) + 1
             expect(voff % 4 == 0 and voff + nverts * stride <= vb, w + 'batch %d vertices' % bi)
             vdecoded += nverts
@@ -187,38 +194,76 @@ def check_skinned(A, b, q, end, B, w, expect, worst):
                     else:
                         d['n'] = tuple(x / 127.0 * scale for x in struct.unpack_from('<3b', v, offN))
                 return d
-            for t in range(0, nidx, 3):
-                got.append(tuple(vert(li) for li in loc[t:t + 3]))
+            for t in triangles(1 if strip else 0, loc):
+                tv = tuple(vert(li) for li in t)
+                if not flat([gv['p'] for gv in tv]):
+                    got.append(tv)
         expect(len(got) == len(want), w + 'mesh %d: %d triangles, wanted %d' % (mi, len(got), len(want)))
         ntri_total += len(got)
-        for ti, (gt, wt) in enumerate(zip(got, want)):
-            for gv, ov in zip(gt, wt):
-                e = max(abs(x - y) for x, y in zip(gv['p'], A['pos'][ov]))
-                worst[0] = max(worst[0], e)
-                expect(e <= (step * 0.5001 + 1e-6 if cpos else 0), w + 'tri %d position off by %g' % (ti, e))
-                if 'uv' in gv:
-                    e = max(abs(x - y) for x, y in zip(gv['uv'], A['uv'][ov]))
-                    worst[1] = max(worst[1], e)
-                    expect(e <= (max(ur0, ur1) / 32767.0 * 0.5001 + 1e-6 if cuv else 0), w + 'tri %d UV off by %g' % (ti, e))
-                if 'c' in gv:
-                    expect(gv['c'] == A['col'][ov], w + 'tri %d colour' % ti)
-                    alpha = alpha or gv['c'][3] != 255
-                if 'n' in gv:
-                    e = max(abs(x - y) for x, y in zip(gv['n'], A['nrm'][ov]))
-                    worst[2] = max(worst[2], e)
-                    expect(e <= scale * (1.0 / 32767 if n16 else 1.0 / 127) * 1.01 + 1e-6, w + 'tri %d normal off by %g' % (ti, e))
-                # the weights: the PC's, added up per bone and made to add up to 1
-                ws, ib4 = sw[ov], sidx[ov]
-                tot = sum(x for x in ws if x > 0) or 1
-                pcw = {}
-                for k in range(4):
-                    if ws[k] > 0:
-                        pcw[ib4[k]] = pcw.get(ib4[k], 0) + ws[k] / tot
-                e = max(abs(gv['w'].get(k, 0) - pcw.get(k, 0)) for k in set(pcw) | set(gv['w']))
-                worst[3] = max(worst[3], e)
-                expect(e <= 3.0 / 128, w + 'tri %d weights off by %g' % (ti, e))
+        # the converter sorts a mesh's triangles by their bones: each one
+        # drawn is matched with one of the PC model's with the same corners
+        def qpos(p):
+            return tuple(math.floor(x * 64 + 0.5) for x in p)	# (coarse: a miss is searched for below)
+        def problems(gv, ov, wst):
+            out = []
+            e = max(abs(x - y) for x, y in zip(gv['p'], A['pos'][ov])); wst[0] = max(wst[0], e)
+            if e > (step * 0.5001 + 1e-6 if cpos else 0): out.append('position off by %g' % e)
+            if 'uv' in gv:
+                e = max(abs(x - y) for x, y in zip(gv['uv'], A['uv'][ov])); wst[1] = max(wst[1], e)
+                if e > (max(ur0, ur1) / 32767.0 * 0.5001 + 1e-6 if cuv else 0): out.append('UV off by %g' % e)
+            if 'c' in gv and gv['c'] != A['col'][ov]:
+                out.append('colour')
+            if 'n' in gv:
+                e = max(abs(x - y) for x, y in zip(gv['n'], A['nrm'][ov])); wst[2] = max(wst[2], e)
+                if e > scale * (1.0 / 32767 if n16 else 1.0 / 127) * 1.01 + 1e-6: out.append('normal off by %g' % e)
+            # the weights: the PC's, added up per bone and made to add up to 1
+            ws, ib4 = sw[ov], sidx[ov]
+            tot = sum(x for x in ws if x > 0) or 1
+            pcw = {}
+            for k in range(4):
+                if ws[k] > 0:
+                    pcw[ib4[k]] = pcw.get(ib4[k], 0) + ws[k] / tot
+            e = max(abs(gv['w'].get(k, 0) - pcw.get(k, 0)) for k in set(pcw) | set(gv['w'])); wst[3] = max(wst[3], e)
+            if e > 3.0 / 128: out.append('weights off by %g' % e)
+            return out
+        # (a strip may start a triangle at another corner: same triangle, same winding)
+        def rkey(ps):
+            k = [qpos(p) for p in ps]
+            return min(tuple(k[r:] + k[:r]) for r in range(3))
+        pool = {}
+        for t in want:
+            pool.setdefault(rkey([A['pos'][v] for v in t]), []).append(t)
+        for ti, gt in enumerate(got):
+            key = rkey([gv['p'] for gv in gt])
+            cands = pool.get(key, [])
+            if not cands:	# (a corner by a rounding edge)
+                near = [t for k, l in pool.items() for t in l
+                        if any(all(max(abs(a - b) for a, b in zip(gv['p'], A['pos'][v])) < 0.001
+                                   for gv, v in zip(gt, t[r:] + t[:r])) for r in range(3))]
+                if near:
+                    cands = pool[rkey([A['pos'][v] for v in near[0]])]
+            found = None
+            first = None
+            for ci, t0 in enumerate(cands):
+              for r in range(3):
+                t = t0[r:] + t0[:r]
+                wst = [0, 0, 0, 0]
+                errs = [x for gv, ov in zip(gt, t) for x in problems(gv, ov, wst)]
+                if not errs:
+                    found = ci
+                    for k in range(4): worst[k] = max(worst[k], wst[k])
+                    break
+                first = first or errs
+              if found is not None:
+                break
+            if found is None:
+                expect(False, w + 'mesh %d tri %d: %s' % (mi, ti, '; '.join(first) if first else 'no PC triangle with these corners'))
+            else:
+                if 'c' in gt[0]:
+                    alpha = alpha or any(gv['c'][3] != 255 for gv in gt)
+                cands.pop(found)
         expect(bool(valpha) == alpha or not got, w + 'mesh %d vertex alpha' % mi)
-    return ntri_total, vdecoded
+    return ntri_total, vdecoded, strips_used
 
 def main(orig_path, conv_path):
     a, b = open(orig_path, 'rb').read(), open(conv_path, 'rb').read()
@@ -255,8 +300,8 @@ def main(orig_path, conv_path):
         if find(A['ext'], 0x116):
             expect(plat == 10 and ver == 2, w + 'platform/version (skinned)')
             worst = [0, 0, 0, 0]
-            nt, nvd = check_skinned(A, b, q, st[1] + st[2], B, w, expect, worst)
-            skinned_info.append('%d triangles, %d->%d vertices, worst pos %.4g uv %.4g normal %.4g weight %.4g' % (nt, A['nv'], nvd, *worst))
+            nt, nvd, su = check_skinned(A, b, q, st[1] + st[2], B, w, expect, worst)
+            skinned_info.append('%d triangles, %d->%d vertices, %d of %d batches strips, worst pos %.4g uv %.4g normal %.4g weight %.4g' % (nt, A['nv'], nvd, su[0], su[1], *worst))
             continue
         prim, vtype, stride, nv, ni, nm = struct.unpack_from('<6I', b, q); q += 24
         offUV, offCol, offNrm, offPos, cpos, cuv = struct.unpack_from('<4b2B', b, q); q += 8

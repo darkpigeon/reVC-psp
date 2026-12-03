@@ -347,7 +347,9 @@ nativeModelHeadValid(const NativeModelHead *h, int32 numMaterials, uint32 size)
 // scale folded in (as the world matrix of other models), so the normals,
 // which the bones scale as well, are stored divided by that scale (16 bit
 // when the scale isn't 1). Vertices the PC model has twice (same position,
-// UV, colour, normal and weights) are stored once.
+// UV, colour, normal and weights) are stored once. A batch's triangles are
+// a strip where that's shorter than a list (fewer indices, and fewer
+// vertices for the GE to skin).
 //
 //   STRUCT chunk:
 //     u32 platform (PLATFORM_PSP), u32 version (NATIVE_SKIN_VERSION)
@@ -377,7 +379,9 @@ struct NativeSkinMesh
 struct NativeSkinBatch
 {
 	uint8 bones[8];	// hierarchy bone of each GE bone slot (0xFF: free)
-	uint32 numBones;	// slots used (= weights per vertex)
+	uint8 numBones;	// slots used (= weights per vertex)
+	uint8 strip;	// 1: a triangle strip (joined with degenerate triangles), 0: a list
+	uint8 pad[2];
 	uint32 vertexType;	// GU vertex type, index format included
 	uint32 vertexOffset;	// bytes into the vertices
 	uint32 indexOffset;	// bytes into the indices

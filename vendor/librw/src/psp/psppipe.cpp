@@ -2068,6 +2068,7 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 		header->batches[i].numVertices = o.batchIndexCount[i];
 		header->batches[i].vertexType = header->vertexType;
 		header->batches[i].indexOffset = o.batchIndexStart[i]*2;
+		header->batches[i].primType = GU_TRIANGLES;
 	}
 	header->numBatches = numBatches;
 	// index range of each mesh
@@ -2196,7 +2197,7 @@ skinRenderCB(Atomic *atomic, InstanceDataHeader *header)
 					setBoneMatrix(s, &skinMatrices[bone]);
 				slotBone[s] = bone;
 			}
-			drawArray(GU_TRIANGLES, b->vertexType, b->numVertices,
+			drawArray(b->primType, b->vertexType, b->numVertices,
 				(uint8*)header->indexBuffer + b->indexOffset, header->vertexBuffer + b->vertexOffset);
 			drawCalls++;
 		}
@@ -2346,8 +2347,9 @@ readNativeSkinned(Stream *stream, Geometry *geo, uint32 length)
 		b->vertexOffset = nb.vertexOffset;
 		b->indexOffset = nb.indexOffset;
 		b->numVertices = nb.numIndices;	// (the index count, as instanced ones)
+		b->primType = nb.strip ? GU_TRIANGLE_STRIP : GU_TRIANGLES;
 		uint32 isz = (nb.vertexType & GU_INDEX_BITS) == GU_INDEX_8BIT ? 1 : 2;
-		if(nb.numBones == 0 || nb.numBones > 8 || !(nb.vertexType & GU_WEIGHTS_BITS) ||
+		if(nb.numBones == 0 || nb.numBones > 8 || nb.strip > 1 || !(nb.vertexType & GU_WEIGHTS_BITS) ||
 		   nb.indexOffset + nb.numIndices*isz > h.indexBytes || nb.vertexOffset >= h.vertexBytes ||
 		   (nb.vertexOffset & 3) || (nb.indexOffset & 1))
 			ok = false;

@@ -13,7 +13,7 @@ struct Mesh { uint16 *indices; uint32 numIndices; };
 struct MeshHeader { enum { TRISTRIP = 1 }; uint32 flags; uint32 numMeshes; Mesh *meshes; Mesh *getMeshes(void){ return meshes; } };
 struct Geometry { enum { PRELIT = 8 }; int32 numVertices; uint32 flags; RGBA *colors; MeshHeader *meshHeader; void *skin; };
 struct Skin { float *weights; uint8 *indices; static Skin *get(Geometry *g){ return (Skin*)g->skin; } };
-struct SkinBatch { uint8 bones[8]; uint32 numBones; uint32 vertexOffset; uint32 numVertices; uint32 vertexType; uint32 indexOffset; };
+struct SkinBatch { uint8 bones[8]; uint32 numBones; uint32 vertexOffset; uint32 numVertices; uint32 vertexType; uint32 indexOffset; uint32 primType; };
 struct InstanceData { uint32 firstBatch, numBatches, vertexAlpha, indexOffset, numIndex; };
 struct InstanceDataHeader { InstanceData *inst; uint32 numMeshes; uint16 *indexBuffer; uint8 *vertexBuffer; SkinBatch *batches; uint32 numBatches, totalNumIndex, totalNumVertex, primType, vertexType; };
 struct VertLayout { uint32 stride; int32 offWeights; };

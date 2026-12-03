@@ -151,6 +151,7 @@ struct SkinBatch
 	uint32 numVertices;	// (the index count once instanced)
 	uint32 vertexType;	// GU vertex type of this batch's draw (weights, index format)
 	uint32 indexOffset;	// byte offset into index buffer
+	uint32 primType;	// GU_TRIANGLES or GU_TRIANGLE_STRIP
 };
 
 struct InstanceDataHeader : rw::InstanceDataHeader
