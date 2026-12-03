@@ -3927,6 +3927,14 @@ loopMHz(uint32 n)
 #endif
 }
 uint32 pspCpuMHz = 333;	// measured, every second
+// measured now (the memory counter, when the PERF lines don't measure it)
+uint32
+pspMeasureCpuMHz(void)
+{
+	uint32 a = loopMHz(40000), c = loopMHz(40000);
+	pspCpuMHz = a > c ? a : c;
+	return pspCpuMHz;
+}
 
 // ask for 333/166 every way the firmware offers; returns the measured speed
 static uint32
