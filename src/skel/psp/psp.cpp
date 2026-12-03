@@ -862,6 +862,14 @@ psCameraBeginUpdate(RwCamera *camera)
 #include "Restart.h"
 #include "Stats.h"
 
+
+// draw distance in use now: cutscenes have their own (psptune.h)
+float
+pspDrawDistanceNow(void)
+{
+	return CCutsceneMgr::IsRunning() ? PSP_CUTSCENE_DRAW_DISTANCE : pspDynDrawDistance;
+}
+
 //
 // Memory guard. All mallocs go through these wrappers (linker --wrap).
 // A 1 MB emergency reserve is released when an allocation fails, and at the
@@ -2622,7 +2630,7 @@ psCameraShowRaster(RwCamera *camera)
 		{
 			extern int pspAlphaInserts, pspVisibleEntities;
 			lp += sprintf(lp, " | entities visible %d, sorted alpha %d, draw distance %d, detail %d%%, density %d%%",
-				pspVisibleEntities, pspAlphaInserts/60, (int)pspDynDrawDistance, (int)(pspDynDetail*100.0f + 0.5f),
+				pspVisibleEntities, pspAlphaInserts/60, (int)pspDrawDistanceNow(), (int)(pspDynDetail*100.0f + 0.5f),
 				(int)(pspDynDensity*100.0f + 0.5f));
 			lp += sprintf(lp, ", hud copy %u KB", (unsigned)(rw::psp::overlayBytes/1024));
 			pspAlphaInserts = 0;

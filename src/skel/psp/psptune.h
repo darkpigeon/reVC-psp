@@ -42,6 +42,10 @@ extern PspTune pspTune;
 // plain 16-bit samples, ADPCM takes 68 bytes for every 128 samples (256 bytes)
 static inline int pspSfxCacheMemKB(void) { return pspTune.sfxAdpcm ? pspTune.sfxCacheKB * 68 / 256 : pspTune.sfxCacheKB; }
 extern float pspDynDrawDistance;	// draw distance in use (auto quality)
+// Draw distance in cutscenes, apart from draw_distance (fixed, no setting):
+// the far clip is never more than the time cycle's either
+#define PSP_CUTSCENE_DRAW_DISTANCE (750.0f)
+float pspDrawDistanceNow(void);	// the one in use now: cutscene or pspDynDrawDistance
 extern float pspDynLodScale;	// lod scale in use
 extern float pspDynDensity;	// people/traffic multiplier in use (auto quality, 0.6 - 1)
 extern float pspDynDetail;

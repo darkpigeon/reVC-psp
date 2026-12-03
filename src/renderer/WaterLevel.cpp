@@ -812,7 +812,7 @@ inline float
 _GetWaterDrawDist()
 {
 #ifdef PSP
-	return Min(pspDynDrawDistance + 200.0f, 1200.0f);
+	return Min(pspDrawDistanceNow() + 200.0f, 1200.0f);
 #endif
 	if     ( TheCamera.GetPosition().z < 15.0f  ) return 1200.0f;
 	if     ( TheCamera.GetPosition().z > 60.0f  ) return 2000.0f;
