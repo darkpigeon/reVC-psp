@@ -10,7 +10,7 @@ namespace conv {
 
 enum Target {
 	PSP_2000,	// PSP-2000/3000/Go/Street (64 MB)
-	PSP_1000,	// PSP-1000 (32 MB): smaller textures, pre-compressed animations
+	PSP_1000,	// PSP-1000 (32 MB): pre-compressed animations
 };
 
 enum Audio {
@@ -24,8 +24,8 @@ struct Options {
 	std::string dst;	// the output folder (contents of PSP/GAME/<name>/)
 	std::string extras;	// the repository's gamefiles folder ("" to leave out)
 	Target target = PSP_2000;
-	int shrink = 2;	// textures: 1 their size, 2 half (128x64 -> 64x32), 4 a quarter (-> 32x16)
-	bool lowColours = false;	// PSP-2000+: world textures with 16 colours (PSP-1000: always)
+	int shrink = 2;	// textures: 1 their size, 2 half (128x64 -> 64x32), 4 a quarter (-> 32x16; fonts and menus half)
+	bool lowColours = false;	// world textures with 16 colours (half the memory)
 	Audio audio = AUDIO_NONE;
 	bool fewerDancers = true;	// main.scm: 16 dancers in the Malibu
 	bool fewerRioters = true;	// main.scm: 16 rioters in Riot

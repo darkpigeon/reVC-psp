@@ -34,12 +34,14 @@ Start `VCPSPConverter.exe` (keep the `gamefiles` folder next to it) and fill in 
 1. **Your GTA Vice City folder**: the PC game folder (the one with `gta-vc.exe`). It is only
    read, never changed.
 2. **Output folder**: a new or empty folder, for example `C:\VC-PSP`.
-3. **PSP model**: PSP-2000/3000/Go/Street, or PSP-1000.
+3. **PSP model**: PSP-2000/3000/Go/Street, or PSP-1000 (its animations are pre-compressed).
 4. **Texture size**, for every texture (world, people, vehicles, menus, fonts): its **original
    size**, **2x smaller** (128x64 becomes 64x32; the default) or **4x smaller** (128x64 becomes
-   32x16). Textures keep their shape; one bigger than 512 px (the PSP's limit) becomes 512.
-   **World textures with 16 colours** (PSP-2000 and later): half their memory, looks almost
-   the same; people, vehicles and weapons keep 256. The PSP-1000 always uses 16 colours.
+   32x16; fonts, menus, loading screens and the HUD only 2x, so their text stays readable).
+   Textures keep their shape; one bigger than 512 px (the PSP's limit) becomes 512.
+   **World textures with 16 colours**, for any PSP: half their memory, looks almost the same;
+   people, vehicles, weapons, fonts and menus keep 256. Choosing the PSP-1000 ticks it (it has
+   half the memory), but you can untick it.
 5. **Sound**: none, sound effects only (`SFX.RAW`, `SFX.SDT`), or everything (radio, cutscene
    music, mission speech: about 1.4 GB). Without sound the game runs silent.
 6. **Malibu club: 16 dancers instead of 25** and **Riot mission: 16 rioters instead of 21**:
@@ -75,7 +77,7 @@ copied, unchanged, and the log says which change wasn't made. Their source is in
 
 ```
 pspconv.exe "C:\Games\Vice City" "C:\VC-PSP"                        (PSP-2000 and later)
-pspconv.exe "C:\Games\Vice City" "C:\VC-PSP" lite --size quarter    (PSP-1000, 4x smaller)
+pspconv.exe "C:\Games\Vice City" "C:\VC-PSP" lite low --size quarter (PSP-1000, 16 colours, 4x smaller)
 pspconv.exe "C:\Games\Vice City" "C:\VC-PSP" low --audio sfx        (16 colours, sound effects)
 ```
 

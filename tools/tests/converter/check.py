@@ -5,6 +5,7 @@ import os, struct, subprocess, sys
 
 game, out, target, audio, scm, anpv, shrink = sys.argv[1:8]
 shrink = int(shrink)
+low = len(sys.argv) > 8 and sys.argv[8] == 'low'
 lite = target == 'lite'
 bad = []
 
@@ -89,16 +90,35 @@ def pow2(v):
     if p != v and p // 2 >= 1 and p // 2 >= v * 3 // 4: p //= 2
     return p
 
-def expected(w, h):
+def is_ui(name):
+    n = name.lower()
+    return n.startswith(('loadsc', 'intro', 'splash', 'font', 'fronten')) or 'btns' in n or \
+        n in ('news.txd', 'outro.txd', 'hud.txd', 'misc.txd')
+
+def expected(name, w, h):
     w, h = pow2(w), pow2(h)
-    m = max(min(max(w, h) // shrink, 512), 1)
+    s = 2 if is_ui(name) and shrink > 2 else shrink    # fonts and menus: at most 2x smaller
+    m = max(min(max(w, h) // s, 512), 1)
     while w > m or h > m:
         if w > 1: w //= 2
         if h > 1: h //= 2
     return (w, h)
 
+# the GE format of each texture (4: 16 colours, 5: 256 colours)
+def psms(data):
+    out = []
+    end = 12 + struct.unpack_from('<I', data, 4)[0]
+    p = 12 + 12 + struct.unpack_from('<I', data, 16)[0]
+    while p + 12 <= min(end, len(data)):
+        cid, size = struct.unpack_from('<II', data, p)
+        if cid == 0x15:
+            out.append(data[p + 24 + 80])
+        p += 12 + size
+    return out
+
 def check_sizes(src_data, out_data, what):
-    want = [expected(w, h) for w, h in sizes(src_data, False)]
+    name = what.split('/')[-1].split(' ')[-1]
+    want = [expected(name, w, h) for w, h in sizes(src_data, False)]
     got = sizes(out_data, True)
     expect(got == want, '%s sizes %s, want %s' % (what, got[:4], want[:4]))
 
@@ -113,6 +133,10 @@ for name in src:
     if name.endswith('.txd'):
         expect(is_psp_txd(b), 'gta3.img ' + name + ' not converted')
         check_sizes(a, b, 'gta3.img ' + name)
+        if low:
+            expect(all(x == 4 for x in psms(b)), 'gta3.img ' + name + ' not all 16 colours: %s' % psms(b)[:8])
+        else:
+            expect(5 in psms(b), 'gta3.img ' + name + ' has no 256 colour texture: %s' % psms(b)[:8])
     elif name.endswith('.ifp'):
         if lite:
             expect(same_padded(b, to_anpv(a)), 'gta3.img ' + name + ' not the ANPV of the original')
@@ -140,8 +164,8 @@ else:
     expect(open(os.path.join(out, 'data/main.scm'), 'rb').read() == open(os.path.join(game, 'data/main.scm'), 'rb').read(), 'a main.scm the changes are not for was not copied unchanged')
 
 if bad:
-    print('FAIL (%s, textures 1/%d, sound %s):' % (target, shrink, audio))
+    print('FAIL (%s, textures 1/%d%s, sound %s):' % (target, shrink, ', 16 colours' if low else '', audio))
     for b in bad:
         print('  ' + b)
     sys.exit(1)
-print('ok (%s, textures 1/%d, sound %s): %d files' % (target, shrink, audio, len(got)))
+print('ok (%s, textures 1/%d%s, sound %s): %d files' % (target, shrink, ', 16 colours' if low else '', audio, len(got)))

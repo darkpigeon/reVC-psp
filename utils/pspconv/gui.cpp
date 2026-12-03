@@ -127,8 +127,6 @@ setRunning(bool running)
 		ID_TEXTURES, ID_LOWCOLOURS, ID_AUDIO, ID_DANCERS, ID_RIOTERS, ID_CONVERT };
 	for(int id : inputs)
 		EnableWindow(GetDlgItem(gWnd, id), !running);
-	if(!running)
-		EnableWindow(GetDlgItem(gWnd, ID_LOWCOLOURS), !checked(ID_PSP1000));
 	EnableWindow(GetDlgItem(gWnd, ID_CANCEL), running);
 }
 
@@ -226,7 +224,7 @@ createControls(void)
 
 	add(L"BUTTON", L"3. PSP model", BS_GROUPBOX, M, y, W, 76, -1);
 	add(L"BUTTON", L"PSP-2000, PSP-3000, PSP Go, PSP Street (E1000)", WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON, M + 12, y + 20, W - 24, 20, ID_PSP2000);
-	add(L"BUTTON", L"PSP-1000: textures with 16 colours, pre-compressed animations", BS_AUTORADIOBUTTON, M + 12, y + 44, W - 24, 20, ID_PSP1000);
+	add(L"BUTTON", L"PSP-1000 (animations pre-compressed)", BS_AUTORADIOBUTTON, M + 12, y + 44, W - 24, 20, ID_PSP1000);
 	y += 88;
 
 	add(L"STATIC", L"Texture size:", 0, M, y + 4, 220, 18, -1);
@@ -234,7 +232,7 @@ createControls(void)
 	const wchar_t *texItems[] = {
 		L"Original size (most memory; above 512 px shrunk to 512)",
 		L"2x smaller (128x64 becomes 64x32)",
-		L"4x smaller (128x64 becomes 32x16; least memory, blurrier)",
+		L"4x smaller (128x64 becomes 32x16; fonts and menus 2x smaller)",
 	};
 	for(auto s : texItems) SendMessageW(tex, CB_ADDSTRING, 0, (LPARAM)s);
 	SendMessageW(tex, CB_SETCURSEL, 1, 0);
@@ -286,9 +284,10 @@ wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 		switch(LOWORD(wp)){
 		case ID_SRC_BROWSE: browse(ID_SRC, L"Your GTA Vice City folder (the one with gta-vc.exe)"); break;
 		case ID_DST_BROWSE: browse(ID_DST, L"The output folder (a new or empty one)"); break;
-		case ID_PSP2000:
 		case ID_PSP1000:
-			EnableWindow(GetDlgItem(gWnd, ID_LOWCOLOURS), !checked(ID_PSP1000));
+			// (the PSP-1000 has half the memory: 16 colours suggested, still a choice)
+			if(HIWORD(wp) == BN_CLICKED)
+				SendDlgItemMessageW(gWnd, ID_LOWCOLOURS, BM_SETCHECK, BST_CHECKED, 0);
 			break;
 		case ID_CONVERT: startConversion(); break;
 		case ID_CANCEL:

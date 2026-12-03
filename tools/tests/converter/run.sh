@@ -30,11 +30,12 @@ for target in normal lite; do
 	for size in original half quarter; do
 		# (every sound choice, once per target)
 		audio=$(echo "none sfx all" | cut -d' ' -f$((n % 3 + 1))); n=$((n + 1))
-		arg=""; [ $target = lite ] && arg=lite
+		# (16 colours on every other run, on both models)
+		arg=""; [ $target = lite ] && arg=lite; [ $((n % 2)) = 0 ] && arg="$arg low"
 		shrink=1; [ $size = half ] && shrink=2; [ $size = quarter ] && shrink=4
 		out="$T/out-$target-$size"
 		"$T/build/pspconv" "$T/game" "$out" $arg --size $size --audio $audio --extras "$R/gamefiles" > "$T/log.txt" || { cat "$T/log.txt"; exit 1; }
-		python3 "$R/tools/tests/converter/check.py" "$T/game" "$out" $target $audio "$EXPECT" "$T/anpv.sh" $shrink
+		python3 "$R/tools/tests/converter/check.py" "$T/game" "$out" $target $audio "$EXPECT" "$T/anpv.sh" $shrink $(case "$arg" in *low*) echo low;; esac)
 	done
 done
 echo "last log:"; sed 's/^/  /' "$T/log.txt" | tr '\r' '\n' | grep -v '^ *[0-9]*%$'

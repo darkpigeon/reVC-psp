@@ -26,7 +26,7 @@ namespace {
 // ---- textures (from the old pspconv.cpp) ----
 
 int gShrink = 2;	// 1: original size, 2: half, 4: a quarter
-bool gLite;	// PSP-1000: everything smaller, world textures 16 colours
+bool gLite;	// PSP-1000 (only the animations differ now)
 bool gLow;	// PSP-2000/3000 "low": world textures keep their size but get 16 colours
 std::set<std::string> gKeepColours;	// peds, vehicles, weapons: stay 256 colours in "low"
 int gNumConverted, gNumFailed;
@@ -66,12 +66,15 @@ roundPow2(int v)
 	return p;
 }
 
+// fonts and menus (and loading screens, the HUD) at most 2x smaller, so
+// their text stays readable
 int
-maxSizeFor(int width, int height)
+maxSizeFor(const std::string &txdName, int width, int height)
 {
 	int w = roundPow2(width), h = roundPow2(height);
 	int m = w > h ? w : h;
-	m /= gShrink;	// (rasterFromImageEx halves both sides until both fit)
+	int shrink = isUiTxd(txdName) && gShrink > 2 ? 2 : gShrink;
+	m /= shrink;	// (rasterFromImageEx halves both sides until both fit)
 	if(m < 1) m = 1;
 	if(m > 512) m = 512;
 	return m;
@@ -82,8 +85,6 @@ palettizeFor(const std::string &txdName)
 {
 	if(isUiTxd(txdName) || isCutsceneCharTxd(txdName))
 		return 1;
-	if(gLite)
-		return 2;
 	if(gLow){
 		std::string n = lower(txdName);
 		size_t dot = n.rfind('.');
@@ -165,23 +166,18 @@ convertTxd(const uint8_t *data, size_t size, const std::string &name, std::vecto
 		Texture *tex = Texture::fromDict(lnk);
 		Raster *ras = tex->raster;
 		int pal = palettizeFor(name);
-		// already converted textures are only redone for the lite/low data
+		// already converted textures are only redone to get 16 colours
 		if(ras == nil)
 			continue;
-		if(ras->platform == PLATFORM_PSP){
-			if(gLow){
-				if(pal != 2 || ras->depth != 8)
-					continue;
-			}else if(!gLite)
-				continue;
-		}
+		if(ras->platform == PLATFORM_PSP && !(gLow && pal == 2 && ras->depth == 8))
+			continue;
 		Image *img = ras->toImage();
 		if(img == nil){
 			gNumFailed++;
 			continue;
 		}
 		// (already converted textures keep their size: only the colours are redone)
-		int maxSize = ras->platform == PLATFORM_PSP ? 512 : maxSizeFor(img->width, img->height);
+		int maxSize = ras->platform == PLATFORM_PSP ? 512 : maxSizeFor(name, img->width, img->height);
 		Raster *n = psp::rasterFromImageEx(img, maxSize, pal, 1);
 		img->destroy();
 		if(n == nil){
@@ -445,19 +441,17 @@ run(const Options &opt, Listener &listener)
 			job.fail("%s", err.c_str());
 
 		gLite = opt.target == PSP_1000;
-		gLow = !gLite && opt.lowColours;
+		gLow = opt.lowColours;
 		gShrink = opt.shrink == 1 || opt.shrink == 4 ? opt.shrink : 2;
 		gNumConverted = gNumFailed = 0;
 		if(gLow)
 			readKeepColours(opt.src);
 		startRw();
 
-		const char *size = gShrink == 1 ? "their original size" : gShrink == 2 ? "2x smaller" : "4x smaller";
-		if(gLite)
-			job.say("PSP-1000: textures %s, 16 colours (menus, fonts and cutscene faces keep 256), animations pre-compressed", size);
-		else
-			job.say("PSP-2000/3000/Go/Street: textures %s%s", size,
-				gLow ? ", world textures with 16 colours (people, vehicles and weapons keep 256)" : "");
+		const char *size = gShrink == 1 ? "their original size" : gShrink == 2 ? "2x smaller" : "4x smaller (fonts and menus 2x)";
+		job.say("%s: textures %s, %s%s", gLite ? "PSP-1000" : "PSP-2000/3000/Go/Street", size,
+			gLow ? "world textures with 16 colours (people, vehicles and weapons keep 256)" : "256 colours",
+			gLite ? ", animations pre-compressed" : "");
 
 		// what goes out: the game's folders, with the repository's extras over them
 		std::map<std::string, Item> items;
