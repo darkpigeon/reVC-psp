@@ -1610,7 +1610,9 @@ static unsigned int *overlayStart;
 uint32 overlayBytes;	// size of the last copy (log)
 
 void invalidateLightingCache(void);
-static void
+// GE state set behind the device's caches (sceGu calls): everything is
+// sent again (also psppipe.cpp, the cars' shine)
+void
 forgetGeState(void)
 {
 	invalidateGeState();

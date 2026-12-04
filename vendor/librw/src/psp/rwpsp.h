@@ -325,6 +325,9 @@ extern int32 clipEnabled;	// CPU clipping of triangles the GE would drop (holes)
 extern int32 compactVertices;	// 16 bit positions/UVs for world models (psppipe.cpp)
 extern uint32 compactStats[3];	// models with 16 bit positions, with 16 bit UVs, vertex bytes saved
 void invalidateLightingCache(void);
+void forgetGeState(void);	// GE state was set behind the device's caches
+extern float32 envMapFadeStart, envMapFadeEnd;	// the cars' shine fades out between (metres)
+extern uint32 envStats[3];	// models with a shine drawn, meshes, models too far (log)
 void drawArray(int32 prim, int32 vtype, int32 count, const void *indices, const void *vertices);
 Image *grabFrameBuffer(void);
 void motionBlur(int32 alpha);

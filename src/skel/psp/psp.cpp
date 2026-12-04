@@ -381,6 +381,8 @@ pspLogWriteNow(const char *str)
 }
 
 static int pspHeapLimitKB;
+static float pspReflectionDistance = 45.0f;
+static bool gotReflectionDistance;	// car_reflections_distance: the cars' shine is gone this far away (fades from 55% of it)
 static int pspVectorUnit = 1;
 static int autoLoadSlot;
 int pspRadioStep;	// d-pad radio: +1 next, -1 previous station (read by the music manager)
@@ -569,6 +571,8 @@ static const char *tuneHelp =
 	"# detail_water: 0 simple water, 1 wavy water near the camera\n"
 	"# show_fps: 1 writes fps and timings to the log (while testing)\n"
 	"# car_reflections: 1 shiny environment reflections on cars, 0 off\n"
+	"# car_reflections_distance: metres from the camera where the shine is gone (it fades\n"
+	"#   out from 55% of it; far away it's a few pixels and costs a whole extra draw)\n"
 	"# ground_fix: 0 (best). The holes in the ground are fixed by clipping on the CPU;\n"
 	"#   a size in metres also splits big ground polygons (costs memory, not needed)\n"
 	"# audio: 1 sound on, 0 off (needs the AUDIO folder of the game)\n"
@@ -670,6 +674,7 @@ pspLoadTune(void)
 #endif
 #endif
 			else if(strcmp(key, "car_reflections") == 0) pspTune.carReflections = (int)val;
+			else if(strcmp(key, "car_reflections_distance") == 0){ pspReflectionDistance = Clamp(val, 5.0f, 300.0f); gotReflectionDistance = true; found--; }
 			else if(strcmp(key, "crash_log") == 0) ;	// (read at the start: crashLogSetting)
 			else if(strcmp(key, "audio") == 0) pspTune.audio = (int)val;
 			else if(strcmp(key, "near_clip") == 0) pspTune.nearClip = Clamp(val, 0.5f, 3.0f);
@@ -788,7 +793,7 @@ pspLoadTune(void)
 #endif
 	// new file, or settings added by a newer version missing: (re)write it
 	// with the current values so every setting is listed
-	if(found < 29 || version < SETTINGS_VERSION || limited || oldName){	// (limited: the file shows what's used)
+	if(found < 29 || version < SETTINGS_VERSION || limited || oldName || !gotReflectionDistance){	// (a file from before car_reflections_distance: written again with it)	// (limited: the file shows what's used)
 		f = fopen(pspUserPath(SETTINGS_FILE), "w");
 		if(f){
 			fputs(tuneHelp, f);
@@ -809,6 +814,7 @@ pspLoadTune(void)
 				fprintf(f, "vector_unit=0\n");
 			if(pspTune.batchDiscOrder)
 				fprintf(f, "batch_disc_order=1\n");
+			fprintf(f, "car_reflections_distance=%d\n", (int)pspReflectionDistance);
 			fclose(f);
 		}
 	}
@@ -822,6 +828,10 @@ pspLoadTune(void)
 	pspApplyHeapLimit(pspHeapLimitKB);
 	gPspDefaultNear = pspTune.nearClip;
 	rw::psp::envMapEnabled = pspTune.carReflections;
+#ifndef N3DS
+	rw::psp::envMapFadeEnd = pspReflectionDistance;
+	rw::psp::envMapFadeStart = pspReflectionDistance*0.55f;
+#endif
 	if(pspVectorUnit){
 		int bad = rw::matrixVfpuSelfTest();
 		char b2[96];
@@ -2449,6 +2459,11 @@ psPrintMemory(const char *where)
 		(unsigned)rw::psp::bakeStats[3], (unsigned)rw::psp::bakeStats[4], (unsigned)rw::psp::bakeStats[5],
 		rw::psp::bakeEnabled ? "" : ", off");
 	memset(rw::psp::bakeStats, 0, sizeof(rw::psp::bakeStats));
+	if(rw::psp::envMapEnabled){
+		debug("SHINE models with it drawn %u (%u meshes), %u too far for it (beyond %d m) (per 60 frames)\n",
+			(unsigned)rw::psp::envStats[0], (unsigned)rw::psp::envStats[1], (unsigned)rw::psp::envStats[2], (int)rw::psp::envMapFadeEnd);
+		memset(rw::psp::envStats, 0, sizeof(rw::psp::envStats));
+	}
 #endif
 #ifdef N3DS
 	extern void n3dsPrintMemory(void);

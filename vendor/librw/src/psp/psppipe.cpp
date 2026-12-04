@@ -1686,31 +1686,45 @@ static RawMatrix normal2texcoord = {
 	{ 0.5f,  0.5f, 0.0f }, 1.0f
 };
 
+// The shine (environment map) of a model's reflective meshes, after all its
+// meshes were drawn: the model itself is then an ordinary one, recorded
+// and replayed (bake), and the shine's states, texture matrix and colour
+// mode are set once for the model, not around every mesh (which also set
+// the lights up again after each). It adds light and doesn't write depth,
+// so drawing it after the other meshes looks the same. It fades out with
+// the distance (envMapFadeStart .. envMapFadeEnd): far away it's a few
+// pixels, and most cars in traffic are.
+float32 envMapFadeStart = 25.0f, envMapFadeEnd = 45.0f;
+uint32 envStats[3];	// models with a shine drawn, meshes, models too far (log)
+
 static void
-renderEnvPass(Atomic *atomic, InstanceDataHeader *header, InstanceData *inst, MatFX::Env *env)
+renderEnvPasses(Atomic *atomic, InstanceDataHeader *header)
 {
-	if(!envMapEnabled || env->tex == nil || env->coefficient <= 0.0f ||
-	   !(atomic->geometry->flags & Geometry::NORMALS))
+	Geometry *geo = atomic->geometry;
+	if(!(geo->flags & Geometry::NORMALS))
 		return;
-	Frame *frame = env->frame;
-	if(frame == nil)
-		frame = ((Camera*)engine->currentCamera)->getFrame();
+	// any reflective mesh?
+	InstanceData *inst = header->inst;
+	uint32 n;
+	for(n = 0; n < header->numMeshes; n++, inst++){
+		MatFX *matfx = MatFX::get(inst->material);
+		if(matfx && matfx->type == MatFX::ENVMAP && matfx->fx[0].env.tex && matfx->fx[0].env.coefficient > 0.0f)
+			break;
+	}
+	if(n == header->numMeshes)
+		return;
 
-	// texture matrix: model normal -> world -> env frame space -> uv
-	Matrix invMat;
-	Matrix::invert(&invMat, frame->getLTM());
-	RawMatrix inv, world, tmp, envMtx;
-	convMatrix(&inv, &invMat);
-	inv.pos.set(0.0f, 0.0f, 0.0f);
-	convMatrix(&world, atomic->getFrame()->getLTM());
-	world.pos.set(0.0f, 0.0f, 0.0f);
-	float uscale = fabs(normal2texcoord.right.x);
-	normal2texcoord.right.x = MatFX::envMapFlipU ? -uscale : uscale;
-	RawMatrix::mult(&tmp, &world, &inv);
-	RawMatrix::mult(&envMtx, &tmp, &normal2texcoord);
-
-	ScePspFMatrix4 texMat;
-	memcpy(&texMat, &envMtx, sizeof(texMat));
+	// the distance fade
+	Camera *cam = (Camera*)engine->currentCamera;
+	V3d d = sub(atomic->getFrame()->getLTM()->pos, cam->getFrame()->getLTM()->pos);
+	float32 dist = length(d);
+	float32 fade = 1.0f;
+	if(dist >= envMapFadeEnd){
+		envStats[2]++;
+		return;
+	}
+	if(dist > envMapFadeStart && envMapFadeEnd > envMapFadeStart)
+		fade = (envMapFadeEnd - dist) / (envMapFadeEnd - envMapFadeStart);
 
 	uint32 srcblend = rw::GetRenderState(SRCBLEND);
 	uint32 dstblend = rw::GetRenderState(DESTBLEND);
@@ -1719,30 +1733,71 @@ renderEnvPass(Atomic *atomic, InstanceDataHeader *header, InstanceData *inst, Ma
 	rw::SetRenderState(DESTBLEND, BLENDONE);
 	rw::SetRenderState(ZWRITEENABLE, 0);
 	rw::SetRenderState(VERTEXALPHA, 1);
-	setTexture(env->tex);
-	prepareGeometryDraw();
-
-	RGBA col = MatFX::envMapUseMatColor ? inst->material->color : MatFX::envMapColor;
-	float a = env->coefficient;
-	if(a > 1.0f) a = 1.0f;
-	uint32 c = col.red | col.green<<8 | col.blue<<16 | (uint32)(a*255.0f)<<24;
 	setLighting(0);
-	sceGuColor(c);
-	sceGuSetMatrix(GU_TEXTURE, &texMat);
-	sceGuTexMapMode(GU_TEXTURE_MATRIX, 0, 1);
-	sceGuTexProjMapMode(GU_NORMALIZED_NORMAL);
-	// draw without vertex colours so the material colour is used
-	uint32 vtype = header->vertexType & ~GU_COLOR_BITS;
-	if(header->vertexType & GU_COLOR_BITS){
-		// layout has colours, can't drop them from the stride; just use them
-		vtype = header->vertexType;
-	}
-	drawIndexed(header, inst, vtype);
-	drawCalls++;
-	sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 1);
-	// sceGuColor changed the material colour, make the next mesh resend it
-	invalidateLightingCache();
+	// a layout with vertex colours can't leave them out of the stride, and
+	// the GE would take them for the colour: there the colour comes from a
+	// fixed blend factor instead (texture * colour * coefficient + screen)
+	bool vertexColours = (header->vertexType & GU_COLOR_BITS) != 0;
+	Frame *matFrame = nil;
+	bool first = true;
+	for(inst = header->inst, n = 0; n < header->numMeshes; n++, inst++){
+		MatFX *matfx = MatFX::get(inst->material);
+		if(matfx == nil || matfx->type != MatFX::ENVMAP)
+			continue;
+		MatFX::Env *env = &matfx->fx[0].env;
+		if(env->tex == nil || env->coefficient <= 0.0f)
+			continue;
+		Frame *frame = env->frame ? env->frame : cam->getFrame();
+		if(first || frame != matFrame){
+			// texture matrix: model normal -> world -> env frame space -> uv
+			// (the same for every mesh with the same frame: usually all)
+			Matrix invMat;
+			Matrix::invert(&invMat, frame->getLTM());
+			RawMatrix inv, world, tmp, envMtx;
+			convMatrix(&inv, &invMat);
+			inv.pos.set(0.0f, 0.0f, 0.0f);
+			convMatrix(&world, atomic->getFrame()->getLTM());
+			world.pos.set(0.0f, 0.0f, 0.0f);
+			float uscale = fabs(normal2texcoord.right.x);
+			normal2texcoord.right.x = MatFX::envMapFlipU ? -uscale : uscale;
+			RawMatrix::mult(&tmp, &world, &inv);
+			RawMatrix::mult(&envMtx, &tmp, &normal2texcoord);
+			ScePspFMatrix4 texMat;
+			memcpy(&texMat, &envMtx, sizeof(texMat));
+			if(first){
+				sceGuTexMapMode(GU_TEXTURE_MATRIX, 0, 1);
+				sceGuTexProjMapMode(GU_NORMALIZED_NORMAL);
+			}
+			sceGuSetMatrix(GU_TEXTURE, &texMat);
+			matFrame = frame;
+		}
+		first = false;
+		// (both send nothing when it's the texture of the mesh before)
+		setTexture(env->tex);
+		prepareGeometryDraw();
 
+		RGBA col = MatFX::envMapUseMatColor ? inst->material->color : MatFX::envMapColor;
+		float a = env->coefficient;
+		if(a > 1.0f) a = 1.0f;
+		a *= fade;
+		if(vertexColours){
+			uint32 f = (uint32)(col.red*a) | (uint32)(col.green*a)<<8 | (uint32)(col.blue*a)<<16;
+			sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+			sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, f, 0xFFFFFF);
+		}else
+			sceGuColor(col.red | col.green<<8 | col.blue<<16 | (uint32)(a*255.0f)<<24);
+		drawIndexed(header, inst, header->vertexType);
+		drawCalls++;
+		envStats[1]++;
+	}
+	if(!first){
+		envStats[0]++;
+		sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 1);
+		if(vertexColours)
+			forgetGeState();	// (texture function and blend set behind the caches)
+		// sceGuColor changed the material colour, make the next mesh resend it
+		invalidateLightingCache();
+	}
 	rw::SetRenderState(SRCBLEND, srcblend);
 	rw::SetRenderState(DESTBLEND, dstblend);
 	rw::SetRenderState(ZWRITEENABLE, zwrite);
@@ -1761,29 +1816,19 @@ matfxRenderCB(Atomic *atomic, InstanceDataHeader *header)
 		disableDiffuseLights();
 	chooseTess(atomic, header);
 	clipSetup(atomic);
-	// without the reflection pass it's the default pipeline: may be recorded
+	// the model as the default pipeline draws it (recorded and replayed),
+	// then its shine
 	uint32 key = 0;
 	unsigned int *rec = nil;
-	if(!envMapEnabled && bakeLookup(header, lit, &key, &rec)){
-		clip.active = false;
-		endCompactUV(header);
-		return;
+	if(!bakeLookup(header, lit, &key, &rec)){
+		InstanceData *inst = header->inst;
+		for(uint32 n = 0; n < header->numMeshes; n++, inst++)
+			renderMeshBase(atomic, header, inst, flags, lit);
+		bakeStore(header, key, rec);
 	}
-	InstanceData *inst = header->inst;
-	for(uint32 n = 0; n < header->numMeshes; n++, inst++){
-		renderMeshBase(atomic, header, inst, flags, lit);
-		if(!envMapEnabled)
-			continue;
-		MatFX *matfx = MatFX::get(inst->material);
-		if(matfx && matfx->type == MatFX::ENVMAP){
-			renderEnvPass(atomic, header, inst, &matfx->fx[0].env);
-			// lighting was switched off for the env pass, make sure the
-			// next mesh sets it up again
-			setupLights(atomic);
-		}
-	}
+	if(envMapEnabled)
+		renderEnvPasses(atomic, header);
 	clip.active = false;
-	bakeStore(header, key, rec);
 	endCompactUV(header);
 }
 
