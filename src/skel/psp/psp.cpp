@@ -204,6 +204,7 @@ static void pspLogLocked(const char *str, char *logBuf, int logSize, int &logLen
 // every line at once, so nothing at all is lost.
 int pspCrashLog;	// crash_log from the settings (read before they're loaded: crashLogSetting)
 static bool pspLogEveryLine;
+static bool pspLogBatch;	// the stats every 60 frames: one write for all of them, not one a line
 static bool pspLogStarted;	// the file was emptied at the start of this run
 static int crashLogSetting(void);
 static bool
@@ -304,7 +305,7 @@ pspLogLocked(const char *str, char *logBuf, int logSize, int &logLen)
 	memcpy(logBuf + logLen, str, n);
 	logLen += n;
 #ifndef N3DS
-	if(pspLogEveryLine)
+	if(pspLogEveryLine && !pspLogBatch)
 		pspLogLocked(nil, logBuf, logSize, logLen);
 #endif
 }
@@ -3054,7 +3055,12 @@ psCameraShowRaster(RwCamera *camera)
 	if((++frames % 60) == 0 && pspTune.showFps){
 		// no floating point printing here: newlib formats floats with
 		// software doubles, which cost several % of the CPU
-		psPrintMemory("frame");
+		// With crash_log's every line mode these ~25 lines were ~25 opens,
+		// writes and closes on the Memory Stick: a 200 ms freeze every 2 s.
+		// Now one write at the end of the block.
+		pspLogBatch = true;
+		if(pspLogOn())	// (walks the heap and every model: only for the log)
+			psPrintMemory("frame");
 		{
 			uint8 *csp;
 #ifdef N3DS
@@ -3080,11 +3086,18 @@ psCameraShowRaster(RwCamera *camera)
 				// best of two short runs (an interrupt can land in one)
 				uint32 a = loopMHz(40000), c = loopMHz(40000);
 				pspCpuMHz = a > c ? a : c;
-				// slow: ask for the full clock again (something may have lowered it), every 10 s at most
-				static int sinceSet = 100;
-				if(pspCpuMHz < 260 && ++sinceSet >= 5){
+				// slow: ask for the full clock again (something may have lowered it), every 10 s at most.
+				// Each try stalls the game ~100 ms (two long measuring loops and the
+				// clock change): after two that didn't help (something outside the
+				// game holds the CPU: a plugin), it stops asking.
+				static int sinceSet = 100, useless;
+				if(pspCpuMHz < 260 && useless < 2 && ++sinceSet >= 5){
 					sinceSet = 0;
 					pspCpuMHz = setFullClock("slow, again");
+					if(pspCpuMHz < 260 && ++useless == 2)
+						pspLog("clock: still slow after asking twice more; not asking again (something outside the game holds the CPU)\n");
+					else if(pspCpuMHz >= 260)
+						useless = 0;
 				}
 			}
 			debug("PERF work avg %u.%u ms max %u.%u ms, %u frames over 33 ms, GE wait avg %u.%u ms, longest gap %u.%u ms (%u hitches), verts %u, conversions put off %u, cpu %u MHz, blur %d\n",
@@ -3096,7 +3109,7 @@ psCameraShowRaster(RwCamera *camera)
 		}
 		{
 			// where the player is, to find the place of a crash in the log
-			CPlayerPed *pl = FindPlayerPed();
+			CPlayerPed *pl = pspLogOn() ? FindPlayerPed() : nil;	// (walks the pools: only for the log)
 			if(pl){
 				CVector p = pl->GetPosition();
 				CVehicle *v = FindPlayerVehicle();
@@ -3231,6 +3244,9 @@ psCameraShowRaster(RwCamera *camera)
 		gColPlaneRecalcs = gColPlaneTris = 0;
 		memset(pspProf, 0, sizeof(pspProf));
 		memset(profPrev, 0, sizeof(profPrev));
+		pspLogBatch = false;
+		if(pspLogEveryLine)
+			pspLogFlush();
 	}
 #ifdef LEGACY_MENU_OPTIONS
 	if(FrontEndMenuManager.m_PrefsVsync || FrontEndMenuManager.m_bMenuActive)
