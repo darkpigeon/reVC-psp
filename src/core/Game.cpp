@@ -992,7 +992,17 @@ void CGame::Process(void)
 #endif
 	CCutsceneMgr::Update();
 
+#ifdef CUTSCENE_PAUSE_MENU
+	// the menu (Start) in a cutscene too, once it runs: VC and GTA III
+	// don't look at the pad from the cutscene's loading to its end
+	// (LOAD_CUTSCENE ... CLEAR_CUTSCENE). Not while it loads or starts,
+	// or while the intro plays (Start skips it).
+	if ((!CCutsceneMgr::IsCutsceneProcessing() || FrontEndMenuManager.m_bMenuActive ||
+	     (CCutsceneMgr::IsRunning() && CCutsceneMgr::ms_cutsceneLoadStatus == 0 && !CGame::playingIntro)) &&
+	    !CTimer::GetIsCodePaused())
+#else
 	if (!CCutsceneMgr::IsCutsceneProcessing() && !CTimer::GetIsCodePaused())
+#endif
 		FrontEndMenuManager.Process();
 
 	CTheZones::Update();

@@ -21,6 +21,7 @@
 #include "GenericGameStorage.h"
 #include "Script.h"
 #include "CutsceneMgr.h"
+#include "MusicManager.h"
 #include "Camera.h"
 #include "ControllerConfig.h"
 #include "Vehicle.h"
@@ -599,6 +600,11 @@ CMenuManager::Initialise(void)
 		m_nCurrScreen = MENUPAGE_NONE;
 #endif
 
+#ifdef CUTSCENE_PAUSE_MENU
+	// (in a cutscene its music stays: the frontend mode would stop it; it
+	// pauses with the game, cMusicManager::Service)
+	if (MusicManager.GetMusicMode() != MUSICMODE_CUTSCENE)
+#endif
 	DMAudio.ChangeMusicMode(MUSICMODE_FRONTEND);
 	DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_STARTING, 0);
 	DMAudio.Service();
@@ -5947,6 +5953,10 @@ CMenuManager::UnloadTextures()
 		DMAudio.StopFrontEndTrack();
 
 	DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_STARTING, 0);
+#ifdef CUTSCENE_PAUSE_MENU
+	// (back to a cutscene: its music goes on, Frontend.cpp's start)
+	if (MusicManager.GetMusicMode() != MUSICMODE_CUTSCENE)
+#endif
 	DMAudio.ChangeMusicMode(MUSICMODE_GAME);
 #if defined(PSP)
 	// The menu's pictures stay in memory (about 1 MB) after a pause menu:

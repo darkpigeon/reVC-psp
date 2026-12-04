@@ -5,6 +5,7 @@
 
 #include "General.h"
 #include "CutsceneMgr.h"
+#include "Frontend.h"
 #include "Directory.h"
 #include "Camera.h"
 #include "Streaming.h"
@@ -560,7 +561,11 @@ CCutsceneMgr::Update(void)
 	}
 
 	if (bCamLoaded)
-		if (CGeneral::faststricmp(ms_cutsceneName, "finale") && TheCamera.Cams[TheCamera.ActiveCam].Mode == CCam::MODE_FLYBY && ms_cutsceneLoadStatus == CUTSCENE_LOADING_0) {
+		if (CGeneral::faststricmp(ms_cutsceneName, "finale") && TheCamera.Cams[TheCamera.ActiveCam].Mode == CCam::MODE_FLYBY && ms_cutsceneLoadStatus == CUTSCENE_LOADING_0
+#ifdef CUTSCENE_PAUSE_MENU
+		    && !FrontEndMenuManager.m_bMenuActive	// (Cross selects in the pause menu, it doesn't skip)
+#endif
+		) {
 			if (CPad::GetPad(0)->GetCrossJustDown()
 				|| (CGame::playingIntro && CPad::GetPad(0)->GetStartJustDown())
 #ifdef GTA_PC_CONTROLS
