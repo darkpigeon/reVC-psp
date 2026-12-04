@@ -2312,6 +2312,11 @@ initMatFX(void)
 // draw. Only the cell grid of the CPU clipping is made here (it depends on
 // the clipping setting).
 //
+// A model ready for the GE that found no memory for its buffers: the
+// geometry's read fails (geometry.cpp), so its load does and the streaming
+// asks for it again. (The plugin's return value isn't looked at: before, it
+// loaded with nothing to draw and stayed invisible.)
+bool nativeNoMemory;
 uint32 nativeStats[3];	// models read ready for the GE, their bytes, ones that couldn't be (log)
 uint32 nativeSkinStats[2];	// of those, skinned ones and their bytes
 
@@ -2413,8 +2418,11 @@ readNativeSkinned(Stream *stream, Geometry *geo, uint32 length)
 	if(header->indexBuffer == nil || header->vertexBuffer == nil || (h.numBatches && header->batches == nil)){
 		freeHeaderNow(header);
 		stream->seek(left);
-		nativeStats[2]++;
-		return ok ? nil : stream;	// (no memory now: the streaming tries again)
+		if(ok)
+			nativeNoMemory = true;	// (the model doesn't load: the streaming tries again)
+		else
+			nativeStats[2]++;
+		return stream;
 	}
 	uint32 vtypes = 0;
 	for(uint32 i = 0; i < h.numBatches; i++){
@@ -2430,7 +2438,11 @@ readNativeSkinned(Stream *stream, Geometry *geo, uint32 length)
 		b->numVertices = nb.numIndices;	// (the index count, as instanced ones)
 		b->primType = nb.strip ? GU_TRIANGLE_STRIP : GU_TRIANGLES;
 		uint32 isz = (nb.vertexType & GU_INDEX_BITS) == GU_INDEX_8BIT ? 1 : 2;
-		if(nb.numBones == 0 || nb.numBones > 8 || nb.strip > 1 || !(nb.vertexType & GU_WEIGHTS_BITS) ||
+		// (the weight count is numBones-1 in the vertex type: 0 for a
+		// batch of one bone, Donald Love's in The Party; it's the weight
+		// format that says the vertices have weights)
+		if(nb.numBones == 0 || nb.numBones > 8 || nb.strip > 1 || (nb.vertexType & GU_WEIGHT_BITS) != GU_WEIGHT_8BIT ||
+		   (nb.vertexType & GU_WEIGHTS_BITS) != (uint32)GU_WEIGHTS(nb.numBones) ||
 		   nb.indexOffset + nb.numIndices*isz > h.indexBytes || nb.vertexOffset >= h.vertexBytes ||
 		   (nb.vertexOffset & 3) || (nb.indexOffset & 1))
 			ok = false;
@@ -2573,8 +2585,11 @@ readNativeData(Stream *stream, int32, void *object, int32, int32)
 		// streaming tries it again later
 		freeHeaderNow(header);
 		stream->seek(left);
-		nativeStats[2]++;
-		return ok ? nil : stream;
+		if(ok)
+			nativeNoMemory = true;
+		else
+			nativeStats[2]++;
+		return stream;
 	}
 	stream->read8(header->indexBuffer, h.numIndices*2);
 	stream->seek(indexBytes - h.numIndices*2);

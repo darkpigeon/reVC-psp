@@ -119,6 +119,14 @@ def check_skinned(A, b, q, end, B, w, expect, worst):
     ibuf = b[q:q + ib]; q += ib
     vbuf = b[q:q + vb]; q += vb
     expect(q == end and ib % 4 == 0 and vb % 4 == 0, w + 'skinned sizes')
+    # what the game's loader accepts (psppipe.cpp, readNativeSkinned): 8 bit
+    # weights, as many as the bones (a batch of one bone has a weight count
+    # of 0 in its vertex type: the PSP once refused those), the offsets
+    for i, (bones, nbones, vt, voff, ioff, nidx, strip) in enumerate(batches):
+        isz = 1 if (vt >> 11) & 3 == 1 else 2
+        expect(1 <= nbones <= 8 and strip <= 1 and (vt >> 9) & 3 == 1 and ((vt >> 14) & 7) + 1 == nbones and
+               ioff + nidx * isz <= ib and voff < vb and voff % 4 == 0 and ioff % 2 == 0,
+               w + 'batch %d: the game would refuse it' % i)
     sk = find(A['ext'], 0x116)
     nb, nu, mw, used, sidx, sw, inv = pc_skin(A['raw'], sk, A['nv'])
     # the new skin chunk: platform, counts, used bones, the same matrices
@@ -131,7 +139,7 @@ def check_skinned(A, b, q, end, B, w, expect, worst):
     scale = step * 32768 if cpos else 1.0
     ma = A['mesh']
     ntri_total = 0
-    strips_used = [0, 0]
+    strips_used = [0, 0, sum(1 for x in batches if x[1] == 1)]
     vdecoded = 0
     for mi, (mat, first, count, valpha) in enumerate(meshes):
         expect(mat == ma[3][mi][1], w + 'mesh %d material' % mi)
@@ -234,28 +242,31 @@ def check_skinned(A, b, q, end, B, w, expect, worst):
         for t in want:
             pool.setdefault(rkey([A['pos'][v] for v in t]), []).append(t)
         for ti, gt in enumerate(got):
-            key = rkey([gv['p'] for gv in gt])
-            cands = pool.get(key, [])
-            if not cands:	# (a corner by a rounding edge)
-                near = [t for k, l in pool.items() for t in l
-                        if any(all(max(abs(a - b) for a, b in zip(gv['p'], A['pos'][v])) < 0.001
-                                   for gv, v in zip(gt, t[r:] + t[:r])) for r in range(3))]
-                if near:
-                    cands = pool[rkey([A['pos'][v] for v in near[0]])]
-            found = None
-            first = None
-            for ci, t0 in enumerate(cands):
-              for r in range(3):
-                t = t0[r:] + t0[:r]
-                wst = [0, 0, 0, 0]
-                errs = [x for gv, ov in zip(gt, t) for x in problems(gv, ov, wst)]
-                if not errs:
-                    found = ci
-                    for k in range(4): worst[k] = max(worst[k], wst[k])
-                    break
-                first = first or errs
-              if found is not None:
-                break
+            def search(cands):
+                for ci, t0 in enumerate(cands):
+                    for r in range(3):
+                        t = t0[r:] + t0[:r]
+                        wst = [0, 0, 0, 0]
+                        errs = [x for gv, ov in zip(gt, t) for x in problems(gv, ov, wst)]
+                        if not errs:
+                            for k in range(4): worst[k] = max(worst[k], wst[k])
+                            return ci, None
+                        first = errs
+                return None, (first if cands else None)
+            cands = pool.get(rkey([gv['p'] for gv in gt]), [])
+            found, first = search(cands)
+            if found is None:
+                # a corner by a rounding edge, or tiny triangles whose corners
+                # round alike: the PC ones with these corners, wherever they went
+                for l in pool.values():
+                    if l is cands or not any(any(all(max(abs(a - b) for a, b in zip(gv['p'], A['pos'][v])) < 0.001
+                                               for gv, v in zip(gt, t[r:] + t[:r])) for r in range(3)) for t in l):
+                        continue
+                    f, e = search(l)
+                    if f is not None:
+                        cands, found = l, f
+                        break
+                    first = first or e
             if found is None:
                 expect(False, w + 'mesh %d tri %d: %s' % (mi, ti, '; '.join(first) if first else 'no PC triangle with these corners'))
             else:
@@ -301,7 +312,7 @@ def main(orig_path, conv_path):
             expect(plat == 10 and ver == 2, w + 'platform/version (skinned)')
             worst = [0, 0, 0, 0]
             nt, nvd, su = check_skinned(A, b, q, st[1] + st[2], B, w, expect, worst)
-            skinned_info.append('%d triangles, %d->%d vertices, %d of %d batches strips, worst pos %.4g uv %.4g normal %.4g weight %.4g' % (nt, A['nv'], nvd, su[0], su[1], *worst))
+            skinned_info.append('%d triangles, %d->%d vertices, %d of %d batches strips (%d of one bone), worst pos %.4g uv %.4g normal %.4g weight %.4g' % (nt, A['nv'], nvd, su[0], su[1], su[2], *worst))
             continue
         prim, vtype, stride, nv, ni, nm = struct.unpack_from('<6I', b, q); q += 24
         offUV, offCol, offNrm, offPos, cpos, cuv = struct.unpack_from('<4b2B', b, q); q += 8

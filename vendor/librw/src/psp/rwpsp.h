@@ -219,6 +219,7 @@ void initMatFX(void);
 void *destroyNativeData(void *object, int32, int32);
 Stream *readNativeData(Stream *stream, int32 len, void *object, int32, int32);	// models ready for the GE (pspmodel.h)
 extern uint32 nativeStats[3];
+extern bool nativeNoMemory;	// (set by readNativeData, geometry.cpp fails the read)
 Stream *readNativeSkin(Stream *stream, int32 len, void *object, int32 offset);	// their skin chunk (bones only)
 extern uint32 nativeSkinStats[2];	// skinned ones read, their bytes
 // What the loaded models take, to log (psp.cpp, psPrintMemory): [0] static

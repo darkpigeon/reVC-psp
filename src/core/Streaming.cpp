@@ -68,9 +68,13 @@ pspPreInstanceAtomic(RpAtomic *atomic, void *data)
 {
 	rw::Atomic *a = (rw::Atomic*)atomic;
 	if(a->geometry && a->geometry->instData == nil){
+		if(a->geometry->flags & rw::Geometry::NATIVE){
+			((int*)data)[1]++;	// ready for the GE but its data was refused: never drawn
+			return atomic;
+		}
 		a->getPipeline()->instance(a);
 		if(a->geometry->instData == nil)
-			(*(int*)data)++;	// no memory: at its first draw then
+			((int*)data)[0]++;	// no memory: at its first draw then
 	}
 	return atomic;
 }
@@ -83,18 +87,22 @@ pspPreInstance(int32 id)
 	RwObject *obj = mi->GetRwObject();
 	if(obj == nil)
 		return;
-	int failed = 0;
+	int failed[2] = { 0, 0 };	// no memory, refused
 	if(RwObjectGetType(obj) == rpCLUMP)
-		RpClumpForAllAtomics((RpClump*)obj, pspPreInstanceAtomic, &failed);
+		RpClumpForAllAtomics((RpClump*)obj, pspPreInstanceAtomic, failed);
 	else if(mi->GetModelType() == MITYPE_SIMPLE || mi->GetModelType() == MITYPE_TIME || mi->GetModelType() == MITYPE_WEAPON){
 		CSimpleModelInfo *smi = (CSimpleModelInfo*)mi;
 		for(int i = 0; i < smi->m_numAtomics; i++)
 			if(smi->m_atomics[i])
-				pspPreInstanceAtomic(smi->m_atomics[i], &failed);
+				pspPreInstanceAtomic(smi->m_atomics[i], failed);
 	}
-	if(failed){
-		char b[96];
-		snprintf(b, sizeof(b), "memory: %s not ready to draw (%d parts found no memory): at its first draw\n", mi->GetModelName(), failed);
+	char b[128];
+	if(failed[0]){
+		snprintf(b, sizeof(b), "memory: %s not ready to draw (%d parts found no memory): at its first draw\n", mi->GetModelName(), failed[0]);
+		pspLog(b);
+	}
+	if(failed[1]){
+		snprintf(b, sizeof(b), "MODELS %s: %d parts made for the GE couldn't be read (convert the game data again): not drawn\n", mi->GetModelName(), failed[1]);
 		pspLog(b);
 	}
 }

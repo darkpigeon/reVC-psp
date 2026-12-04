@@ -79,7 +79,7 @@ def geometry(seed, nv, flags, prims, nmeshes, strip, extent, morphs=1, extra=b''
         meshes += struct.pack('<II', len(idx), m) + struct.pack('<%dI' % len(idx), *idx); total += len(idx)
     ext = ch(0x50E, struct.pack('<III', 1 if strip else 0, nmeshes, total) + meshes) + extra
     return ch(0x0F, ch(0x01, st) + ml + ch(0x03, ext))
-def skinned(seed, nv, nmeshes, ntri, extent, flags, nbones=20):
+def skinned(seed, nv, nmeshes, ntri, extent, flags, nbones=20, cap=False):
     # a skinned geometry shaped like a limb or a body: a tube of rings
     # along x, each ring on its bone and the next one (weights not quite
     # adding up to 1, as in some files), quads between neighbouring rings
@@ -87,7 +87,9 @@ def skinned(seed, nv, nmeshes, ntri, extent, flags, nbones=20):
     # an exact copy of every tenth vertex used by some triangles (the
     # converter merges those), the skin chunk in the 3.4 format (used bones,
     # indices, weights, inverse matrices, split data). ntri: unused, the
-    # tube has 2*(rings-1)*cols triangles
+    # tube has 2*(rings-1)*cols triangles. cap: a first mesh closing the
+    # tube's end, all on bone 0 (a batch of one bone, whose vertex type says
+    # 0 weights: Donald Love's head in The Party)
     import random
     r = random.Random(seed)
     rings = nbones * 2
@@ -124,24 +126,30 @@ def skinned(seed, nv, nmeshes, ntri, extent, flags, nbones=20):
     st += b''.join(struct.pack('<3f', *v[0]) for v in base)
     if flags & 0x10:
         st += b''.join(struct.pack('<3f', *v[2]) for v in base)
-    mats = [material((200, 100, 50, 255), 'skin%d' % i if flags & 0x04 else None) for i in range(nmeshes)]
-    ml = ch(0x08, ch(0x01, struct.pack('<i', nmeshes) + struct.pack('<i', -1) * nmeshes) + b''.join(mats))
+    nm = nmeshes + (1 if cap else 0)
+    mats = [material((200, 100, 50, 255), 'skin%d' % i if flags & 0x04 else None) for i in range(nm)]
+    ml = ch(0x08, ch(0x01, struct.pack('<i', nm) + struct.pack('<i', -1) * nm) + b''.join(mats))
     def vid(ring, c):
         i = ring * cols + c % cols
         return copies[i] if i in copies and (ring + c) % 2 else i
     meshes, total = b'', 0
+    if cap:
+        idx = []
+        for c in range(1, cols - 1):
+            idx += [vid(0, 0), vid(0, c + 1), vid(0, c)]
+        meshes += struct.pack('<II', len(idx), 0) + struct.pack('<%dI' % len(idx), *idx); total += len(idx)
     for m in range(nmeshes):
         idx = []
         for ring in range(rings - 1):
             for c in range(m * cols // nmeshes, (m + 1) * cols // nmeshes):
                 a, b_, cc, d = vid(ring, c), vid(ring + 1, c), vid(ring + 1, c + 1), vid(ring, c + 1)
                 idx += [a, b_, cc, a, cc, d]
-        meshes += struct.pack('<II', len(idx), m) + struct.pack('<%dI' % len(idx), *idx); total += len(idx)
+        meshes += struct.pack('<II', len(idx), m + nm - nmeshes) + struct.pack('<%dI' % len(idx), *idx); total += len(idx)
     sk = struct.pack('<4B', nbones, nbones, 4, 0) + bytes(range(nbones))
     sk += b''.join(bytes(v[4]) for v in base) + b''.join(struct.pack('<4f', *v[5]) for v in base)
     sk += b''.join(struct.pack('<16f', 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -b * 0.1, 0, 0, 1) for b in range(nbones))
     sk += struct.pack('<3i', 0, 0, 0)
-    ext = ch(0x50E, struct.pack('<III', 0, nmeshes, total) + meshes) + ch(0x116, sk) + ch(0x253F2F9, struct.pack('<I', 1) + b'\x10' * 4 * nv)
+    ext = ch(0x50E, struct.pack('<III', 0, nm, total) + meshes) + ch(0x116, sk) + ch(0x253F2F9, struct.pack('<I', 1) + b'\x10' * 4 * nv)
     return ch(0x0F, ch(0x01, st) + ml + ch(0x03, ext))
 
 def model():
@@ -149,7 +157,7 @@ def model():
     geos = [
         geometry(1, 300, 0x02 | 0x04 | 0x08 | 0x20, 120, 2, False, 30.0, extra=ch(0x253F2F9, struct.pack('<I', 1) + b'\x10' * 4 * 300)),
         geometry(2, 200, 0x01 | 0x02 | 0x04 | 0x10 | 0x20, 150, 1, True, 200.0),
-        skinned(3, 1200, 2, 0, 1.5, 0x02 | 0x04 | 0x10 | 0x20),   # (16 bit normals: scale 2)
+        skinned(3, 1200, 2, 0, 1.5, 0x02 | 0x04 | 0x10 | 0x20, cap=True),   # (16 bit normals: scale 2)
         geometry(4, 40, 0x02 | 0x08, 10, 1, False, 1.0, morphs=2),
         skinned(5, 300, 1, 0, 0.8, 0x02 | 0x08 | 0x10 | 0x20, nbones=12),
     ]
