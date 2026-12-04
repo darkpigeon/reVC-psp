@@ -107,6 +107,14 @@ void CCarGenerator::DoInternalProcessing()
 		}
 		if (!groundFound) {
 			debug("CCarGenerator::DoInternalProcessing - can't find ground z for new car x = %f y = %f \n", m_vecPos.x, m_vecPos.y);
+#ifdef PSP
+			// It tries again at the next pass (every 4 frames) without a wait:
+			// a spot in Downtown (-6.4, 957.1) failed 119 times in one drive,
+			// each a 2 km vertical line through the area's huge collision
+			// models, up to 10 ms a frame and 50-130 ms hitches in a chase.
+			// Wait 5 s (its collision may load meanwhile).
+			m_nTimer = CTimer::GetTimeInMilliseconds() + 5000;
+#endif
 			return;
 		}
 		if (((CVehicleModelInfo*)CModelInfo::GetModelInfo(mi))->m_vehicleType == VEHICLE_TYPE_BIKE) {
