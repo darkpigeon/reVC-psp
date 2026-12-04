@@ -42,7 +42,8 @@ isUiTxd(const std::string &txdName)
 	return n.find("loadsc") == 0 || n.find("intro") == 0 || n.find("splash") == 0 ||
 		n == "news.txd" || n == "outro.txd" || n.find("font") == 0 ||
 		n.find("fronten") == 0 || n.find("frontend") == 0 || n.find("btns") != std::string::npos ||
-		n == "hud.txd" || n == "misc.txd";
+		n == "hud.txd" || n == "misc.txd" ||
+		n.find("radar") == 0;	// (the map's tiles, radar00..radar63: the radar and the pause menu's map)
 }
 
 // cutscene characters (csplay.txd, cskent.txd...): close-ups of faces,
@@ -68,8 +69,8 @@ roundPow2(int v)
 	return p;
 }
 
-// fonts and menus (and loading screens, the HUD) at most 2x smaller, so
-// their text stays readable
+// fonts and menus (and loading screens, the HUD, the radar's map) at most
+// 2x smaller, so their text and the streets stay readable
 int
 maxSizeFor(const std::string &txdName, int width, int height)
 {
@@ -571,7 +572,7 @@ run(const Options &opt, Listener &listener)
 			readKeepColours(opt.src);
 		startRw();
 
-		const char *size = gShrink == 1 ? "their original size" : gShrink == 2 ? "2x smaller" : "4x smaller (fonts and menus 2x)";
+		const char *size = gShrink == 1 ? "their original size" : gShrink == 2 ? "2x smaller" : "4x smaller (fonts, menus and the radar map 2x)";
 		job.say("%s: textures %s, %s, animations pre-compressed", gLite ? "PSP-1000" : "PSP-2000/3000/Go/Street", size,
 			gLow ? "world textures with 16 colours (people, vehicles and weapons keep 256)" : "256 colours");
 

@@ -42,10 +42,11 @@ Start `VCPSPConverter.exe` (keep the `gamefiles` folder next to it) and fill in 
    files are otherwise the same).
 4. **Texture size**, for every texture (world, people, vehicles, menus, fonts): its **original
    size**, **2x smaller** (128x64 becomes 64x32; the default) or **4x smaller** (128x64 becomes
-   32x16; fonts, menus, loading screens and the HUD only 2x, so their text stays readable).
+   32x16; fonts, menus, loading screens, the HUD and the radar map (`radar*.txd`) only 2x, so
+   their text and the streets stay readable).
    Textures keep their shape; one bigger than 512 px (the PSP's limit) becomes 512.
    **World textures with 16 colours**, for any PSP: half their memory, looks almost the same;
-   people, vehicles, weapons, fonts and menus keep 256. Choosing the PSP-1000 ticks it (it has
+   people, vehicles, weapons, fonts, menus and the radar map keep 256. Choosing the PSP-1000 ticks it (it has
    half the memory), but you can untick it.
 5. **Sound**: none, sound effects only (`SFX.RAW`, `SFX.SDT`), or everything (radio, cutscene
    music, mission speech: about 1.4 GB). Without sound the game runs silent.

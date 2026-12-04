@@ -326,7 +326,7 @@ createControls(void)
 	const wchar_t *texItems[] = {
 		L"Original size (most memory; above 512 px shrunk to 512)",
 		L"2x smaller (128x64 becomes 64x32)",
-		L"4x smaller (128x64 becomes 32x16; fonts and menus 2x smaller)",
+		L"4x smaller (128x64 becomes 32x16; fonts, menus and the radar map 2x smaller)",
 	};
 	for(auto s : texItems) SendMessageW(tex, CB_ADDSTRING, 0, (LPARAM)s);
 	SendMessageW(tex, CB_SETCURSEL, 1, 0);

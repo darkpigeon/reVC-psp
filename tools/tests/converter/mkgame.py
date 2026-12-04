@@ -165,6 +165,7 @@ img('models/gta3.dir', 'models/gta3.img', [
     ('cutobj01.dff', b'DFF' * 1000),         # (not a model: copied)
     ('testmodel.dff', model()),
     ('particle.txd', txd('particle.txd')),
+    ('radar12.txd', txd('particle.txd')),     # (a map tile: like the fonts, at most 2x smaller)
     ('colt45.ifp', ifp(4)),
 ])
 put('models/Fonts.txd', txd('fonts_r.txd'))          # (another spelling than gamefiles')
