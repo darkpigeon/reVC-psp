@@ -324,6 +324,12 @@ moves everything together); with `malloc` that's an empty function. The log says
 go of unloaded; still in use (kept): ...; cars, left to the car slots: ...`; after an area change
 it says `after area N`).
 
+Inside interiors (any area but the main map: the Malibu, the mall, shops, clubs), a random
+pedestrian or cop who dies fades away as soon as the death animation ends (about a second) and is
+removed from the world, instead of lying there for 30 s; their memory comes back sooner and the
+model can be unloaded. Dropped weapons and money stay. Characters the mission script made (shop
+clerks, mission targets) are left as they were, and so is everyone on the streets.
+
 PSP-1000: the streamer keeps 8 car models loaded for traffic (10 on the others), out of 24 car
 slots; the other slots are for cars that can't be unloaded (mission cars, cars being driven). It
 had 8 slots for 10 wanted models, so the list overflowed (`ASSERT AddToLoadedVehiclesList`) and a

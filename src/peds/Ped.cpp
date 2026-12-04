@@ -8,6 +8,7 @@
 #include "Particle.h"
 #include "RpAnimBlend.h"
 #include "Bones.h"
+#include "Game.h"
 #include "Ped.h"
 #include "AnimBlendAssociation.h"
 #include "Fire.h"
@@ -7174,6 +7175,13 @@ CPed::SetDead(void)
 
 	m_bloodyFootprintCountOrDeathTime = CTimer::GetTimeInMilliseconds();
 	m_deadBleeding = false;
+#ifdef INTERIOR_DEAD_PEDS_FADE
+	// (CPopulation::ManagePopulation removes them once faded; paramedics
+	// leave fading ones alone)
+	if (this != FindPlayerPed() && CanBeDeleted() &&
+	    CGame::currArea != AREA_MAIN_MAP && CGame::currArea != AREA_EVERYWHERE)
+		bFadeOut = true;
+#endif
 	bDoBloodyFootprints = false;
 	bVehExitWillBeInstant = false;
 	CEventList::RegisterEvent(EVENT_DEAD_PED, EVENT_ENTITY_PED, this, nil, 1000);

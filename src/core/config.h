@@ -590,6 +590,11 @@ static_assert(false, "SUPPORT_XBOX_SCRIPT and SUPPORT_MOBILE_SCRIPT are mutually
 	// takes out above are already taken out for the PSP.
 	#define COMPRESSED_COL_VECTORS
 	#define SQUEEZE_PERFORMANCE
+	// Indoors (any area but the main map), a random pedestrian or cop who
+	// dies fades away as soon as the death animation ends and is removed,
+	// instead of lying there for 30 seconds: their memory back sooner in the
+	// mall, clubs and shops. Mission characters (shop clerks, targets) stay.
+	#define INTERIOR_DEAD_PEDS_FADE
 #endif
 
 #endif // VANILLA_DEFINES
