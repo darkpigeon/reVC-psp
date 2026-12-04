@@ -7,6 +7,7 @@
 #include "animconv.h"
 #include "scmpatch.h"
 #include "modelconv.h"
+#include "isowrite.h"
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -233,6 +234,10 @@ struct Job {
 	std::vector<std::string> modelFailures;
 	int64_t bytesWritten = 0;
 	std::vector<std::string> animFailures;
+	std::string work;	// where the files are made: the output folder, or the image's folder
+	bool made = false;	// work is the image's folder, made by this job
+	std::vector<std::pair<std::string, std::string>> direct;	// image: files that go in as they are (path in the game, file)
+	double scale = 1.0;	// image: the conversion is the first part of the progress bar
 
 	Job(const Options &o, Listener &l) : opt(o), out(l) {}
 
@@ -257,12 +262,13 @@ struct Job {
 		done += bytes;
 		double f = total > 0 ? (double)done / (double)total : 0;
 		if(f > 1) f = 1;
+		f *= scale;
 		if(f - lastShown >= 0.002 || f >= 1){
 			lastShown = f;
 			out.progress(f);
 		}
 		if(out.cancelled()){
-			out.line("Cancelled. The output folder is incomplete.");
+			out.line(opt.output == OUT_FOLDER ? "Cancelled. The output folder is incomplete." : "Cancelled.");
 			throw Stop();
 		}
 	}
@@ -420,22 +426,108 @@ isTextureFolder(const std::string &relLower)
 	return relLower.compare(0, 7, "models/") == 0 || relLower.compare(0, 4, "txd/") == 0;
 }
 
+void
+listTree(const std::string &dir, const std::string &rel, std::vector<iso::File> &out)
+{
+	std::vector<fs::Entry> entries;
+	fs::list(dir, entries);
+	for(const fs::Entry &e : entries){
+		std::string r = rel.empty() ? e.name : rel + "/" + e.name;
+		if(e.isDir)
+			listTree(fs::join(dir, e.name), r, out);
+		else{
+			iso::File f;
+			f.path = "PSP_GAME/USRDIR/" + r;
+			f.src = fs::join(dir, e.name);
+			out.push_back(f);
+		}
+	}
+}
+
+// the converted files (in job.work), the ones that go in as they are and
+// the EBOOT.PBP's parts into the ISO or CSO; then the folder is deleted
+void
+makeImage(Job &job, const iso::Pbp &pbp)
+{
+	const Options &opt = job.opt;
+	bool cso = opt.output == OUT_CSO;
+	std::vector<iso::File> files;
+	listTree(job.work, "", files);
+	for(auto &d : job.direct){
+		iso::File f;
+		f.path = "PSP_GAME/USRDIR/" + d.first;
+		f.src = d.second;
+		files.push_back(f);
+	}
+	auto bytes = [&](const char *path, const std::vector<uint8_t> &data) {
+		iso::File f;
+		f.path = path;
+		f.data = data;
+		files.push_back(f);
+	};
+	static const char umdData[] = "REVC-00001|0000000000000001|0001|G";	// (the game's ID: the savedata's REVC00001)
+	bytes("UMD_DATA.BIN", std::vector<uint8_t>(umdData, umdData + sizeof(umdData) - 1));
+	bytes("PSP_GAME/PARAM.SFO", iso::umdSfo(pbp, "REVC00001"));
+	if(!pbp.icon0.empty()) bytes("PSP_GAME/ICON0.PNG", pbp.icon0);
+	if(!pbp.pic1.empty()) bytes("PSP_GAME/PIC1.PNG", pbp.pic1);
+	bytes("PSP_GAME/SYSDIR/EBOOT.BIN", pbp.program);
+
+	struct L : iso::Listener {
+		Job &job;
+		explicit L(Job &j) : job(j) {}
+		void progress(int64_t done, int64_t total) override {
+			job.out.progress(0.6 + 0.4*(total > 0 ? (double)done/total : 1.0));
+		}
+		bool cancelled() override { return job.out.cancelled(); }
+	} l(job);
+	job.say("writing the %s: %d files%s...", cso ? "CSO" : "ISO", (int)files.size(), cso ? " (compressing)" : "");
+	std::string err;
+	if(!iso::write(files, opt.dst, cso, "GTA_VC", l, err)){
+		if(err == "cancelled"){
+			job.out.line("Cancelled.");
+			throw Stop();
+		}
+		job.fail("%s", err.c_str());
+	}
+	fs::removeTree(job.work);
+	job.made = false;
+	int64_t size = fs::size(opt.dst);
+	job.out.progress(1.0);
+	job.say("Done: %s (%.0f MB). Put it in the ISO folder of the Memory Stick (ms0:/ISO/) and start it "
+		"from Game > Memory Stick, with a CFW that starts ISOs (ARK-4, PRO, ME).", opt.dst.c_str(), size/1048576.0);
+	job.say("The game keeps its psp_settings.txt and reVC_log.txt in PSP/SAVEDATA/REVC00001SYS (\"Settings and log\" in Saved Data).");
+	if(pbp.memsize)
+		job.say("This version uses the PSP-2000/3000/Go's extra memory, which a CFW only gives games started from an ISO "
+			"when told to: turn on \"Use Extra Memory\" (ARK-4) or \"Force High Memory Layout\" (PRO) for games.");
+}
+
 }
 
 std::string
 checkFolders(const Options &opt)
 {
+	bool image = opt.output != OUT_FOLDER;
+	const char *kind = opt.output == OUT_CSO ? "CSO" : "ISO";
 	if(opt.src.empty())
 		return "Choose your GTA Vice City folder.";
 	if(opt.dst.empty())
-		return "Choose an output folder.";
+		return image ? std::string("Choose where to save the ") + kind + " file." : "Choose an output folder.";
+	if(image){
+		if(opt.eboot.empty())
+			return std::string("Choose the EBOOT.PBP that goes into the ") + kind + " (the reVC PSP game's).";
+		if(!fs::exists(opt.eboot) || fs::isDir(opt.eboot))
+			return "The EBOOT.PBP file doesn't exist.";
+		if(fs::isDir(opt.dst))
+			return std::string("The ") + kind + " file's name is a folder's: choose a file name (like vicecity." + (opt.output == OUT_CSO ? "cso" : "iso") + ").";
+	}
 	if(!fs::isDir(opt.src))
 		return "The GTA Vice City folder doesn't exist.";
 	if(fs::resolveNoCase(opt.src, "models/gta3.img").empty() || fs::resolveNoCase(opt.src, "models/gta3.dir").empty() ||
 	   fs::resolveNoCase(opt.src, "data/main.scm").empty())
 		return "That folder isn't GTA Vice City for PC: it needs models\\gta3.img, models\\gta3.dir and data\\main.scm.";
 	if(fs::samePath(opt.src, opt.dst) || fs::isInside(opt.dst, opt.src))
-		return "The output folder can't be the game folder or inside it: choose another one.";
+		return image ? std::string("The ") + kind + " file can't go inside the game folder: choose another place." :
+			"The output folder can't be the game folder or inside it: choose another one.";
 	if(fs::isInside(opt.src, opt.dst))
 		return "The game folder can't be inside the output folder: choose another one.";
 	return "";
@@ -449,6 +541,27 @@ run(const Options &opt, Listener &listener)
 		std::string err = checkFolders(opt);
 		if(!err.empty())
 			job.fail("%s", err.c_str());
+
+		// ISO/CSO: the files are made in a folder next to the image first (all
+		// but those copied as they are, which go into the image from where
+		// they are), then put into the image, and the folder is deleted
+		bool image = opt.output != OUT_FOLDER;
+		iso::Pbp pbp;
+		if(image){
+			std::string e;
+			if(!iso::readPbp(opt.eboot, pbp, e))
+				job.fail("%s", e.c_str());
+			job.say("%s: %s, with %s (%s)", opt.output == OUT_CSO ? "CSO" : "ISO", opt.dst.c_str(), opt.eboot.c_str(),
+				pbp.memsize ? "the PSP-2000/3000/Go/Street version" : "the PSP-1000 version");
+			if(opt.target == PSP_1000 && pbp.memsize)
+				job.say("WARNING: that EBOOT.PBP is the PSP-2000/3000/Go/Street version: a PSP-1000 can't run it (it needs the PSP-1000 one)");
+			job.scale = 0.6;	// (the image is the rest)
+			for(int i = 1; ; i++){
+				job.work = opt.dst + (i == 1 ? std::string(".files") : ".files" + std::to_string(i));
+				if(!fs::exists(job.work)) break;
+			}
+		}else
+			job.work = opt.dst;
 
 		gLite = opt.target == PSP_1000;
 		gLow = opt.lowColours;
@@ -551,8 +664,9 @@ run(const Options &opt, Listener &listener)
 		if(extras)
 			job.say("%d files from gamefiles (menus, button pictures, texts) added", extras);
 
-		if(!fs::makeDirs(opt.dst))
-			job.fail("can't create the output folder %s", opt.dst.c_str());
+		if(!fs::makeDirs(job.work))
+			job.fail("can't create the output folder %s", job.work.c_str());
+		job.made = image;
 
 		std::vector<uint8_t> in, conv;
 		int txdFiles = 0, dffFiles = 0;
@@ -561,7 +675,17 @@ run(const Options &opt, Listener &listener)
 			const Item &it = kv.second;
 			if(inArchives.count(key))
 				continue;	// below
-			std::string dst = fs::join(opt.dst, it.rel);
+			std::string dst = fs::join(job.work, it.rel);
+			bool plain = !(key == "data/main.scm" || (isTextureFolder(key) && fs::endsWithNoCase(key, ".txd")) ||
+				(opt.nativeModels && fs::endsWithNoCase(key, ".dff")) ||
+				(key.compare(0, 5, "anim/") == 0 && fs::endsWithNoCase(key, ".ifp")));
+			if(image && plain){
+				// (into the image from where it is)
+				job.direct.push_back({ it.rel, it.from });
+				job.advance(it.size);
+				job.filesCopied++;
+				continue;
+			}
 			size_t cut = dst.find_last_of("/\\");
 			if(cut != std::string::npos && !fs::makeDirs(dst.substr(0, cut)))
 				job.fail("can't create the folder for %s", dst.c_str());
@@ -629,7 +753,7 @@ run(const Options &opt, Listener &listener)
 
 		for(auto &a : archives){
 			const Item &gi = items[a.first], &gd = items[a.second];
-			std::string outImg = fs::join(opt.dst, gi.rel);
+			std::string outImg = fs::join(job.work, gi.rel);
 			size_t cut = outImg.find_last_of("/\\");
 			if(cut != std::string::npos && !fs::makeDirs(outImg.substr(0, cut)))
 				job.fail("can't create the folder for %s", outImg.c_str());
@@ -637,12 +761,18 @@ run(const Options &opt, Listener &listener)
 			for(char &c : what)
 				if(c == '/')
 					c = '\\';
-			convertImg(job, gi.from, gd.from, outImg, fs::join(opt.dst, gd.rel), what.c_str());
+			convertImg(job, gi.from, gd.from, outImg, fs::join(job.work, gd.rel), what.c_str());
 			job.advance(gd.size);
 		}
 
 		for(auto &kv : audio){
-			std::string dst = fs::join(opt.dst, kv.second.rel);
+			if(image){
+				job.direct.push_back({ kv.second.rel, kv.second.from });
+				job.advance(kv.second.size);
+				job.filesCopied++;
+				continue;
+			}
+			std::string dst = fs::join(job.work, kv.second.rel);
 			size_t cut = dst.find_last_of("/\\");
 			if(cut != std::string::npos && !fs::makeDirs(dst.substr(0, cut)))
 				job.fail("can't create the folder for %s", dst.c_str());
@@ -670,11 +800,21 @@ run(const Options &opt, Listener &listener)
 			for(auto &f : job.modelFailures)
 				job.say("    %s", f.c_str());
 		}
-		job.say("%d other files copied, %.0f MB written", job.filesCopied, job.bytesWritten/1048576.0);
-		listener.progress(1.0);
-		job.say("Done. Copy the contents of %s and EBOOT.PBP into PSP/GAME/<a folder name>/ on the Memory Stick.", opt.dst.c_str());
+		if(!image){
+			job.say("%d other files copied, %.0f MB written", job.filesCopied, job.bytesWritten/1048576.0);
+			listener.progress(1.0);
+			job.say("Done. Copy the contents of %s and EBOOT.PBP into PSP/GAME/<a folder name>/ on the Memory Stick.", opt.dst.c_str());
+			return true;
+		}
+		makeImage(job, pbp);
 		return true;
 	}catch(const Stop &){
+		if(job.made){
+			// (what was made of the image so far goes)
+			fs::removeTree(job.work);
+			if(opt.output != OUT_FOLDER)
+				fs::removeFile(opt.dst);
+		}
 		return false;
 	}catch(const std::bad_alloc &){
 		listener.line("ERROR: out of memory");

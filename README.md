@@ -33,7 +33,11 @@ Start `VCPSPConverter.exe` (keep the `gamefiles` folder next to it) and fill in 
 
 1. **Your GTA Vice City folder**: the PC game folder (the one with `gta-vc.exe`). It is only
    read, never changed.
-2. **Output folder**: a new or empty folder, for example `C:\VC-PSP`.
+2. **Output**: a **game folder** for `PSP/GAME` (a new or empty folder, for example
+   `C:\VC-PSP`), or an **ISO file** or a **CSO file** (a compressed ISO) with the game and its
+   `EBOOT.PBP` in it, for a CFW that starts ISOs (see Step 2). For an ISO or CSO, also choose
+   the `EBOOT.PBP` that goes in (the one for the PSP model you choose below; one next to the
+   converter is filled in).
 3. **PSP model**: PSP-2000/3000/Go/Street, or PSP-1000 (it ticks 16 colours for you; the
    files are otherwise the same).
 4. **Texture size**, for every texture (world, people, vehicles, menus, fonts): its **original
@@ -57,7 +61,7 @@ sound), with:
   `anim\cuts.img` and any other `.img` with its `.dir`, which are rebuilt);
 - the animations pre-compressed, on every PSP model (`anim\ped.ifp`, the ones in
   `models\gta3.img` and the cutscenes' in `anim\cuts.img`), so loading one needs no extra
-  memory or time. Every PSP EBOOT from the `dca3-native-models` branch on keeps them
+  memory or time. Every PSP EBOOT from the `dca3-optimizations` branch on keeps them
   compressed in memory (before, only the PSP-1000 one did); an older PSP-2000 EBOOT can't
   read them;
 - every model (`.dff`), loose or inside an archive, ready for the PSP's graphics chip, on
@@ -72,7 +76,7 @@ sound), with:
   vertices the PC file has twice stored once; the PC weights and bone indices are dropped):
   about 2.5 times smaller, as dca3's (`CSdiaz.dff`: 140 KB -> 57 KB; dca3's 55 KB). This
   needs an EBOOT built from the
-  `dca3-native-models` branch or later; an older one leaves those models invisible, so untick
+  `dca3-optimizations` branch or later; an older one leaves those models invisible, so untick
   it for one;
 - `data\main.scm` with the changes you ticked;
 - this port's own files from `gamefiles` (menu texts, button pictures, fonts) over the game's.
@@ -103,7 +107,31 @@ Other words: `--size original|half|quarter` (default `half`), `--audio none|sfx|
 `--no-dancers`, `--no-rioters`, `--no-native-models`, `--extras <gamefiles folder>`. `low` also works on data that is
 already converted (textures already converted keep their size).
 
+An ISO or CSO instead of a folder: give the file and the `EBOOT.PBP` to put in (the ending,
+`.iso` or `.cso`, says which; `--iso` / `--cso` to choose anyway):
+
+```
+pspconv.exe "C:\Games\Vice City" "C:\VC-PSP\vicecity.iso" --eboot EBOOT.PBP low --audio sfx
+pspconv.exe "C:\Games\Vice City" "C:\VC-PSP\vicecity.cso" --eboot EBOOT-PSP-1000\EBOOT.PBP lite low
+```
+
+The files are made in a folder next to the ISO first (`vicecity.iso.files`, deleted at the
+end), so it needs about the game's size free again while it works.
+
 ## Step 2 — Put the game on the Memory Stick
+
+**An ISO or CSO:** copy it into the `ISO` folder of the Memory Stick (`ISO/vicecity.iso`; PSP Go:
+on the internal storage or the Memory Stick Micro) and start it from Game > Memory Stick. It
+needs a CFW that starts ISOs (ARK-4/ARK-5, PRO, ME). The game writes its `psp_settings.txt`,
+`reVC_log.txt` and menu settings into a save folder of its own, `PSP/SAVEDATA/REVC00001SYS`
+(shown as "Settings and log" in Saved Data), next to its save slots; edit `psp_settings.txt`
+there. A CSO is smaller (about a third for the game's files; the sound hardly shrinks) and
+loads a little slower, as the PSP unpacks it. The PSP-2000/3000/Go version uses the extra
+memory those PSPs have, which a CFW only gives a game started from an ISO when told to: turn on
+**Use Extra Memory** (ARK) or **Force High Memory Layout** (PRO) for games in the CFW's
+settings, or the game says it hasn't enough memory.
+
+**A game folder:**
 
 1. Create a folder for the game in `PSP/GAME/` on the Memory Stick, for example
    `PSP/GAME/Vice City/` (PSP Go: on the internal storage or the Memory Stick Micro).
@@ -176,7 +204,8 @@ spawner with every car, bike and helicopter.
 
 ## Settings (`psp_settings.txt`)
 
-At its first start the game writes `psp_settings.txt` into its folder. Edit it on the PC (or
+At its first start the game writes `psp_settings.txt` into its folder (started from an ISO or
+CSO: into `PSP/SAVEDATA/REVC00001SYS`). Edit it on the PC (or
 delete it to get the defaults back) and restart the game.
 
 | Setting | Default | Meaning |
@@ -214,7 +243,7 @@ If the game is slow, lower `min_draw_distance` first (300, then 200), then the d
 ## If the game crashes
 
 Set `crash_log = 1` in `psp_settings.txt` and play to the crash again. The game then writes
-`reVC_log.txt` next to `EBOOT.PBP` (written every frame, so it survives the crash or the power
+`reVC_log.txt` next to `EBOOT.PBP` (from an ISO or CSO: in `PSP/SAVEDATA/REVC00001SYS`) (written every frame, so it survives the crash or the power
 switch). On a real PSP a crash also shows a red screen and writes `reVC_crash.txt` with the
 registers and the stack. Send both files with the report, and say which EBOOT (CI run) it was.
 

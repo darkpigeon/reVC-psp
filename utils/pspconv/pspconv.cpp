@@ -2,10 +2,13 @@
 // window version is gui.cpp (VCPSPConverter.exe); both do the same (conv.cpp).
 //
 //   pspconv <GTA VC folder> <output folder> [lite] [low] [options]
+//   pspconv <GTA VC folder> <file.iso or file.cso> --eboot <EBOOT.PBP> [...]
 //
 // It writes a folder ready to copy to PSP/GAME/<name>/ (add EBOOT.PBP):
 // anim, data, models, TEXT, txd, with converted textures, gta3.img and
 // main.scm, the repository's gamefiles over them, and the sound if asked.
+// Or all that and the EBOOT.PBP's program as a PSP disc image, ISO or CSO
+// (the output's ending, or --iso / --cso).
 #include "conv.h"
 #include "fsutil.h"
 
@@ -37,6 +40,7 @@ static void
 usage(const char *me)
 {
 	printf("usage: %s <GTA Vice City folder> <output folder> [lite] [low] [options]\n"
+	       "       %s <GTA Vice City folder> <name.iso or name.cso> --eboot <EBOOT.PBP> [lite] [low] [options]\n"
 	       "  (nothing)  for the PSP-2000/3000/Go/Street\n"
 	       "  lite       for the PSP-1000 (the same files; every PSP gets the animations\n"
 	       "             pre-compressed)\n"
@@ -51,7 +55,11 @@ usage(const char *me)
 	       "  --no-native-models     leave the models (.dff) in the PC format (the PSP converts\n"
 	       "                         them while playing; for EBOOTs that can't read GE-ready models)\n"
 	       "  --extras <folder>      the repository's gamefiles folder (default: gamefiles next to\n"
-	       "                         this program, or in the current folder); --extras none to leave out\n", me);
+	       "                         this program, or in the current folder); --extras none to leave out\n"
+	       "  --eboot <EBOOT.PBP>    a disc image instead of a folder (the output ends in .iso or\n"
+	       "                         .cso): the game with this EBOOT.PBP's program, for a CFW that\n"
+	       "                         starts ISOs (Memory Stick: ISO/)\n"
+	       "  --iso, --cso           the image's kind whatever the output's name ends with\n", me, me);
 }
 
 int
@@ -67,7 +75,13 @@ main(int argc, char *argv[])
 	bool extrasGiven = false;
 	for(int i = 3; i < argc; i++){
 		std::string a = fs::lower(argv[i]);
-		if(a == "lite"){
+		if(a == "--eboot" && i+1 < argc){
+			opt.eboot = argv[++i];
+		}else if(a == "--iso"){
+			opt.output = conv::OUT_ISO;
+		}else if(a == "--cso"){
+			opt.output = conv::OUT_CSO;
+		}else if(a == "lite"){
 			opt.target = conv::PSP_1000;
 		}else if(a == "low"){
 			opt.lowColours = true;
@@ -105,6 +119,9 @@ main(int argc, char *argv[])
 		std::string next = cut == std::string::npos ? "gamefiles" : fs::join(me.substr(0, cut), "gamefiles");
 		opt.extras = fs::isDir(next) ? next : fs::isDir("gamefiles") ? "gamefiles" : next;
 	}
+	// an image: --iso/--cso, or the output's ending with --eboot
+	if(opt.output == conv::OUT_FOLDER && !opt.eboot.empty())
+		opt.output = fs::endsWithNoCase(opt.dst, ".cso") ? conv::OUT_CSO : conv::OUT_ISO;
 	Printer p;
 	return conv::run(opt, p) ? 0 : 2;
 }

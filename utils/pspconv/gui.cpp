@@ -1,10 +1,12 @@
 // VCPSPConverter.exe: the converter in a window (Windows). Pick your GTA
-// Vice City folder and an output folder, choose the PSP model and the sound,
-// press Convert. The work is conv.cpp's, in a thread of its own; the window
+// Vice City folder and an output folder (or an ISO or CSO file, with the
+// EBOOT.PBP that goes in), choose the PSP model and the sound, press
+// Convert. The work is conv.cpp's, in a thread of its own; the window
 // shows its log and progress.
 #include <windows.h>
 #include <commctrl.h>
 #include <shlobj.h>
+#include <commdlg.h>
 #include <string>
 #include <vector>
 
@@ -15,6 +17,7 @@ namespace {
 
 enum {
 	ID_SRC = 100, ID_SRC_BROWSE, ID_DST, ID_DST_BROWSE,
+	ID_OUT_FOLDER, ID_OUT_ISO, ID_OUT_CSO, ID_DST_LABEL, ID_EBOOT_LABEL, ID_EBOOT, ID_EBOOT_BROWSE,
 	ID_PSP2000, ID_PSP1000, ID_TEXTURES, ID_LOWCOLOURS, ID_AUDIO, ID_DANCERS, ID_RIOTERS, ID_MODELS,
 	ID_CONVERT, ID_CANCEL, ID_PROGRESS, ID_LOG,
 };
@@ -124,10 +127,78 @@ void
 setRunning(bool running)
 {
 	static const int inputs[] = { ID_SRC, ID_SRC_BROWSE, ID_DST, ID_DST_BROWSE, ID_PSP2000, ID_PSP1000,
-		ID_TEXTURES, ID_LOWCOLOURS, ID_AUDIO, ID_DANCERS, ID_RIOTERS, ID_MODELS, ID_CONVERT };
+		ID_TEXTURES, ID_LOWCOLOURS, ID_AUDIO, ID_DANCERS, ID_RIOTERS, ID_MODELS, ID_CONVERT,
+		ID_OUT_FOLDER, ID_OUT_ISO, ID_OUT_CSO, ID_EBOOT, ID_EBOOT_BROWSE };
 	for(int id : inputs)
 		EnableWindow(GetDlgItem(gWnd, id), !running);
 	EnableWindow(GetDlgItem(gWnd, ID_CANCEL), running);
+	if(!running){
+		// (the EBOOT.PBP is for the images only)
+		bool image = !checked(ID_OUT_FOLDER);
+		EnableWindow(GetDlgItem(gWnd, ID_EBOOT), image);
+		EnableWindow(GetDlgItem(gWnd, ID_EBOOT_BROWSE), image);
+	}
+}
+
+conv::Output
+outputKind(void)
+{
+	return checked(ID_OUT_ISO) ? conv::OUT_ISO : checked(ID_OUT_CSO) ? conv::OUT_CSO : conv::OUT_FOLDER;
+}
+
+// the output's label, and a file name's ending, for the kind chosen
+void
+outputChanged(void)
+{
+	conv::Output k = outputKind();
+	SetDlgItemTextW(gWnd, ID_DST_LABEL, k == conv::OUT_FOLDER ?
+		L"Output folder: a new or empty folder. Its contents go to PSP/GAME/<name>/ with EBOOT.PBP." :
+		k == conv::OUT_ISO ? L"ISO file to make (the game with its EBOOT.PBP; Memory Stick: ISO/):" :
+		L"CSO file to make (a compressed ISO, smaller, a little slower to load; Memory Stick: ISO/):");
+	std::wstring d = text(ID_DST);
+	size_t dot = d.find_last_of(L'.'), slash = d.find_last_of(L"\\/");
+	bool hasExt = dot != std::wstring::npos && (slash == std::wstring::npos || dot > slash);
+	std::wstring ext = hasExt ? d.substr(dot) : L"";
+	for(auto &c : ext) c = towlower(c);
+	if(!d.empty()){
+		if(k == conv::OUT_FOLDER && (ext == L".iso" || ext == L".cso"))
+			d = d.substr(0, dot);
+		else if(k != conv::OUT_FOLDER){
+			if(ext == L".iso" || ext == L".cso") d = d.substr(0, dot);
+			d += k == conv::OUT_ISO ? L".iso" : L".cso";
+		}
+		SetDlgItemTextW(gWnd, ID_DST, d.c_str());
+	}
+	setRunning(false);
+}
+
+// a file to open (EBOOT.PBP) or to save (the ISO or CSO)
+void
+browseFile(int editId, bool save)
+{
+	wchar_t path[MAX_PATH * 2];
+	std::wstring cur = text(editId);
+	wcsncpy(path, cur.c_str(), MAX_PATH * 2 - 1);
+	path[MAX_PATH * 2 - 1] = L'\0';
+	OPENFILENAMEW of = {};
+	of.lStructSize = sizeof(of);
+	of.hwndOwner = gWnd;
+	of.lpstrFile = path;
+	of.nMaxFile = MAX_PATH * 2;
+	conv::Output k = outputKind();
+	if(save){
+		of.lpstrFilter = k == conv::OUT_CSO ? L"CSO files (*.cso)\0*.cso\0" : L"ISO files (*.iso)\0*.iso\0";
+		of.lpstrDefExt = k == conv::OUT_CSO ? L"cso" : L"iso";
+		of.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+		if(!GetSaveFileNameW(&of))
+			return;
+	}else{
+		of.lpstrFilter = L"EBOOT.PBP\0*.PBP\0All files\0*.*\0";
+		of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+		if(!GetOpenFileNameW(&of))
+			return;
+	}
+	SetDlgItemTextW(gWnd, editId, path);
 }
 
 bool
@@ -152,6 +223,8 @@ startConversion(void)
 	o.fewerDancers = checked(ID_DANCERS);
 	o.fewerRioters = checked(ID_RIOTERS);
 	o.nativeModels = checked(ID_MODELS);
+	o.output = outputKind();
+	o.eboot = utf8(text(ID_EBOOT));
 	o.extras = utf8(exeFolder() + L"\\gamefiles");
 
 	std::string err = conv::checkFolders(o);
@@ -163,7 +236,10 @@ startConversion(void)
 	   MessageBoxW(gWnd, L"The gamefiles folder isn't next to VCPSPConverter.exe. Without it the PSP menus miss their "
 		L"button pictures and texts.\n\nConvert anyway?", L"VC PSP Converter", MB_YESNO | MB_ICONWARNING) != IDYES)
 		return;
-	if(fs::isDir(o.dst) && !folderIsEmpty(o.dst) &&
+	if(o.output != conv::OUT_FOLDER && fs::exists(o.dst) && !fs::isDir(o.dst) &&
+	   MessageBoxW(gWnd, L"That file exists already. Replace it?", L"VC PSP Converter", MB_YESNO | MB_ICONQUESTION) != IDYES)
+		return;
+	if(o.output == conv::OUT_FOLDER && fs::isDir(o.dst) && !folderIsEmpty(o.dst) &&
 	   MessageBoxW(gWnd, L"The output folder isn't empty. Files with the same names will be replaced.\n\nContinue?",
 		L"VC PSP Converter", MB_YESNO | MB_ICONQUESTION) != IDYES)
 		return;
@@ -217,10 +293,27 @@ createControls(void)
 	add(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, M, y, W - 100, 24, ID_SRC, WS_EX_CLIENTEDGE);
 	add(L"BUTTON", L"Browse...", WS_TABSTOP, M + W - 92, y, 92, 24, ID_SRC_BROWSE);
 	y += 34;
-	add(L"STATIC", L"2. Output folder: a new or empty folder. Its contents go to PSP/GAME/<name>/ with EBOOT.PBP.", 0, M, y, W, 18, -1);
+	add(L"STATIC", L"2. Output:", 0, M, y + 2, 70, 18, -1);
+	add(L"BUTTON", L"Game folder (PSP/GAME)", WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON, M + 72, y, 180, 20, ID_OUT_FOLDER);
+	add(L"BUTTON", L"ISO file", BS_AUTORADIOBUTTON, M + 262, y, 100, 20, ID_OUT_ISO);
+	add(L"BUTTON", L"CSO file (compressed ISO)", BS_AUTORADIOBUTTON, M + 368, y, 220, 20, ID_OUT_CSO);
+	SendDlgItemMessageW(gWnd, ID_OUT_FOLDER, BM_SETCHECK, BST_CHECKED, 0);
+	y += 24;
+	add(L"STATIC", L"", 0, M, y, W, 18, ID_DST_LABEL);
 	y += 20;
 	add(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, M, y, W - 100, 24, ID_DST, WS_EX_CLIENTEDGE);
 	add(L"BUTTON", L"Browse...", WS_TABSTOP, M + W - 92, y, 92, 24, ID_DST_BROWSE);
+	y += 30;
+	add(L"STATIC", L"EBOOT.PBP to put in the ISO or CSO (the reVC PSP game's, for the PSP model below):", 0, M, y, W, 18, ID_EBOOT_LABEL);
+	y += 20;
+	add(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, M, y, W - 100, 24, ID_EBOOT, WS_EX_CLIENTEDGE);
+	add(L"BUTTON", L"Browse...", WS_TABSTOP, M + W - 92, y, 92, 24, ID_EBOOT_BROWSE);
+	{
+		// (one next to the converter, if there is)
+		std::wstring e = exeFolder() + L"\\EBOOT.PBP";
+		if(GetFileAttributesW(e.c_str()) != INVALID_FILE_ATTRIBUTES)
+			SetDlgItemTextW(gWnd, ID_EBOOT, e.c_str());
+	}
 	y += 36;
 
 	add(L"BUTTON", L"3. PSP model", BS_GROUPBOX, M, y, W, 76, -1);
@@ -274,6 +367,7 @@ createControls(void)
 	appendLog(L"Textures are turned into the PSP's format at the size you choose, models\\gta3.img is rebuilt, and the");
 	appendLog(L"rest the game needs (anim, data, models, TEXT, txd) is copied, with this port's gamefiles over it.");
 	EnableWindow(GetDlgItem(gWnd, ID_CANCEL), FALSE);
+	outputChanged();
 }
 
 LRESULT CALLBACK
@@ -287,7 +381,19 @@ wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 	case WM_COMMAND:
 		switch(LOWORD(wp)){
 		case ID_SRC_BROWSE: browse(ID_SRC, L"Your GTA Vice City folder (the one with gta-vc.exe)"); break;
-		case ID_DST_BROWSE: browse(ID_DST, L"The output folder (a new or empty one)"); break;
+		case ID_DST_BROWSE:
+			if(outputKind() == conv::OUT_FOLDER)
+				browse(ID_DST, L"The output folder (a new or empty one)");
+			else
+				browseFile(ID_DST, true);
+			break;
+		case ID_EBOOT_BROWSE: browseFile(ID_EBOOT, false); break;
+		case ID_OUT_FOLDER:
+		case ID_OUT_ISO:
+		case ID_OUT_CSO:
+			if(HIWORD(wp) == BN_CLICKED)
+				outputChanged();
+			break;
 		case ID_PSP1000:
 			// (the PSP-1000 has half the memory: 16 colours suggested, still a choice)
 			if(HIWORD(wp) == BN_CLICKED)
@@ -377,7 +483,7 @@ wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show)
 	RegisterClassExW(&wc);
 
 	DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-	RECT r = { 0, 0, S(624), S(630) };
+	RECT r = { 0, 0, S(624), S(686) };
 	AdjustWindowRect(&r, style, FALSE);
 	HWND w = CreateWindowExW(0, wc.lpszClassName, L"GTA Vice City PSP Converter (reVC)", style,
 		CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr);

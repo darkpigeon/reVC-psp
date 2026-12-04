@@ -38,6 +38,9 @@ bool writeAll(const std::string &path, const uint8_t *data, size_t n);
 bool copy(const std::string &src, const std::string &dst, void (*onBytes)(void *, int64_t) = nullptr, void *user = nullptr);
 // same folder, ignoring case and trailing slashes; or child inside parent
 bool samePath(const std::string &a, const std::string &b);
+// deletes a file / a folder with everything in it
+bool removeFile(const std::string &path);
+bool removeTree(const std::string &dir);
 bool isInside(const std::string &child, const std::string &parent);
 
 }

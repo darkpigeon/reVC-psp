@@ -306,4 +306,32 @@ isInside(const std::string &child, const std::string &parent)
 	return c.size() > p.size() && c.compare(0, p.size(), p) == 0 && c[p.size()] == '/';
 }
 
+bool
+removeFile(const std::string &path)
+{
+#ifdef _WIN32
+	return DeleteFileW(wide(path).c_str()) != 0;
+#else
+	return unlink(path.c_str()) == 0;
+#endif
+}
+
+bool
+removeTree(const std::string &dir)
+{
+	std::vector<Entry> entries;
+	if(!list(dir, entries))
+		return false;
+	bool ok = true;
+	for(const Entry &e : entries){
+		std::string p = join(dir, e.name);
+		ok = (e.isDir ? removeTree(p) : removeFile(p)) && ok;
+	}
+#ifdef _WIN32
+	return RemoveDirectoryW(wide(dir).c_str()) != 0 && ok;
+#else
+	return rmdir(dir.c_str()) == 0 && ok;
+#endif
+}
+
 }
