@@ -55,6 +55,13 @@ expect(open(os.path.join(out, 'TEXT/american.gxt'), 'rb').read() != b'old text',
 
 # textures: every texture of the TXD is now a PSP one (platform 10 at the
 # start of each native texture's struct)
+def check_col(a, b, what, want):
+    fa, fb = os.path.join(out, '..', 'a.col'), os.path.join(out, '..', 'b.col')
+    open(fa, 'wb').write(a); open(fb, 'wb').write(b)
+    r = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), 'checkcol.py'), fa, fb], capture_output=True, text=True)
+    expect(r.returncode == 0 and want in r.stdout, what + ': ' + (r.stdout + r.stderr).strip())
+
+
 def is_psp_txd(data):
     if len(data) < 12 or struct.unpack_from('<I', data, 0)[0] != 0x16:
         return False
@@ -145,12 +152,18 @@ for name in src:
             expect(r.returncode == 0 and '4 geometries converted, 1 kept' in r.stdout, 'gta3.img ' + name + ': ' + r.stdout.strip())
         else:
             expect(a == b, 'gta3.img ' + name + ' changed (models left as they were)')
+    elif name.endswith('.col'):
+        check_col(a.rstrip(b'\0'), b, 'gta3.img ' + name, '2 models compact, 1 kept')
     elif name.endswith('.ifp'):
         # (every PSP gets the animations as ANPV)
         expect(same_padded(b, to_anpv(a)), 'gta3.img ' + name + ' not the ANPV of the original')
     else:
         expect(a == b, 'gta3.img ' + name + ' changed')
 
+check_col(open(os.path.join(game, 'models/coll/weapons.col'), 'rb').read(),
+          open(os.path.join(out, 'models/coll/weapons.col'), 'rb').read(), 'loose weapons.col', '2 models compact, 0 kept')
+expect(open(os.path.join(game, 'models/coll/peds.col'), 'rb').read() == open(os.path.join(out, 'models/coll/peds.col'), 'rb').read(),
+       'peds.col (not a collision file) changed')
 la = open(os.path.join(game, 'models/generic/arrow.DFF'), 'rb').read()
 lb = open(os.path.join(out, 'models/generic/arrow.DFF'), 'rb').read()
 if native:

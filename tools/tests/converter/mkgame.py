@@ -3,7 +3,7 @@
 # real folder layout, with the repository's own .txd files as textures,
 # synthetic animations (tools/tests/anim/mkifp.py) and dummy files.
 # usage: mkgame.py <folder> <repository> [main.scm]
-import math, os, shutil, struct, subprocess, sys
+import math, os, random, shutil, struct, subprocess, sys
 
 dst, repo = sys.argv[1], sys.argv[2]
 os.makedirs(dst, exist_ok=True)
@@ -166,6 +166,31 @@ def model():
     clump = ch(0x10, ch(0x01, struct.pack('<3i', len(geos), 0, 0)) + frames + gl + atoms + ch(0x03, b''))
     return ch(0x2B, ch(0x01, struct.pack('<i', 0))) + clump     # (a UV animation dictionary first, as some files have)
 
+def colmodel(name, seed, big=False):
+    # a PC collision model: spheres, lines (the game drops them), boxes,
+    # vertices (fractions, negatives; big: one beyond 16 bits), triangles
+    r = random.Random(seed)
+    f = lambda: r.uniform(-200, 200)
+    d = struct.pack('<4f', 50, 1, 2, 3) + struct.pack('<6f', -60, -60, -10, 60, 60, 40)
+    ns, nl, nb, nv, nt = 2, 3, 2, 40 + seed, 60 + seed
+    d += struct.pack('<hh', ns, 0)
+    for i in range(ns):
+        d += struct.pack('<4f4B', r.uniform(1, 5), f(), f(), f(), i, 7, 0, 0)
+    d += struct.pack('<hh', nl, 0) + b''.join(struct.pack('<6f', *[f() for _ in range(6)]) for _ in range(nl))
+    d += struct.pack('<hh', nb, 0)
+    for i in range(nb):
+        d += struct.pack('<6f4B', f(), f(), f(), f(), f(), f(), 3, i, 0, 0)
+    vs = [f() for _ in range(nv * 3)]
+    vs[1] = -255.99; vs[2] = 0.004; vs[3] = -0.004
+    if big:
+        vs[5] = 300.0
+    d += struct.pack('<hh', nv, 0) + struct.pack('<%df' % len(vs), *vs)
+    d += struct.pack('<hh', nt, 0)
+    for i in range(nt):
+        d += struct.pack('<3i4B', r.randrange(nv), r.randrange(nv), r.randrange(nv), r.randrange(30), r.randrange(4), 0, 0)
+    body = name.encode().ljust(24, b'\0') + d
+    return b'COLL' + struct.pack('<I', len(body)) + body
+
 # models: gta3.img with textures, animations and a model
 img('models/gta3.dir', 'models/gta3.img', [
     ('generic.txd', txd('generic.txd')),
@@ -176,10 +201,12 @@ img('models/gta3.dir', 'models/gta3.img', [
     ('radar12.txd', txd('particle.txd')),     # (a map tile: like the fonts, at most 2x smaller)
     ('ruger.txd', txd('particle.txd')),       # (a weapon, with its HUD icon: at most 2x smaller, 256 colours)
     ('colt45.ifp', ifp(4)),
+    ('downtown.col', colmodel('doontoon03', 1) + colmodel('hogans_alley', 2, big=True) + colmodel('test_track', 3)),
 ])
 put('models/Fonts.txd', txd('fonts_r.txd'))          # (another spelling than gamefiles')
 put('models/generic/wheels.TXD', txd('generic.txd'))
-put('models/coll/peds.col', b'COLL' * 100)
+put('models/coll/peds.col', b'COLL' * 100)                # (not a collision file: copied)
+put('models/coll/weapons.col', colmodel('colt45', 4) + colmodel('ruger', 5))
 put('models/generic/arrow.DFF', model())              # a loose model
 put('txd/LOADSC0.TXD', txd('particle.txd'))
 # anim: ped.ifp and the cutscenes

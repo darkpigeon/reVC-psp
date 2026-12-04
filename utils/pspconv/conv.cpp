@@ -7,6 +7,7 @@
 #include "animconv.h"
 #include "scmpatch.h"
 #include "modelconv.h"
+#include "colconv.h"
 #include "isowrite.h"
 
 #include <stdio.h>
@@ -250,6 +251,8 @@ struct Job {
 	int anims = 0, animsFailed = 0, animsKept = 0;
 	int filesCopied = 0;
 	modelconv::Stats models;
+	colconv::Stats cols;	// collision files made compact
+	std::vector<std::string> colFailures;
 	int modelFilesFailed = 0;
 	std::vector<std::string> modelFailures;
 	int64_t bytesWritten = 0;
@@ -378,7 +381,7 @@ convertImg(Job &job, const std::string &imgPath, const std::string &dirPath,
 		job.fail("can't write %s", outImg.c_str());
 	}
 	int64_t inBytes = 0, outBytes = 0;
-	int txds = 0, ifps = 0, dffs = 0;
+	int txds = 0, ifps = 0, dffs = 0, cols = 0;
 	uint32_t sector = 0;
 	std::vector<uint8_t> buf, conv, padded;
 	try{
@@ -400,6 +403,13 @@ convertImg(Job &job, const std::string &imgPath, const std::string &dirPath,
 				data = &job.anim(name, buf, conv);
 				if(data == &conv)
 					ifps++;
+			}else if(fs::endsWithNoCase(name, ".col")){
+				std::string err;
+				if(colconv::convert(buf.data(), buf.size(), conv, job.cols, err)){
+					data = &conv;
+					cols++;
+				}else if(!err.empty() && job.colFailures.size() < 8)
+					job.colFailures.push_back(name + " (" + err + ")");
 			}else if(fs::endsWithNoCase(name, ".dff") && job.opt.nativeModels){
 				std::string err;
 				if(modelconv::convertDff(buf.data(), buf.size(), conv, job.models, err)){
@@ -436,8 +446,8 @@ convertImg(Job &job, const std::string &imgPath, const std::string &dirPath,
 	if(n)
 		memcpy(newDir.data(), entries.data(), newDir.size());
 	job.write(outDir, newDir);
-	job.say("%s: %d files (%d texture sets, %d models, %d animation files converted), %.1f MB -> %.1f MB",
-		what, (int)n, txds, dffs, ifps, inBytes/1048576.0, outBytes/1048576.0);
+	job.say("%s: %d files (%d texture sets, %d models, %d animation files, %d collision files converted), %.1f MB -> %.1f MB",
+		what, (int)n, txds, dffs, ifps, cols, inBytes/1048576.0, outBytes/1048576.0);
 }
 
 bool
@@ -703,7 +713,7 @@ run(const Options &opt, Listener &listener)
 				continue;	// below
 			std::string dst = fs::join(job.work, it.rel);
 			bool plain = !(key == "data/main.scm" || (isTextureFolder(key) && fs::endsWithNoCase(key, ".txd")) ||
-				(opt.nativeModels && fs::endsWithNoCase(key, ".dff")) ||
+				(opt.nativeModels && fs::endsWithNoCase(key, ".dff")) || fs::endsWithNoCase(key, ".col") ||
 				(key.compare(0, 5, "anim/") == 0 && fs::endsWithNoCase(key, ".ifp")));
 			if(image && plain){
 				// (into the image from where it is)
@@ -768,6 +778,17 @@ run(const Options &opt, Listener &listener)
 				job.read(it.from, in);
 				job.write(dst, job.anim(it.rel, in, conv));
 				job.advance(it.size);
+			}else if(fs::endsWithNoCase(key, ".col")){
+				job.read(it.from, in);
+				std::string err;
+				if(colconv::convert(in.data(), in.size(), conv, job.cols, err))
+					job.write(dst, conv);
+				else{
+					if(!err.empty() && job.colFailures.size() < 8)
+						job.colFailures.push_back(it.rel + " (" + err + ")");
+					job.write(dst, in);
+				}
+				job.advance(it.size);
 			}else{
 				if(!fs::copy(it.from, dst, Job::onCopied, &job))
 					job.fail("can't copy %s to %s (disk full?)", it.from.c_str(), dst.c_str());
@@ -817,6 +838,13 @@ run(const Options &opt, Listener &listener)
 		for(auto &f : job.animFailures)
 			job.say("  %s", f.c_str());
 		job.say("textures: %d converted, %d failed", gNumConverted, gNumFailed);
+		{
+			const colconv::Stats &c = job.cols;
+			job.say("collision: %d files made compact (%d models; %d kept as they were, too big for 16 bits), %.1f MB -> %.1f MB",
+				c.files, c.models, c.kept, c.bytesIn/1048576.0, c.bytesOut/1048576.0);
+			for(auto &f : job.colFailures)
+				job.say("  couldn't read %s: copied as it was", f.c_str());
+		}
 		if(opt.nativeModels){
 			const modelconv::Stats &m = job.models;
 			job.say("models: %d of %d parts made ready for the PSP's GE, %d of them skinned (people) (%.1f MB -> %.1f MB); %d skinned and %d others left as they were",

@@ -66,6 +66,13 @@ sound), with:
   memory or time. Every PSP EBOOT from the `dca3-optimizations` branch on keeps them
   compressed in memory (before, only the PSP-1000 one did); an older PSP-2000 EBOOT can't
   read them;
+- the collision (`.col`: `downtown.col` and the other areas' in `models\gta3.img`, the loose
+  ones in `models\coll`) in a compact layout, like the Dreamcast port's: positions as 16-bit
+  numbers and triangles with 16-bit indices, the way the game keeps them in memory anyway, so
+  the files are about half the size and are copied straight in instead of converted while
+  driving (`downtown.col`: ~494 KB to read before). The game gets exactly the same collision.
+  It needs an EBOOT from `dca3-optimizations` of December 5, 2026 or later; older ones can't
+  read it;
 - every model (`.dff`), loose or inside an archive, ready for the PSP's graphics chip, on
   every PSP model (**Models ready for the PSP**, on by default): like the Dreamcast port does for its own, the converter makes on the
   PC the copy of each model the PSP would make the first time it's drawn, and stores that
@@ -278,7 +285,7 @@ cmake --build build-pspconv --config Release
 ```
 
 The converter is in `utils/pspconv`: `conv.cpp` (the work), `animconv.cpp` (animations to ANPV,
-the same bytes as `tools/animtool.cpp`), `scmpatch.cpp` (the main.scm changes), `gui.cpp` (the
+the same bytes as `tools/animtool.cpp`), `colconv.cpp` (compact collision), `scmpatch.cpp` (the main.scm changes), `gui.cpp` (the
 window) and `pspconv.cpp` (the command line).
 
 The PSP code is mostly in `src/skel/psp` (platform, input, saves, cheat menu, GPS),
