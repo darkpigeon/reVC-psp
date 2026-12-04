@@ -328,7 +328,8 @@ it says `after area N`).
 After a cutscene ends and when you leave an interior, the
 streets are filled at once, the way the game does after you respawn: as soon as the area's
 people and car models are loaded again (or after 6 s), people appear from 10 m away and the
-traffic is placed in one go, instead of one car or person now and then, out of sight. The
+traffic is placed in one go (then, for up to 8 s, a few more tries at a car every frame until
+there are enough), instead of one car or person now and then, out of sight. The
 `ped_density` / `car_density` of `psp_settings.txt` still decide how many. The log says how long
 it waited and how many it added (`TRAFFIC streets refilled after ...`).
 

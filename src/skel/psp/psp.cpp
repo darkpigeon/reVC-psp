@@ -981,6 +981,7 @@ psCameraBeginUpdate(RwCamera *camera)
 #include "Skidmarks.h"
 #include "Particle.h"
 #include "CarCtrl.h"
+#include "IniFile.h"
 #include "Hud.h"
 #include "Restart.h"
 #include "Stats.h"
@@ -2067,24 +2068,19 @@ pspUnloadReleased(int32 id)
 	return true;
 }
 
-// End of every frame for 5 s after CLEAR_CUTSCENE (pspCutsceneCleared) or
-// SET_AREA_VISIBLE.
-// The script's let go of models only count as just used (removed last by the
-// streamer, after the streets): the cutscene's characters and objects and
-// whatever it marked no longer needed (the yacht) are unloaded as soon as
-// nothing uses them. Then, if the cutscene used the emergency reserve, it's
-// taken back; with no piece that big, unused models go a batch a frame
-// (LODs first) and it's tried again.
-// Streets refilled at once (the game's own start of game / respawn fill:
-// people from 10 m, a hundred tries at a car) after a cutscene and when
-// leaving an interior, instead of a car or a person now and then, out of
-// sight. Cutscenes unload the area's people and cars (and the yacht's
-// clears the world), so it waits for their models to be back (or 6 s);
-// the densities of psp_settings.txt still cap how many.
+// Streets refilled at once after a cutscene and when leaving an interior,
+// instead of a car or a person now and then, out of sight. Cutscenes unload
+// the area's people and cars (and the yacht's clears the world), so it
+// waits for their models to be back (or 6 s). Then people: the game's own
+// start of game / respawn fill (from 10 m). Cars: the game's fill tries a
+// hundred times in one frame, all with that frame's spawn rule (ahead and
+// far, or to the side), and found no place leaving Ken's office; so for up
+// to 8 s each frame tries 4 more times, until the cars wanted are there.
+// The densities of psp_settings.txt still cap how many.
 static struct {
 	char why[24];
 	uint32 since;	// armed at (0: off)
-	int fired;	// frames since the fill was asked for (to log it after)
+	uint32 firedAt;	// the fill started (0: waiting for the models)
 	int peds0, cars0, pedModels, carModels;
 } refill;
 
@@ -2092,11 +2088,18 @@ void
 pspRefillStreets(const char *why)
 {
 	strncpy(refill.why, why ? why : "", sizeof(refill.why)-1);
-	refill.why[sizeof(refill.why)-1] = ' ';
+	refill.why[sizeof(refill.why)-1] = '\0';
 	refill.since = CTimer::GetTimeInMillisecondsPauseMode();
 	if(refill.since == 0)
 		refill.since = 1;
-	refill.fired = 0;
+	refill.firedAt = 0;
+}
+
+static int
+pspCarsWanted(void)
+{
+	return (int)(CWorld::Players[CWorld::PlayerInFocus].m_nTrafficMultiplier * CCarCtrl::CarDensityMultiplier *
+		CIniFile::CarNumberMultiplier * pspTune.carDensity * pspDynDensity);
 }
 
 static void
@@ -2104,26 +2107,34 @@ pspRefillStep(void)
 {
 	if(refill.since == 0)
 		return;
-	if(refill.fired){
-		// the fill happens in the next updates: log what it did
-		if(++refill.fired < 4)
+	if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() || CTimer::GetIsPaused())
+		return;
+	uint32 now = CTimer::GetTimeInMillisecondsPauseMode();
+	if(refill.firedAt){
+		// cars: more tries each frame (GenerateOneRandomCar stops at the
+		// density's count by itself), until there are enough or 8 s
+		bool enough = CCarCtrl::NumRandomCars >= pspCarsWanted();
+		if(!enough && now - refill.firedAt < 8000 && CCarCtrl::CountDownToCarsAtStart == 0){
+			for(int i = 0; i < 4; i++)
+				CCarCtrl::GenerateOneRandomCar();
 			return;
-		char b[200];
-		snprintf(b, sizeof(b), "TRAFFIC streets refilled after %s (%.1f s for the models: %d people, %d cars): people %d -> %d, cars %d -> %d\n",
-			refill.why, (CTimer::GetTimeInMillisecondsPauseMode() - refill.since)/1000.0f, refill.pedModels, refill.carModels,
-			refill.peds0, (int)CPopulation::ms_nTotalPeds, refill.cars0, (int)CCarCtrl::NumRandomCars);
+		}
+		if(now - refill.firedAt < 500)
+			return;	// (people: the fill is in the next update)
+		char b[220];
+		snprintf(b, sizeof(b), "TRAFFIC streets refilled after %s (%.1f s for the models: %d people, %d cars; then %.1f s): people %d -> %d of %d, cars %d -> %d of %d\n",
+			refill.why, (refill.firedAt - refill.since)/1000.0f, refill.pedModels, refill.carModels, (now - refill.firedAt)/1000.0f,
+			refill.peds0, (int)CPopulation::ms_nTotalPeds, (int)pspPedsWanted, refill.cars0, (int)CCarCtrl::NumRandomCars, pspCarsWanted());
 		pspLog(b);
 		refill.since = 0;
 		return;
 	}
-	if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() || CTimer::GetIsPaused())
-		return;
 	// the area's people (or most of its kinds) and a couple of car models
 	// back, and the streamer not busy with them any more
 	int peds = CStreaming::PspZonePedsInMemory();
 	int cars = CStreaming::ms_numVehiclesLoaded;
 	bool ready = peds >= 3 && cars >= 2 && CStreaming::ms_numModelsRequested < 4;
-	if(!ready && CTimer::GetTimeInMillisecondsPauseMode() - refill.since < 6000)
+	if(!ready && now - refill.since < 6000)
 		return;
 	refill.pedModels = peds;
 	refill.carModels = cars;
@@ -2133,9 +2144,17 @@ pspRefillStep(void)
 		CPopulation::m_CountDownToPedsAtStart = 1;	// (the next update)
 	if(CCarCtrl::CountDownToCarsAtStart == 0)
 		CCarCtrl::CountDownToCarsAtStart = 1;
-	refill.fired = 1;
+	refill.firedAt = now;
 }
 
+// End of every frame for 5 s after CLEAR_CUTSCENE (pspCutsceneCleared) or
+// SET_AREA_VISIBLE.
+// The script's let go of models only count as just used (removed last by the
+// streamer, after the streets): the cutscene's characters and objects and
+// whatever it marked no longer needed (the yacht) are unloaded as soon as
+// nothing uses them. Then, if the cutscene used the emergency reserve, it's
+// taken back; with no piece that big, unused models go a batch a frame
+// (LODs first) and it's tried again.
 static void
 pspAfterCutsceneStep(void)
 {
