@@ -134,6 +134,8 @@ CCarCtrl::GenerateRandomCars()
 }
 
 #ifdef PSP
+uint32 pspRouteSearches, pspRouteReused, pspRouteCycles;
+
 // The street refill (psp.cpp): cars placed until the traffic (random cars
 // with a driver) is what the density wants, the cap counting only those.
 int
@@ -2027,6 +2029,72 @@ void CCarCtrl::PickNextNodeToChaseCar(CVehicle* pVehicle, float targetX, float t
 	CPathNode* pTargetNode[2];
 	int16 numNodes;
 	float distanceToTargetNode;
+#ifdef PSP
+	// A chasing car searched the whole road network for a route to its
+	// target at every junction (police: every second or so each). Now the
+	// route found (up to 8 nodes) is kept: while the target moved less than
+	// 15 m and it's under 1.5 s old, the next node comes from it. And the
+	// node nearest the target (a scan of every car node) is found once a
+	// frame for all of them chasing it.
+	{
+		struct ChaseRoute { CVehicle *veh; uint32 time; float x, y; int16 n; int16 nodes[NUM_PATH_NODES_IN_AUTOPILOT]; };
+		static ChaseRoute routes[NUMVEHICLES];
+		static uint32 targetFrame; static float targetNodeX, targetNodeY; static int32 targetNodeId = -1;
+		int slot = CPools::GetVehiclePool()->GetIndex(pVehicle);
+		ChaseRoute *r = slot >= 0 && slot < NUMVEHICLES ? &routes[slot] : nil;
+		uint32 now = CTimer::GetTimeInMilliseconds();
+		numNodes = 0;
+		if (r && r->veh == pVehicle && now - r->time < 1500 && sq(r->x - targetX) + sq(r->y - targetY) < sq(15.0f)) {
+			for (int k = 0; k + 1 < r->n; k++)
+				if (r->nodes[k] == curNode) {
+					pTargetNode[0] = pCurNode;
+					pTargetNode[1] = &ThePaths.m_pathNodes[r->nodes[k + 1]];
+					numNodes = 2;
+					pspRouteReused++;
+					break;
+				}
+		}
+		if (numNodes == 0) {
+			uint32 c0 = CTimer::GetCurrentTimeInCycles();
+			if (targetFrame != CTimer::GetFrameCounter() || targetNodeX != targetX || targetNodeY != targetY) {
+				targetFrame = CTimer::GetFrameCounter();
+				targetNodeX = targetX;
+				targetNodeY = targetY;
+#ifdef FIX_PATHFIND_BUG
+				targetNodeId = ThePaths.FindNodeClosestToCoors(CVector(targetX, targetY, targetZ), 0, 999999.9f);
+#else
+				targetNodeId = ThePaths.FindNodeClosestToCoors(CVector(targetX, targetY, 0.0f), 0, 999999.9f);
+#endif
+			}
+			CPathNode *route[NUM_PATH_NODES_IN_AUTOPILOT];
+			int16 n = 0;
+			if (targetNodeId >= 0)
+				ThePaths.DoPathSearch(0, pCurNode->GetPosition(), curNode,
+#ifdef FIX_PATHFIND_BUG
+					CVector(targetX, targetY, targetZ),
+#else
+					CVector(targetX, targetY, 0.0f),
+#endif
+					route, &n, NUM_PATH_NODES_IN_AUTOPILOT, pVehicle, &distanceToTargetNode, 999999.9f, targetNodeId);
+			else
+				distanceToTargetNode = 100000.0f;
+			numNodes = Min(n, (int16)2);
+			for (int k = 0; k < numNodes; k++)
+				pTargetNode[k] = route[k];
+			if (r) {
+				r->veh = pVehicle;
+				r->time = now;
+				r->x = targetX;
+				r->y = targetY;
+				r->n = n;
+				for (int k = 0; k < n; k++)
+					r->nodes[k] = route[k] - ThePaths.m_pathNodes;
+			}
+			pspRouteSearches++;
+			pspRouteCycles += CTimer::GetCurrentTimeInCycles() - c0;
+		}
+	}
+#else
 	ThePaths.DoPathSearch(0, pCurNode->GetPosition(), curNode,
 #ifdef FIX_PATHFIND_BUG
 		CVector(targetX, targetY, targetZ),
@@ -2034,6 +2102,7 @@ void CCarCtrl::PickNextNodeToChaseCar(CVehicle* pVehicle, float targetX, float t
 		CVector(targetX, targetY, 0.0f),
 #endif
 		pTargetNode, &numNodes, 2, pVehicle, &distanceToTargetNode, 999999.9f, -1);
+#endif
 
 	int newNextNode;
 	int nextLink;

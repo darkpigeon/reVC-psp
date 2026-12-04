@@ -3209,6 +3209,17 @@ psCameraShowRaster(RwCamera *camera)
 		MS(" camera/rest", 20);
 		debug("%s\n", line);
 		{
+			// the chase's costs: route searches of chasing cars (and the ones a
+			// kept route saved), collision and shadow triangles looked at
+			char cb[200];
+			uint32 cpm = CTimer::GetCyclesPerMillisecond();
+			snprintf(cb, sizeof(cb), "PROF chase: route searches %u (%u.%u ms), reused %u | triangles a frame: collision %u, shadows %u\n",
+				(unsigned)pspRouteSearches, (unsigned)(pspRouteCycles / cpm), (unsigned)(pspRouteCycles % cpm * 10 / cpm),
+				(unsigned)pspRouteReused, (unsigned)(pspColTris / 60), (unsigned)(pspShadowTris / 60));
+			pspLog(cb);
+			pspRouteSearches = pspRouteReused = pspRouteCycles = pspColTris = pspShadowTris = 0;
+		}
+		{
 			// characters' animations over the window: how many were animated
 			// on screen a frame, how many of them got a pose, crowd mode share
 			PspPedDraws &pd = pspPedDraws;

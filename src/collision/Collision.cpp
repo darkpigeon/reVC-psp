@@ -21,6 +21,10 @@
 #include "SurfaceTable.h"
 #include "Lines.h"
 #include "Collision.h"
+#ifdef PSP
+#include "psptune.h"
+uint32 pspColTris;
+#endif
 #include "Camera.h"
 #include "ColStore.h"
 
@@ -1721,6 +1725,9 @@ CCollision::ProcessColModels(const CMatrix &matrixA, CColModel &modelA,
 	const CMatrix &matrixB, CColModel &modelB,
 	CColPoint *spherepoints, CColPoint *linepoints, float *linedists)
 {
+#ifdef PSP
+	pspColTris += modelB.numTriangles;	// (the PROF chase line)
+#endif
 #ifdef VU_COLLISION
 	CVuVector *aSpheresA = (CVuVector*)SPR(0x0000);
 	CVuVector *aSpheresB = (CVuVector*)SPR(0x0800);

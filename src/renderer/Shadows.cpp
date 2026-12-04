@@ -24,6 +24,7 @@
 #include "Shadows.h"
 #ifdef PSP
 #include "../skel/psp/psptune.h"
+uint32 pspShadowTris;
 #endif
 #include "CutsceneObject.h"
 #include "CutsceneShadow.h"
@@ -1603,6 +1604,9 @@ CShadows::CastShadowEntityXY(CEntity *pEntity,  float fStartX, float fStartY, fl
 #endif
 	
 	CCollision::CalculateTrianglePlanes(pCol);
+#ifdef PSP
+	pspShadowTris += pCol->numTriangles;	// (the PROF chase line)
+#endif
 
 	float fFrontRight    = DotProduct2D(CVector2D(fFrontX, fFrontY),     pEntity->GetRight());
 	float fFrontForward  = DotProduct2D(CVector2D(fFrontX, fFrontY),     pEntity->GetForward());
