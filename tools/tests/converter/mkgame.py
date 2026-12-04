@@ -174,6 +174,7 @@ img('models/gta3.dir', 'models/gta3.img', [
     ('testmodel.dff', model()),
     ('particle.txd', txd('particle.txd')),
     ('radar12.txd', txd('particle.txd')),     # (a map tile: like the fonts, at most 2x smaller)
+    ('ruger.txd', txd('particle.txd')),       # (a weapon, with its HUD icon: at most 2x smaller, 256 colours)
     ('colt45.ifp', ifp(4)),
 ])
 put('models/Fonts.txd', txd('fonts_r.txd'))          # (another spelling than gamefiles')
@@ -193,7 +194,7 @@ img('models/other.dir', 'models/other.img', [  # any other archive
 ])
 # data, text, sound, and things the PSP doesn't use
 put('data/main.scm', open(scm, 'rb').read() if scm else b'\x02\x00\x01\x00\x00\x00\x00' * 4)
-put('data/default.ide', b'objs\nend\n')
+put('data/default.ide', b'objs\nend\nweap\n276, ruger, ruger, colt45, 1, 30, 0\nend\n')
 put('Text/american.gxt', b'old text')                # gamefiles' replaces it
 put('Audio/SFX.RAW', b'r' * 5000)
 put('Audio/SFX.SDT', b's' * 300)

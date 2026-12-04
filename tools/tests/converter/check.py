@@ -97,7 +97,7 @@ def is_ui(name):
 
 def expected(name, w, h):
     w, h = pow2(w), pow2(h)
-    s = 2 if is_ui(name) and shrink > 2 else shrink    # fonts, menus, the radar map: at most 2x smaller
+    s = 2 if (is_ui(name) or name.lower() == 'ruger.txd') and shrink > 2 else shrink    # fonts, menus, the radar map, weapons (their icons): at most 2x smaller
     m = max(min(max(w, h) // s, 512), 1)
     while w > m or h > m:
         if w > 1: w //= 2
@@ -133,7 +133,7 @@ for name in src:
     if name.endswith('.txd'):
         expect(is_psp_txd(b), 'gta3.img ' + name + ' not converted')
         check_sizes(a, b, 'gta3.img ' + name)
-        if low and not is_ui(name):    # (the radar map's tiles keep 256, like the fonts)
+        if low and not is_ui(name) and name != 'ruger.txd':    # (the radar map's tiles keep 256, like the fonts; weapons too)
             expect(all(x == 4 for x in psms(b)), 'gta3.img ' + name + ' not all 16 colours: %s' % psms(b)[:8])
         else:
             expect(5 in psms(b), 'gta3.img ' + name + ' has no 256 colour texture: %s' % psms(b)[:8])

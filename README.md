@@ -42,8 +42,9 @@ Start `VCPSPConverter.exe` (keep the `gamefiles` folder next to it) and fill in 
    files are otherwise the same).
 4. **Texture size**, for every texture (world, people, vehicles, menus, fonts): its **original
    size**, **2x smaller** (128x64 becomes 64x32; the default) or **4x smaller** (128x64 becomes
-   32x16; fonts, menus, loading screens, the HUD and the radar map (`radar*.txd`) only 2x, so
-   their text and the streets stay readable).
+   32x16; fonts, menus, loading screens, the HUD, the radar map (`radar*.txd`) and the weapons
+   (`ruger.txd`, `colt45.txd`...: the HUD's weapon icons are in them) only 2x, so their text,
+   the streets and the icons stay readable).
    Textures keep their shape; one bigger than 512 px (the PSP's limit) becomes 512.
    **World textures with 16 colours**, for any PSP: half their memory, looks almost the same;
    people, vehicles, weapons, fonts, menus and the radar map keep 256. Choosing the PSP-1000 ticks it (it has

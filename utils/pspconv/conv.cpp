@@ -31,6 +31,7 @@ int gShrink = 2;	// 1: original size, 2: half, 4: a quarter
 bool gLite;	// PSP-1000 (only the name in the log and the 16 colours suggested in the window differ now)
 bool gLow;	// PSP-2000/3000 "low": world textures keep their size but get 16 colours
 std::set<std::string> gKeepColours;	// peds, vehicles, weapons: stay 256 colours in "low"
+std::set<std::string> gWeaponTxds;	// weapons (ruger, colt45...): their HUD icon is in there
 int gNumConverted, gNumFailed;
 
 std::string lower(const std::string &s) { return fs::lower(s); }
@@ -69,14 +70,27 @@ roundPow2(int v)
 	return p;
 }
 
-// fonts and menus (and loading screens, the HUD, the radar's map) at most
-// 2x smaller, so their text and the streets stay readable
+// a weapon's (default.ide's weap section): the HUD draws its icon from the
+// weapon's own txd (ruger.txd: rugericon)
+static bool
+isWeaponTxd(const std::string &txdName)
+{
+	std::string n = lower(txdName);
+	size_t dot = n.rfind('.');
+	if(dot != std::string::npos)
+		n = n.substr(0, dot);
+	return gWeaponTxds.count(n) != 0;
+}
+
+// fonts and menus (and loading screens, the HUD, the radar's map, the
+// weapons with their icons) at most 2x smaller, so their text, the streets
+// and the icons stay readable
 int
 maxSizeFor(const std::string &txdName, int width, int height)
 {
 	int w = roundPow2(width), h = roundPow2(height);
 	int m = w > h ? w : h;
-	int shrink = isUiTxd(txdName) && gShrink > 2 ? 2 : gShrink;
+	int shrink = (isUiTxd(txdName) || isWeaponTxd(txdName)) && gShrink > 2 ? 2 : gShrink;
 	m /= shrink;	// (rasterFromImageEx halves both sides until both fit)
 	if(m < 1) m = 1;
 	if(m > 512) m = 512;
@@ -106,7 +120,7 @@ readKeepColoursFrom(const std::string &path)
 	if(path.empty() || !fs::readAll(path, data))
 		return;
 	std::string all(data.begin(), data.end());
-	bool keep = false;
+	bool keep = false, weapons = false;
 	size_t pos = 0;
 	while(pos < all.size()){
 		size_t eol = all.find('\n', pos);
@@ -117,11 +131,12 @@ readKeepColoursFrom(const std::string &path)
 			continue;
 		l = l.substr(a);
 		if(l.compare(0, 3, "end") == 0 && (l.size() == 3 || !isalnum((unsigned char)l[3]))){
-			keep = false;
+			keep = weapons = false;
 			continue;
 		}
 		if(l.compare(0, 4, "peds") == 0 || l.compare(0, 4, "cars") == 0 || l.compare(0, 4, "weap") == 0){
 			keep = true;
+			weapons = l.compare(0, 4, "weap") == 0;
 			continue;
 		}
 		if(!keep || !isdigit((unsigned char)l[0]))
@@ -132,8 +147,11 @@ readKeepColoursFrom(const std::string &path)
 			continue;
 		std::string txd = l.substr(c1+1, c2-c1-1);
 		size_t b = txd.find_first_not_of(" \t"), e = txd.find_last_not_of(" \t");
-		if(b != std::string::npos)
+		if(b != std::string::npos){
 			gKeepColours.insert(txd.substr(b, e-b+1));
+			if(weapons)
+				gWeaponTxds.insert(txd.substr(b, e-b+1));
+		}
 	}
 }
 
@@ -141,6 +159,7 @@ void
 readKeepColours(const std::string &srcDir)
 {
 	gKeepColours.clear();
+	gWeaponTxds.clear();
 	readKeepColoursFrom(fs::resolveNoCase(srcDir, "data/default.ide"));
 	readKeepColoursFrom(fs::resolveNoCase(srcDir, "data/peds.ide"));
 	gKeepColours.insert("player");
@@ -568,11 +587,13 @@ run(const Options &opt, Listener &listener)
 		gLow = opt.lowColours;
 		gShrink = opt.shrink == 1 || opt.shrink == 4 ? opt.shrink : 2;
 		gNumConverted = gNumFailed = 0;
-		if(gLow)
+		if(gLow || gShrink > 2)	// (the colours to keep; the weapons kept 2x)
 			readKeepColours(opt.src);
+		else
+			gKeepColours.clear(), gWeaponTxds.clear();
 		startRw();
 
-		const char *size = gShrink == 1 ? "their original size" : gShrink == 2 ? "2x smaller" : "4x smaller (fonts, menus and the radar map 2x)";
+		const char *size = gShrink == 1 ? "their original size" : gShrink == 2 ? "2x smaller" : "4x smaller (fonts, menus, the radar map and weapon icons 2x)";
 		job.say("%s: textures %s, %s, animations pre-compressed", gLite ? "PSP-1000" : "PSP-2000/3000/Go/Street", size,
 			gLow ? "world textures with 16 colours (people, vehicles and weapons keep 256)" : "256 colours");
 
