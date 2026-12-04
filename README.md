@@ -325,6 +325,13 @@ moves everything together); with `malloc` that's an empty function. The log says
 go of unloaded; still in use (kept): ...; cars, left to the car slots: ...`; after an area change
 it says `after area N`).
 
+After a cutscene ends and when you leave an interior, the
+streets are filled at once, the way the game does after you respawn: as soon as the area's
+people and car models are loaded again (or after 6 s), people appear from 10 m away and the
+traffic is placed in one go, instead of one car or person now and then, out of sight. The
+`ped_density` / `car_density` of `psp_settings.txt` still decide how many. The log says how long
+it waited and how many it added (`TRAFFIC streets refilled after ...`).
+
 Inside interiors (any area but the main map: the Malibu, the mall, shops, clubs), a random
 pedestrian or cop who dies fades away as soon as the death animation ends (about a second) and is
 removed from the world, instead of lying there for 30 s; their memory comes back sooner and the

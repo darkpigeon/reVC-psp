@@ -136,6 +136,14 @@ int8 CRunningScript::ProcessCommands1200To1299(int32 command)
 	}
 	case COMMAND_SET_AREA_VISIBLE:
 		CollectParameters(&m_nIp, 1);
+#ifdef PSP
+		// out of an interior: the streets filled at once (psp.cpp)
+		if(CGame::currArea != AREA_MAIN_MAP && ScriptParams[0] == AREA_MAIN_MAP){
+			char why[24];
+			snprintf(why, sizeof(why), "leaving area %d", CGame::currArea);
+			pspRefillStreets(why);
+		}
+#endif
 		CGame::currArea = ScriptParams[0];
 		CStreaming::RemoveBuildingsNotInArea(ScriptParams[0]); 
 #ifdef PSP

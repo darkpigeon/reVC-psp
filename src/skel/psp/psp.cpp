@@ -1019,6 +1019,7 @@ void
 pspCutsceneCleared(void)
 {
 	pspStartAfterRelease(CCutsceneMgr::GetCutsceneName(), true);
+	pspRefillStreets(CCutsceneMgr::GetCutsceneName());
 }
 
 //
@@ -2074,6 +2075,67 @@ pspUnloadReleased(int32 id)
 // nothing uses them. Then, if the cutscene used the emergency reserve, it's
 // taken back; with no piece that big, unused models go a batch a frame
 // (LODs first) and it's tried again.
+// Streets refilled at once (the game's own start of game / respawn fill:
+// people from 10 m, a hundred tries at a car) after a cutscene and when
+// leaving an interior, instead of a car or a person now and then, out of
+// sight. Cutscenes unload the area's people and cars (and the yacht's
+// clears the world), so it waits for their models to be back (or 6 s);
+// the densities of psp_settings.txt still cap how many.
+static struct {
+	char why[24];
+	uint32 since;	// armed at (0: off)
+	int fired;	// frames since the fill was asked for (to log it after)
+	int peds0, cars0, pedModels, carModels;
+} refill;
+
+void
+pspRefillStreets(const char *why)
+{
+	strncpy(refill.why, why ? why : "", sizeof(refill.why)-1);
+	refill.why[sizeof(refill.why)-1] = ' ';
+	refill.since = CTimer::GetTimeInMillisecondsPauseMode();
+	if(refill.since == 0)
+		refill.since = 1;
+	refill.fired = 0;
+}
+
+static void
+pspRefillStep(void)
+{
+	if(refill.since == 0)
+		return;
+	if(refill.fired){
+		// the fill happens in the next updates: log what it did
+		if(++refill.fired < 4)
+			return;
+		char b[200];
+		snprintf(b, sizeof(b), "TRAFFIC streets refilled after %s (%.1f s for the models: %d people, %d cars): people %d -> %d, cars %d -> %d\n",
+			refill.why, (CTimer::GetTimeInMillisecondsPauseMode() - refill.since)/1000.0f, refill.pedModels, refill.carModels,
+			refill.peds0, (int)CPopulation::ms_nTotalPeds, refill.cars0, (int)CCarCtrl::NumRandomCars);
+		pspLog(b);
+		refill.since = 0;
+		return;
+	}
+	if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() || CTimer::GetIsPaused())
+		return;
+	// the area's people (or most of its kinds) and a couple of car models
+	// back, and the streamer not busy with them any more
+	int peds = CStreaming::PspZonePedsInMemory();
+	int cars = CStreaming::ms_numVehiclesLoaded;
+	bool ready = peds >= 3 && cars >= 2 && CStreaming::ms_numModelsRequested < 4;
+	if(!ready && CTimer::GetTimeInMillisecondsPauseMode() - refill.since < 6000)
+		return;
+	refill.pedModels = peds;
+	refill.carModels = cars;
+	refill.peds0 = CPopulation::ms_nTotalPeds;
+	refill.cars0 = CCarCtrl::NumRandomCars;
+	if(CPopulation::m_CountDownToPedsAtStart == 0)
+		CPopulation::m_CountDownToPedsAtStart = 1;	// (the next update)
+	if(CCarCtrl::CountDownToCarsAtStart == 0)
+		CCarCtrl::CountDownToCarsAtStart = 1;
+	refill.fired = 1;
+}
+
 static void
 pspAfterCutsceneStep(void)
 {
@@ -2376,6 +2438,7 @@ memoryMaintenance(void)
 #endif
 	}
 	pspAfterCutsceneStep();	// after CLEAR_CUTSCENE (pspCutsceneCleared)
+	pspRefillStep();	// after CLEAR_CUTSCENE, leaving an interior
 	if(emergencyReserve == nil && pspFreeHeapKB() >= RESERVE_SIZE/1024 + RESERVE_MARGIN_KB){
 		emergencyReserve = __real_malloc(RESERVE_SIZE);
 		if(emergencyReserve){
