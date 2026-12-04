@@ -161,8 +161,9 @@ if(PSP)
         set(PSP_TITLE "GTA: Vice City")
         set(PSP_MEMSIZE 1)
     endif()
-    # the XMB pictures: res/psp-art (not part of the source: game artwork,
-    # ICON1.PMF is the animated icon) when it's there, else res/psp
+    # the XMB: res/psp-art (ICON0.PNG the icon, ICON1.PMF the animated icon
+    # when selected, PIC1.PNG the background, SND0.AT3 the music) when it's
+    # there, else res/psp
     set(PSP_ART "${PROJECT_SOURCE_DIR}/res/psp")
     set(PSP_ANIM NULL)
     if(EXISTS "${PROJECT_SOURCE_DIR}/res/psp-art/PIC1.PNG")
