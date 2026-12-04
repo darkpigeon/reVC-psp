@@ -190,6 +190,7 @@ struct InstanceDataHeader : rw::InstanceDataHeader
 	float32     posStep;
 	V3d         posCenter;
 	float32     uvOffset[2], uvRange[2];
+	uint32      nativeBytes;	// read ready for the GE (converter): its GE buffers' bytes, else 0
 #ifdef N3DS
 	void       *c3dLayout;	// attribute/buffer setup (3ds/c3dpipe.cpp)
 #endif
@@ -220,6 +221,20 @@ Stream *readNativeData(Stream *stream, int32 len, void *object, int32, int32);	/
 extern uint32 nativeStats[3];
 Stream *readNativeSkin(Stream *stream, int32 len, void *object, int32 offset);	// their skin chunk (bones only)
 extern uint32 nativeSkinStats[2];	// skinned ones read, their bytes
+// What the loaded models take, to log (psp.cpp, psPrintMemory): [0] static
+// ones, [1] skinned ones (people)
+struct ModelMemory
+{
+	uint32 models[2];	// geometries
+	uint32 readyMade[2];	// of them, read ready for the GE (converter)
+	uint32 waiting[2];	// of them, not drawn yet (no GE copy)
+	uint32 geBytes[2];	// GE copies: vertices, indices, skin batches
+	uint32 pcBytes[2];	// PC arrays still in memory (models not drawn yet)
+	uint32 indexListBytes[2];	// the PC files' index lists, kept after the first draw
+	uint32 weightBytes;	// skinned: per-vertex bone weights and indices, kept
+	uint32 boneBytes;	// skinned: inverse bone matrices
+};
+void addModelMemory(Geometry *geo, ModelMemory *m);
 
 #ifdef RW_PSP
 

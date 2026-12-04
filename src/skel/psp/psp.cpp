@@ -2258,6 +2258,57 @@ memoryMaintenance(void)
 		}
 	}
 }
+#ifndef N3DS
+// What the loaded models take (MODELS in memory), and what the streaming
+// budget counts for models, people, textures and the rest (by file size)
+static RpAtomic*
+addAtomicMemory(RpAtomic *atomic, void *data)
+{
+	if(atomic->geometry)
+		rw::psp::addModelMemory(atomic->geometry, (rw::psp::ModelMemory*)data);
+	return atomic;
+}
+
+static void
+logModelMemory(void)
+{
+	rw::psp::ModelMemory mm;
+	memset(&mm, 0, sizeof(mm));
+	uint32 budget[4] = { 0, 0, 0, 0 };	// models, people, textures, other
+	for(int i = 0; i < NUMSTREAMINFO; i++){
+		if(!CStreaming::HasModelLoaded(i))
+			continue;
+		uint32 size = CStreaming::ms_aInfoForModel[i].GetCdSize()*2048;	// (CD sectors)
+		if(i >= MODELINFOSIZE){
+			budget[i < STREAM_OFFSET_COL ? 2 : 3] += size;
+			continue;
+		}
+		CBaseModelInfo *mi = CModelInfo::GetModelInfo(i);
+		if(mi == nil || mi->GetRwObject() == nil){
+			budget[0] += size;
+			continue;
+		}
+		budget[mi->GetModelType() == MITYPE_PED ? 1 : 0] += size;
+		if(mi->IsSimple()){
+			CSimpleModelInfo *smi = (CSimpleModelInfo*)mi;
+			for(int a = 0; a < smi->m_numAtomics && a < 3; a++)
+				if(smi->m_atomics[a] && smi->m_atomics[a]->geometry)
+					rw::psp::addModelMemory(smi->m_atomics[a]->geometry, &mm);
+		}else if(mi->IsClump())
+			RpClumpForAllAtomics((RpClump*)mi->GetRwObject(), addAtomicMemory, &mm);
+	}
+	debug("MODELS in memory: static %u (%u ready-made, %u not drawn yet): GE copies %u KB, PC arrays %u KB, PC index lists %u KB; "
+		"skinned (people) %u (%u ready-made, %u not drawn yet): GE copies %u KB, PC arrays %u KB, PC weights %u KB, bones %u KB; "
+		"streaming budget counts models %u KB, people %u KB, textures %u KB, collision and animations %u KB\n",
+		(unsigned)mm.models[0], (unsigned)mm.readyMade[0], (unsigned)mm.waiting[0],
+		(unsigned)(mm.geBytes[0]/1024), (unsigned)(mm.pcBytes[0]/1024), (unsigned)(mm.indexListBytes[0]/1024),
+		(unsigned)mm.models[1], (unsigned)mm.readyMade[1], (unsigned)mm.waiting[1],
+		(unsigned)(mm.geBytes[1]/1024), (unsigned)((mm.pcBytes[1] + mm.indexListBytes[1])/1024),
+		(unsigned)(mm.weightBytes/1024), (unsigned)(mm.boneBytes/1024),
+		(unsigned)(budget[0]/1024), (unsigned)(budget[1]/1024), (unsigned)(budget[2]/1024), (unsigned)(budget[3]/1024));
+}
+#endif
+
 void
 psPrintMemory(const char *where)
 {
@@ -2270,6 +2321,7 @@ psPrintMemory(const char *where)
 	rw::psp::listPeakBytes = 0;
 	rw::psp::listDroppedDraws = 0;
 #ifndef N3DS
+	logModelMemory();
 	debug("CLIP models checked %u, clipped %u, triangles clipped %u, dropped %u, vertices %u, areas %u (%u partly in), triangles checked %u whole models %u by area (per 60 frames), %u triangles listed by area\n",
 		(unsigned)rw::psp::clipStats[0], (unsigned)rw::psp::clipStats[1], (unsigned)rw::psp::clipStats[2], (unsigned)rw::psp::clipStats[3],
 		(unsigned)rw::psp::clipStats[4], (unsigned)rw::psp::clipStats[5], (unsigned)rw::psp::clipStats[6],

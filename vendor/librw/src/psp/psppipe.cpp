@@ -2270,6 +2270,42 @@ initMatFX(void)
 uint32 nativeStats[3];	// models read ready for the GE, their bytes, ones that couldn't be (log)
 uint32 nativeSkinStats[2];	// of those, skinned ones and their bytes
 
+void
+addModelMemory(Geometry *geo, ModelMemory *m)
+{
+	Skin *skin = Skin::get(geo);
+	int k = skin && skin->numBones ? 1 : 0;
+	m->models[k]++;
+	InstanceDataHeader *h = (InstanceDataHeader*)geo->instData;
+	if(h && h->platform == PLATFORM_PSP){
+		if(h->nativeBytes){
+			m->readyMade[k]++;
+			m->geBytes[k] += h->nativeBytes;
+		}else
+			m->geBytes[k] += h->totalNumVertex*h->stride + h->totalNumIndex*2;
+		m->geBytes[k] += h->numBatches*sizeof(SkinBatch) + h->numMeshes*sizeof(InstanceData);
+	}else
+		m->waiting[k]++;
+	if(geo->morphTargets && geo->morphTargets[0].vertices){
+		uint32 per = 12;
+		if(geo->morphTargets[0].normals) per += 12;
+		uint32 pc = geo->numVertices*per*geo->numMorphTargets;
+		if(geo->colors) pc += geo->numVertices*4;
+		for(int32 i = 0; i < geo->numTexCoordSets; i++)
+			if(geo->texCoords[i]) pc += geo->numVertices*8;
+		if(geo->triangles) pc += geo->numTriangles*8;
+		m->pcBytes[k] += pc;
+	}
+	MeshHeader *mh = geo->meshHeader;
+	if(mh && mh->numMeshes && mh->getMeshes()[0].indices)
+		m->indexListBytes[k] += mh->totalIndices*sizeof(uint16);
+	if(skin){
+		if(skin->weights)
+			m->weightBytes += geo->numVertices*20;
+		m->boneBytes += skin->numBones*64;
+	}
+}
+
 // a skinned one (pspmodel.h, NativeSkinHead): its batches are what
 // skinInstanceCB would have made
 static Stream*
@@ -2365,6 +2401,7 @@ readNativeSkinned(Stream *stream, Geometry *geo, uint32 length)
 	}
 	stream->read8(header->indexBuffer, h.indexBytes);
 	stream->read8(header->vertexBuffer, h.vertexBytes);
+	header->nativeBytes = h.indexBytes + h.vertexBytes;
 	left -= h.indexBytes + h.vertexBytes;
 	if(left)
 		stream->seek(left);
@@ -2502,6 +2539,7 @@ readNativeData(Stream *stream, int32, void *object, int32, int32)
 		stream->seek(left);
 	sceKernelDcacheWritebackRange(header->indexBuffer, h.numIndices*2);
 	sceKernelDcacheWritebackRange(header->vertexBuffer, h.numVertices*h.stride);
+	header->nativeBytes = h.numIndices*2 + h.numVertices*h.stride;
 	geo->instData = header;
 	if(clipEnabled)
 		buildChunks(header);
