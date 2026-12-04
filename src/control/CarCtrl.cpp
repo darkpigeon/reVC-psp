@@ -133,6 +133,27 @@ CCarCtrl::GenerateRandomCars()
 		GenerateEmergencyServicesCar();
 }
 
+#ifdef PSP
+// The street refill (psp.cpp): cars placed until the traffic (random cars
+// with a driver) is what the density wants, the cap counting only those.
+int
+pspRefillAddCars(int have, int want)
+{
+	int added = 0;
+	for (int i = 0; i < 100 && have + added < want; i++) {
+		int before = CCarCtrl::NumRandomCars;
+		pspRefillCars = have + added;
+		CCarCtrl::GenerateOneRandomCar();
+		if (CCarCtrl::NumRandomCars > before)
+			added += CCarCtrl::NumRandomCars - before;
+	}
+	pspRefillCars = -1;
+	if (added)
+		CTheCarGenerators::GenerateEvenIfPlayerIsCloseCounter = 20;
+	return added;
+}
+#endif
+
 void
 CCarCtrl::GenerateOneRandomCar()
 {
@@ -144,7 +165,13 @@ CCarCtrl::GenerateOneRandomCar()
 	CZoneInfo zone;
 	CTheZones::GetZoneInfoForTimeOfDay(&vecTargetPos, &zone);
 	pPlayer->m_nTrafficMultiplier = pPlayer->m_fRoadDensity * zone.carDensity;
-	if (NumRandomCars >= pPlayer->m_nTrafficMultiplier * CarDensityMultiplier * CIniFile::CarNumberMultiplier
+	if (
+#ifdef PSP
+		(pspRefillCars >= 0 ? pspRefillCars : NumRandomCars)
+#else
+		NumRandomCars
+#endif
+		>= pPlayer->m_nTrafficMultiplier * CarDensityMultiplier * CIniFile::CarNumberMultiplier
 #ifdef PSP
 		* pspTune.carDensity * pspDynDensity
 #endif

@@ -61,7 +61,13 @@ void pspCutsceneDrawDistance(bool on);	// START_CUTSCENE / CLEAR_CUTSCENE
 void pspCutsceneCleared(void);	// CLEAR_CUTSCENE: models let go of unloaded, the emergency reserve taken back if used (psp.cpp)
 void pspScriptReleasedModel(int32 id);	// mark_model_as_no_longer_needed / unload_special_character
 void pspStartAfterRelease(const char *why, bool unloadForReserve = false);
-void pspRefillStreets(const char *why);	// CLEAR_CUTSCENE, leaving an interior: people and traffic all at once when their models are back (psp.cpp)	// SET_AREA_VISIBLE, respawn, loaded save (and CLEAR_CUTSCENE): the same for 5 s
+void pspRefillStreets(const char *why);
+// during that refill: the traffic's count (random cars with a driver, random
+// pedestrians on foot) the caps compare with, instead of the game's counts
+// (which have parked and empty cars, and the script's characters); -1: off
+extern int pspRefillCars, pspRefillPeds;
+int pspRefillAddCars(int have, int want);	// CarCtrl.cpp: up to 100 tries, the cars added
+int pspRefillAddPeds(int have, int want);	// Population.cpp: up to 100 tries, the people added	// CLEAR_CUTSCENE, leaving an interior: people and traffic all at once when their models are back (psp.cpp)	// SET_AREA_VISIBLE, respawn, loaded save (and CLEAR_CUTSCENE): the same for 5 s
 float pspDrawDistanceNow(void);	// the one in use now: cutscene or pspDynDrawDistance
 extern float pspDynLodScale;	// lod scale in use
 extern float pspDynDensity;	// people/traffic multiplier in use (auto quality, 0.6 - 1)

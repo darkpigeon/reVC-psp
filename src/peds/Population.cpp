@@ -459,6 +459,28 @@ CPopulation::GeneratePedsAtStartOfGame()
 	}
 }
 
+#ifdef PSP
+// The street refill (psp.cpp): people placed from 10 m (as at the start of
+// the game) until the random ones on foot are what the density wants, the
+// cap counting only those (the game's count has the script's characters).
+int
+pspRefillAddPeds(int have, int want)
+{
+	int added = 0;
+	for (int i = 0; i < 100 && have + added < want; i++) {
+		int before = CPools::GetPedPool()->GetNoOfUsedSpaces();
+		pspRefillPeds = have + added;
+		CPopulation::AddToPopulation(10.0f, CPopulation::PedCreationDistMultiplier() * (MIN_CREATION_DIST + CREATION_RANGE),
+			10.0f, CPopulation::PedCreationDistMultiplier() * (MIN_CREATION_DIST + CREATION_RANGE));
+		int now = CPools::GetPedPool()->GetNoOfUsedSpaces();
+		if (now > before)
+			added += now - before;
+	}
+	pspRefillPeds = -1;
+	return added;
+}
+#endif
+
 // More speed = wider area to spawn peds
 float
 CPopulation::PedCreationDistMultiplier()
@@ -636,7 +658,11 @@ CPopulation::AddToPopulation(float minDist, float maxDist, float minDistOffScree
 	pspPedsWanted = maxPossiblePedsForArea;
 #endif
 
+#ifdef PSP
+	if ((pspRefillPeds >= 0 ? pspRefillPeds : ms_nTotalPeds) < maxPossiblePedsForArea || addCop) {
+#else
 	if (ms_nTotalPeds < maxPossiblePedsForArea || addCop) {
+#endif
 		int decisionThreshold = CGeneral::GetRandomNumberInRange(0, 1000);
 		if (decisionThreshold < zoneInfo.copPedThreshold || addCop) {
 			pedTypeToAdd = PEDTYPE_COP;

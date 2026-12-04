@@ -2071,17 +2071,15 @@ pspUnloadReleased(int32 id)
 // Streets refilled at once after a cutscene and when leaving an interior,
 // instead of a car or a person now and then, out of sight. Cutscenes unload
 // the area's people and cars (and the yacht's clears the world), so it
-// waits for their models to be back (or 6 s). Then people: the game's own
-// start of game / respawn fill (from 10 m). Cars: the game's fill tries a
-// hundred times in one frame, all with that frame's spawn rule (ahead and
-// far, or to the side), and found no place leaving Ken's office; so for up
-// to 8 s each frame tries 4 more times, until the cars wanted are there.
-// The densities of psp_settings.txt still cap how many.
+// waits for their models to be back (or 6 s). Then, in one go, the traffic
+// is made what the densities of psp_settings.txt want: random cars with a
+// driver and random people on foot. Parked or empty cars and what the
+// script made (the mission's cars and characters, shop clerks, dancers)
+// don't count, as they would in the game's own counts.
+int pspRefillCars = -1, pspRefillPeds = -1;
 static struct {
 	char why[24];
 	uint32 since;	// armed at (0: off)
-	uint32 firedAt;	// the fill started (0: waiting for the models)
-	int peds0, cars0, pedModels, carModels;
 } refill;
 
 void
@@ -2092,7 +2090,6 @@ pspRefillStreets(const char *why)
 	refill.since = CTimer::GetTimeInMillisecondsPauseMode();
 	if(refill.since == 0)
 		refill.since = 1;
-	refill.firedAt = 0;
 }
 
 static int
@@ -2100,6 +2097,33 @@ pspCarsWanted(void)
 {
 	return (int)(CWorld::Players[CWorld::PlayerInFocus].m_nTrafficMultiplier * CCarCtrl::CarDensityMultiplier *
 		CIniFile::CarNumberMultiplier * pspTune.carDensity * pspDynDensity);
+}
+
+// random cars someone drives (not the player)
+static int
+pspTrafficCars(void)
+{
+	int n = 0, size = CPools::GetVehiclePool()->GetSize();
+	for(int i = 0; i < size; i++){
+		CVehicle *v = CPools::GetVehiclePool()->GetSlot(i);
+		if(v && v->VehicleCreatedBy == RANDOM_VEHICLE && v->pDriver && !v->pDriver->IsPlayer() &&
+		   v->GetStatus() != STATUS_WRECKED)
+			n++;
+	}
+	return n;
+}
+
+// random people on foot, alive (the script's ones and drivers aren't)
+static int
+pspTrafficPeds(void)
+{
+	int n = 0, size = CPools::GetPedPool()->GetSize();
+	for(int i = 0; i < size; i++){
+		CPed *p = CPools::GetPedPool()->GetSlot(i);
+		if(p && p->CharCreatedBy == RANDOM_CHAR && !p->IsPlayer() && !p->bInVehicle && !p->DyingOrDead())
+			n++;
+	}
+	return n;
 }
 
 static void
@@ -2110,41 +2134,36 @@ pspRefillStep(void)
 	if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() || CTimer::GetIsPaused())
 		return;
 	uint32 now = CTimer::GetTimeInMillisecondsPauseMode();
-	if(refill.firedAt){
-		// cars: more tries each frame (GenerateOneRandomCar stops at the
-		// density's count by itself), until there are enough or 8 s
-		bool enough = CCarCtrl::NumRandomCars >= pspCarsWanted();
-		if(!enough && now - refill.firedAt < 8000 && CCarCtrl::CountDownToCarsAtStart == 0){
-			for(int i = 0; i < 4; i++)
-				CCarCtrl::GenerateOneRandomCar();
-			return;
-		}
-		if(now - refill.firedAt < 500)
-			return;	// (people: the fill is in the next update)
-		char b[220];
-		snprintf(b, sizeof(b), "TRAFFIC streets refilled after %s (%.1f s for the models: %d people, %d cars; then %.1f s): people %d -> %d of %d, cars %d -> %d of %d\n",
-			refill.why, (refill.firedAt - refill.since)/1000.0f, refill.pedModels, refill.carModels, (now - refill.firedAt)/1000.0f,
-			refill.peds0, (int)CPopulation::ms_nTotalPeds, (int)pspPedsWanted, refill.cars0, (int)CCarCtrl::NumRandomCars, pspCarsWanted());
-		pspLog(b);
-		refill.since = 0;
-		return;
-	}
 	// the area's people (or most of its kinds) and a couple of car models
 	// back, and the streamer not busy with them any more
-	int peds = CStreaming::PspZonePedsInMemory();
-	int cars = CStreaming::ms_numVehiclesLoaded;
-	bool ready = peds >= 3 && cars >= 2 && CStreaming::ms_numModelsRequested < 4;
+	int pedModels = CStreaming::PspZonePedsInMemory();
+	int carModels = CStreaming::ms_numVehiclesLoaded;
+	bool ready = pedModels >= 3 && carModels >= 2 && CStreaming::ms_numModelsRequested < 4;
 	if(!ready && now - refill.since < 6000)
 		return;
-	refill.pedModels = peds;
-	refill.carModels = cars;
-	refill.peds0 = CPopulation::ms_nTotalPeds;
-	refill.cars0 = CCarCtrl::NumRandomCars;
-	if(CPopulation::m_CountDownToPedsAtStart == 0)
-		CPopulation::m_CountDownToPedsAtStart = 1;	// (the next update)
-	if(CCarCtrl::CountDownToCarsAtStart == 0)
-		CCarCtrl::CountDownToCarsAtStart = 1;
-	refill.firedAt = now;
+	float waited = (now - refill.since)/1000.0f;
+	refill.since = 0;
+	int cars = pspTrafficCars(), carsWanted = pspCarsWanted();
+	int peds = pspTrafficPeds(), pedsWanted = (int)pspPedsWanted;
+	int carsAdded = pspRefillAddCars(cars, carsWanted);
+	int pedsAdded = pspRefillAddPeds(peds, pedsWanted);
+	// what isn't counted: the script's cars and characters, parked or empty cars
+	int scriptCars = 0, idleCars = 0, scriptPeds = 0;
+	for(int i = 0; i < CPools::GetVehiclePool()->GetSize(); i++){
+		CVehicle *v = CPools::GetVehiclePool()->GetSlot(i);
+		if(v == nil || v == FindPlayerVehicle()) continue;
+		if(v->VehicleCreatedBy == MISSION_VEHICLE) scriptCars++;
+		else if(v->pDriver == nil) idleCars++;
+	}
+	for(int i = 0; i < CPools::GetPedPool()->GetSize(); i++){
+		CPed *p = CPools::GetPedPool()->GetSlot(i);
+		if(p && !p->IsPlayer() && p->CharCreatedBy != RANDOM_CHAR) scriptPeds++;
+	}
+	char b[256];
+	snprintf(b, sizeof(b), "TRAFFIC streets refilled after %s (%.1f s for the models: %d people, %d cars): driven cars %d + %d of %d wanted, people on foot %d + %d of %d (not counted: %d script cars, %d parked or empty, %d script characters)\n",
+		refill.why, waited, pedModels, carModels, cars, carsAdded, carsWanted, peds, pedsAdded, pedsWanted,
+		scriptCars, idleCars, scriptPeds);
+	pspLog(b);
 }
 
 // End of every frame for 5 s after CLEAR_CUTSCENE (pspCutsceneCleared) or

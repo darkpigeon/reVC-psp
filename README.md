@@ -325,13 +325,13 @@ moves everything together); with `malloc` that's an empty function. The log says
 go of unloaded; still in use (kept): ...; cars, left to the car slots: ...`; after an area change
 it says `after area N`).
 
-After a cutscene ends and when you leave an interior, the
-streets are filled at once, the way the game does after you respawn: as soon as the area's
-people and car models are loaded again (or after 6 s), people appear from 10 m away and the
-traffic is placed in one go (then, for up to 8 s, a few more tries at a car every frame until
-there are enough), instead of one car or person now and then, out of sight. The
-`ped_density` / `car_density` of `psp_settings.txt` still decide how many. The log says how long
-it waited and how many it added (`TRAFFIC streets refilled after ...`).
+After a cutscene ends and when you leave an interior, the streets are filled at once: as soon
+as the area's people and car models are loaded again (or after 6 s), the game places, in one go,
+the traffic the `ped_density` / `car_density` of `psp_settings.txt` want: random cars with a
+driver (placed out of sight, as usual) and random people on foot (from 10 m away), instead of one
+car or person now and then. Only those count: parked or empty cars and whatever the mission
+script made (its cars and characters, shop clerks, dancers) don't fill the quota. The log says
+what it found and added (`TRAFFIC streets refilled after ...`).
 
 Inside interiors (any area but the main map: the Malibu, the mall, shops, clubs), a random
 pedestrian or cop who dies fades away as soon as the death animation ends (about a second) and is
