@@ -153,7 +153,9 @@ if(PSP)
     # memory guard in skel/psp/psp.cpp
     target_link_options(${EXECUTABLE} PRIVATE
         -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=memalign
-        -Wl,--wrap=sinf -Wl,--wrap=cosf -Wl,--wrap=sceKernelCreateThread -Wl,--wrap=sceGeListUpdateStallAddr)
+        -Wl,--wrap=sinf -Wl,--wrap=cosf -Wl,--wrap=sceKernelCreateThread -Wl,--wrap=sceGeListUpdateStallAddr
+        # paths on the disc when started from an ISO (skel/psp/psp.cpp, discPath)
+        -Wl,--wrap=sceIoOpen -Wl,--wrap=sceIoGetstat -Wl,--wrap=sceIoDopen -Wl,--wrap=sceIoChdir)
     if(REVC_PSP_LITE)
         set(PSP_TITLE "GTA Vice City - reVC PSP-1000")
         set(PSP_MEMSIZE 0)

@@ -52,6 +52,8 @@ logf(const char *fmt, int a = 0, int b = 0, int c = 0)
 	pspLog(buf);
 }
 
+extern const char *pspUserPath(const char *name);
+
 static void
 fixPath(char *dst, const char *src, int size)
 {
@@ -1416,13 +1418,13 @@ cSampleManager::Initialise(void)
 		nStreamLength[i] = 0;
 
 	{
-		FILE *f = fopen("autostart.txt", "r");
+		FILE *f = fopen(pspUserPath("autostart.txt"), "r");
 		if(f){
 			char b[96] = { 0 };
 			fread(b, 1, 95, f);
 			fclose(f);
 			if(strstr(b, "audiodump"))
-				dumpFd = sceIoOpen("audio_dump.raw", PSP_O_WRONLY|PSP_O_CREAT|PSP_O_TRUNC, 0777);
+				dumpFd = sceIoOpen(pspUserPath("audio_dump.raw"), PSP_O_WRONLY|PSP_O_CREAT|PSP_O_TRUNC, 0777);
 		}
 	}
 	mixLock = sceKernelCreateSema("mixlock", 0, 1, 1, NULL);

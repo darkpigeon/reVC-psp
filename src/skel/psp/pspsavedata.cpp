@@ -28,6 +28,7 @@
 namespace rw { namespace psp { void utilityDialog(int (*step)(void)); } }
 
 extern void pspLog(const char *str);
+extern const char *pspUserPath(const char *name);	// (psp.cpp: next to EBOOT.PBP, or ms0:/reVC/ from an ISO)
 
 #define SAVE_GAMENAME	"REVC00001"
 #define SAVE_FILENAME	"DATA.BIN"
@@ -36,7 +37,7 @@ extern void pspLog(const char *str);
 // a save is 201,828 bytes (197 KB), 220 KB leaves 23 KB to spare and needs
 // 100 KB less of unbroken memory than the old 320 KB
 #define MAX_SAVE_SIZE	(220*1024)
-#define MIGRATED_MARK	"userfiles/savedata.txt"
+#define MIGRATED_MARK	pspUserPath("userfiles/savedata.txt")
 
 static void
 logf(const char *fmt, int a, int b)
@@ -49,7 +50,7 @@ logf(const char *fmt, int a, int b)
 static void
 localName(char *out, int slot)	// slot 0..7
 {
-	sprintf(out, "userfiles/GTAVCsf%d.b", slot+1);
+	sprintf(out, "%sGTAVCsf%d.b", pspUserPath("userfiles/"), slot+1);
 }
 
 static void
@@ -117,6 +118,52 @@ fileExists(const char *path)
 }
 
 void pspSaveDetail(char *out, int size);	// psp.cpp
+
+// Started from an ISO (psp.cpp, pspSetupPaths): the player's files
+// (psp_settings.txt, reVC_log.txt, userfiles/) live in a save folder of the
+// game's own next to its slots, REVC00001SYS. The savedata utility makes it,
+// so it has a PARAM.SFO and the game's icon: the XMB lists it as the game's
+// "Settings and log" (and can copy or delete it). out: the folder, with a
+// slash at the end. (Nothing is logged here: the log goes into that folder.)
+bool
+pspSysSaveFolder(char *out, int size)
+{
+	static const char *devs[] = { "ms0:", "ef0:" };	// (ef0: a PSP Go's own memory)
+	for(int pass = 0; pass < 2; pass++){
+		for(int i = 0; i < 2; i++){
+			char path[64];
+			snprintf(path, sizeof(path), "%s/PSP/SAVEDATA/" SAVE_GAMENAME "SYS", devs[i]);
+			SceIoStat st;
+			if(sceIoGetstat(path, &st) >= 0 && FIO_S_ISDIR(st.st_mode)){
+				snprintf(out, size, "%s/", path);
+				return true;
+			}
+		}
+		if(pass == 1)
+			break;
+		static SceUtilitySavedataParam p;
+		static char text[256] __attribute__((aligned(64)));
+		int len = snprintf(text, sizeof(text),
+			"GTA: Vice City (reVC) started from an ISO keeps its psp_settings.txt,\r\n"
+			"reVC_log.txt and userfiles (the menu settings) in this folder.\r\n");
+		initParams(&p, PSP_UTILITY_SAVEDATA_AUTOSAVE, 0);
+		strcpy(p.saveName, "SYS");
+		strcpy(p.fileName, "README.TXT");
+		p.dataBuf = text;
+		p.dataBufSize = len;
+		p.dataSize = len;
+		strcpy(p.sfoParam.title, "GTA: Vice City");
+		strcpy(p.sfoParam.savedataTitle, "Settings and log");
+		snprintf(p.sfoParam.detail, sizeof(p.sfoParam.detail),
+			"psp_settings.txt, reVC_log.txt and the menu settings of the game started from an ISO or CSO.");
+		p.sfoParam.parentalLevel = 1;
+		p.icon0FileData.buf = (void*)pspSaveIcon0;
+		p.icon0FileData.bufSize = sizeof(pspSaveIcon0);
+		p.icon0FileData.size = sizeof(pspSaveIcon0);
+		runUtility(&p);
+	}
+	return false;
+}
 
 // save title from the save file: a UTF-16 name at offset 4
 static void
@@ -453,7 +500,7 @@ pspSavedataDelete(int slot)
 void
 pspSavedataSync(void)
 {
-	mkdir("userfiles", 0777);
+	mkdir(pspUserPath("userfiles"), 0777);
 	bool migrated = fileExists(MIGRATED_MARK);
 	void *buf = memalign(64, MAX_SAVE_SIZE);
 	if(buf == NULL)
@@ -529,11 +576,11 @@ bool pspSaveMemWrite(const void *data, unsigned int size) { return false; }
 void
 pspSavedataSync(void)
 {
-	mkdir("userfiles", 0777);
+	mkdir(pspUserPath("userfiles"), 0777);
 	for(int slot = 0; slot < 8; slot++){
 		char in[64], out[64], done[80];
 		sprintf(in, "pc_saves/GTAVCsf%d.b", slot+1);
-		sprintf(out, "userfiles/GTAVCsf%d.b", slot+1);
+		sprintf(out, "%sGTAVCsf%d.b", pspUserPath("userfiles/"), slot+1);
 		FILE *f = fopen(in, "rb");
 		if(f == NULL)
 			continue;
@@ -572,7 +619,7 @@ logf(const char *fmt, int a, int b)
 static void
 localName(char *out, int slot)	// slot 0..7
 {
-	sprintf(out, "userfiles/GTAVCsf%d.b", slot+1);
+	sprintf(out, "%sGTAVCsf%d.b", pspUserPath("userfiles/"), slot+1);
 }
 #endif
 // "Resume game": the slot with the newest save (the date the game wrote into
@@ -610,7 +657,7 @@ pspNewestSaveSlot(void)
 }
 
 // the slot last saved into or loaded from (the game starts with it)
-#define LAST_SLOT_FILE "userfiles/lastslot.txt"
+#define LAST_SLOT_FILE pspUserPath("userfiles/lastslot.txt")
 void
 pspSetLastSlot(int slot)
 {

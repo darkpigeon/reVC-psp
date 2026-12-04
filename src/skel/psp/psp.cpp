@@ -79,6 +79,109 @@ static volatile bool exitRequested;
 int pspLogDirect = 0;	// write every log line at once (debug_tev.txt: testing)
 #endif
 
+// Started from an ISO or CSO (disc0:): the game data is on the disc, in
+// PSP_GAME/USRDIR, which can't be written. The files the game writes or that
+// players edit (psp_settings.txt, reVC_log.txt, userfiles/ with the menu
+// settings and the save being loaded or written, autostart.txt) go to a save
+// folder of the game's own instead, PSP/SAVEDATA/REVC00001SYS next to its
+// save slots (pspsavedata.cpp, pspSysSaveFolder). From the Memory Stick
+// nothing changes: they stay next to EBOOT.PBP.
+bool pspOnDisc;
+static char pspUserDir[64];
+bool pspSysSaveFolder(char *out, int size);	// pspsavedata.cpp
+static bool pspPathsReady;
+
+static void
+pspSetupPaths(void)
+{
+	if(pspPathsReady)
+		return;
+	pspPathsReady = true;
+#ifndef N3DS
+	char cwd[256];
+	if(getcwd(cwd, sizeof(cwd)) == nil)
+		return;
+	if(strncasecmp(cwd, "disc0:", 6) != 0 && strncasecmp(cwd, "umd0:", 5) != 0 && strncasecmp(cwd, "umd:", 4) != 0)
+		return;
+	pspOnDisc = true;
+	// (both: the C library keeps its own current directory, the kernel's is
+	// the one for sceIoOpen with a relative path)
+	chdir("disc0:/PSP_GAME/USRDIR");
+	sceIoChdir("disc0:/PSP_GAME/USRDIR");
+	if(pspSysSaveFolder(pspUserDir, sizeof(pspUserDir)))
+		return;
+	// (the savedata utility couldn't make it: a plain folder, which the XMB
+	// shows as broken data)
+	static const char *dirs[] = { "ms0:/PSP/SAVEDATA/REVC00001SYS", "ef0:/PSP/SAVEDATA/REVC00001SYS" };
+	strcpy(pspUserDir, "ms0:/PSP/SAVEDATA/REVC00001SYS/");
+	for(int i = 0; i < 2; i++){
+		sceIoMkdir(dirs[i], 0777);
+		SceIoStat st;
+		if(sceIoGetstat(dirs[i], &st) >= 0 && FIO_S_ISDIR(st.st_mode)){
+			snprintf(pspUserDir, sizeof(pspUserDir), "%s/", dirs[i]);
+			break;
+		}
+	}
+#endif
+}
+
+// a file of the player's (settings, log, userfiles/...): its path
+const char*
+pspUserPath(const char *name)
+{
+	pspSetupPaths();
+	if(!pspOnDisc)
+		return name;
+	static char buf[4][160];
+	static int next;
+	char *b = buf[next++ & 3];
+	snprintf(b, sizeof(buf[0]), "%s%s", pspUserDir, name);
+	return b;
+}
+
+#ifndef N3DS
+// The game's paths come in any case and with backslashes; the Memory Stick
+// doesn't mind, the disc's file system wants them as the converter wrote
+// them: upper case, with slashes. Only on the disc (a relative path is on
+// it too: the current directory is PSP_GAME/USRDIR, the player's files
+// have absolute paths).
+static const char*
+discPath(const char *path, char *buf, int size)
+{
+	if(!pspOnDisc || path == nil)
+		return path;
+	const char *colon = strchr(path, ':');
+	const char *rest = path;
+	if(colon){
+		int dev = colon - path;
+		if(!((dev == 5 && strncasecmp(path, "disc0", 5) == 0) || (dev == 4 && strncasecmp(path, "umd0", 4) == 0)))
+			return path;
+		rest = colon + 1;
+	}
+	int i = 0;
+	for(const char *p = path; p < rest && i < size-1; p++)
+		buf[i++] = *p;
+	for(const char *p = rest; *p && i < size-1; p++)
+		buf[i++] = *p == '\\' ? '/' : (*p >= 'a' && *p <= 'z') ? *p - 32 : *p;
+	buf[i] = '\0';
+	return buf;
+}
+extern "C" {
+SceUID __real_sceIoOpen(const char *file, int flags, SceMode mode);
+int __real_sceIoGetstat(const char *file, SceIoStat *stat);
+SceUID __real_sceIoDopen(const char *dirname);
+int __real_sceIoChdir(const char *path);
+SceUID __wrap_sceIoOpen(const char *file, int flags, SceMode mode)
+{ char b[256]; return __real_sceIoOpen(discPath(file, b, sizeof(b)), flags, mode); }
+int __wrap_sceIoGetstat(const char *file, SceIoStat *stat)
+{ char b[256]; return __real_sceIoGetstat(discPath(file, b, sizeof(b)), stat); }
+SceUID __wrap_sceIoDopen(const char *dirname)
+{ char b[256]; return __real_sceIoDopen(discPath(dirname, b, sizeof(b))); }
+int __wrap_sceIoChdir(const char *path)
+{ char b[256]; return __real_sceIoChdir(discPath(path, b, sizeof(b))); }
+}
+#endif
+
 // Log file on the memory stick (reVC_log.txt), only while testing
 #ifdef N3DS
 #define LOG_FILE "log.txt"
@@ -111,15 +214,24 @@ pspLogOn(void)
 		struct stat st;
 		pspCrashLog = crashLogSetting();
 		pspLogEveryLine = pspCrashLog >= 2;
-		on = stat("autostart.txt", &st) == 0 || pspCrashLog;
+		on = stat(pspUserPath("autostart.txt"), &st) == 0 || pspCrashLog;
 	}
 	return on;
+}
+
+static const char*
+logPath(void)
+{
+	static char path[64];
+	if(path[0] == '\0')
+		snprintf(path, sizeof(path), "%s", pspUserPath(LOG_FILE));
+	return path;
 }
 
 static SceUID
 openLog(void)
 {
-	SceUID fd = sceIoOpen(LOG_FILE, PSP_O_WRONLY | PSP_O_CREAT | (pspLogStarted ? PSP_O_APPEND : PSP_O_TRUNC), 0777);
+	SceUID fd = sceIoOpen(logPath(), PSP_O_WRONLY | PSP_O_CREAT | (pspLogStarted ? PSP_O_APPEND : PSP_O_TRUNC), 0777);
 	if(fd >= 0)
 		pspLogStarted = true;
 	return fd;
@@ -219,7 +331,7 @@ logWriterMain(SceSize, void*)
 		memcpy(out, pspLogBufPtr, n);
 		*pspLogLenPtr = 0;
 		if(n > 0 && logFd < 0)
-			logFd = sceIoOpen(LOG_FILE, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+			logFd = sceIoOpen(logPath(), PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
 		int fd = logFd;
 		sceKernelSignalSema(pspLogSemaId, 1);
 		// (outside the lock: the game keeps logging into the buffer meanwhile;
@@ -493,7 +605,7 @@ static const char *tuneHelp =
 static int
 crashLogSetting(void)
 {
-	FILE *f = fopen(SETTINGS_FILE, "r");
+	FILE *f = fopen(pspUserPath(SETTINGS_FILE), "r");
 	if(f == nil)
 		return 0;
 	char line[128], key[64];
@@ -515,7 +627,7 @@ pspTimeUs(void)
 void
 pspLoadTune(void)
 {
-	const char *readName = SETTINGS_FILE;
+	const char *readName = pspUserPath(SETTINGS_FILE);
 	bool oldName = false;
 #ifdef N3DS
 	{
@@ -677,7 +789,7 @@ pspLoadTune(void)
 	// new file, or settings added by a newer version missing: (re)write it
 	// with the current values so every setting is listed
 	if(found < 29 || version < SETTINGS_VERSION || limited || oldName){	// (limited: the file shows what's used)
-		f = fopen(SETTINGS_FILE, "w");
+		f = fopen(pspUserPath(SETTINGS_FILE), "w");
 		if(f){
 			fputs(tuneHelp, f);
 			fprintf(f, "draw_distance=%d\nlod_scale=%.2f\nped_density=%.2f\ncar_density=%.2f\n"
@@ -817,7 +929,7 @@ void _psCreateFolder(const char *path)
 const char *_psGetUserFilesFolder()
 {
 	static char szUserFiles[256];
-	strcpy(szUserFiles, "userfiles");
+	snprintf(szUserFiles, sizeof(szUserFiles), "%s", pspUserPath("userfiles"));
 	_psCreateFolder(szUserFiles);
 	return szUserFiles;
 }
@@ -1368,8 +1480,13 @@ static void
 startCrashCatcher(void)
 {
 	char cwd[160], path[200], crash[200];
-	if(getcwd(cwd, sizeof(cwd)) == nil)
+	if(pspOnDisc)
+		snprintf(cwd, sizeof(cwd), "%s", pspUserPath(""));	// (ends with a slash)
+	else if(getcwd(cwd, sizeof(cwd)) == nil)
 		return;
+	int cl = strlen(cwd);
+	if(cl > 0 && cwd[cl-1] == '/')
+		cwd[cl-1] = '\0';
 	snprintf(path, sizeof(path), "%s/revccrash.prx", cwd);
 	snprintf(crash, sizeof(crash), "%s/reVC_crash.txt", cwd);
 	{
@@ -2448,7 +2565,7 @@ static void
 loadKeyScript(void)
 {
 	keyScriptN = 0;
-	FILE *f = fopen("autostart.txt", "r");
+	FILE *f = fopen(pspUserPath("autostart.txt"), "r");
 	if(f == nil) return;
 	char t[512] = { 0 };
 	fread(t, 1, 511, f);
@@ -2552,7 +2669,7 @@ pspTestShots(void)
 		rw::Image *img = rw::psp::grabFrameBuffer();
 		char name[32];
 		sprintf(name, "keyshot%d.ppm", keyShotNum++);
-		FILE *f = fopen(name, "wb");
+		FILE *f = fopen(pspUserPath(name), "wb");
 		if(f){
 			fprintf(f, "P6\n%d %d\n255\n", img->width, img->height);
 			for(int y = 0; y < img->height; y++)
@@ -2568,7 +2685,7 @@ pspTestShots(void)
 	static int shotStart = -2, cutFrames;
 	if(shotStart == -2){
 		shotStart = -1;
-		FILE *f = fopen("autostart.txt", "r");
+		FILE *f = fopen(pspUserPath("autostart.txt"), "r");
 		if(f){
 			char t[64] = { 0 };
 			fread(t, 1, 63, f);
@@ -2584,7 +2701,7 @@ pspTestShots(void)
 			rw::Image *img = rw::psp::grabFrameBuffer();
 			char name[32];
 			sprintf(name, "shot%d.ppm", cutFrames - shotStart);
-			FILE *f = fopen(name, "wb");
+			FILE *f = fopen(pspUserPath(name), "wb");
 			for(int oi = 0; oi < 3; oi++){
 				CCutsceneObject *o = CCutsceneMgr::GetCutsceneObject(oi);
 				if(o == nil || o->m_rwObject == nil || RwObjectGetType(o->m_rwObject) != rpCLUMP) continue;
@@ -2637,7 +2754,7 @@ pspMotionBlurFrame(void)
 		static int blurTest = -1;
 		if(blurTest < 0){
 			blurTest = 0;
-			FILE *f = fopen("autostart.txt", "r");
+			FILE *f = fopen(pspUserPath("autostart.txt"), "r");
 			if(f){
 				char t[128] = { 0 };
 				fread(t, 1, 127, f);
@@ -3312,7 +3429,7 @@ void CapturePad(RwInt32 padID)
 		static int cheatTest = -1;
 		if(cheatTest < 0){
 			cheatTest = 0;
-			FILE *f = fopen("autostart.txt", "r");
+			FILE *f = fopen(pspUserPath("autostart.txt"), "r");
 			if(f){
 				char t[64] = { 0 };
 				fread(t, 1, 63, f);
@@ -3342,7 +3459,7 @@ void CapturePad(RwInt32 padID)
 		static int menuTest = -1;
 		if(menuTest < 0){
 			menuTest = 0;
-			FILE *f = fopen("autostart.txt", "r");
+			FILE *f = fopen(pspUserPath("autostart.txt"), "r");
 			if(f){
 				char t[64] = { 0 };
 				fread(t, 1, 63, f);
@@ -3538,7 +3655,7 @@ void CapturePad(RwInt32 padID)
 	static int testGpsMission, testGpsDone;
 	if(testWalk < 0){
 		testWalk = 0;
-		FILE *f = fopen("autostart.txt", "r");
+		FILE *f = fopen(pspUserPath("autostart.txt"), "r");
 		if(f){
 			char buf[64] = { 0 };
 			fread(buf, 1, 63, f);
@@ -3594,7 +3711,7 @@ void CapturePad(RwInt32 padID)
 		static int missionNum = -2, frames, missionAt = 300;
 		if(missionNum == -2){
 			missionNum = -1;
-			FILE *f = fopen("autostart.txt", "r");
+			FILE *f = fopen(pspUserPath("autostart.txt"), "r");
 			if(f){
 				char b[64] = { 0 };
 				fread(b, 1, 63, f);
@@ -3830,7 +3947,7 @@ void CapturePad(RwInt32 padID)
 		static char cutName[16];
 		if(state == -1){
 			state = 0;
-			FILE *f = fopen("autostart.txt", "r");
+			FILE *f = fopen(pspUserPath("autostart.txt"), "r");
 			if(f){
 				char b[128] = { 0 };
 				fread(b, 1, 127, f);
@@ -3868,7 +3985,7 @@ void CapturePad(RwInt32 padID)
 		static uint32 t;
 		if(state == -1){
 			state = 0;
-			FILE *f = fopen("autostart.txt", "r");
+			FILE *f = fopen(pspUserPath("autostart.txt"), "r");
 			if(f){
 				char b[128] = { 0 };
 				fread(b, 1, 127, f);
@@ -4135,11 +4252,17 @@ checkGameFiles(void)
 	if(n == 0)
 		return;
 	char msg[512];
-	snprintf(msg, sizeof(msg),
-		"Game files are missing from this folder:%s%s\n\n"
-		"Copy the data, anim, TEXT and models folders of GTA Vice City "
-		"(and the pspconv output) next to EBOOT.PBP.",
-		missing, n > 6 ? "\n  ..." : "");
+	if(pspOnDisc)
+		snprintf(msg, sizeof(msg),
+			"Game files are missing from the ISO:%s%s\n\n"
+			"Make the ISO again with VCPSPConverter.",
+			missing, n > 6 ? "\n  ..." : "");
+	else
+		snprintf(msg, sizeof(msg),
+			"Game files are missing from this folder:%s%s\n\n"
+			"Copy the data, anim, TEXT and models folders of GTA Vice City "
+			"(and the pspconv output) next to EBOOT.PBP.",
+			missing, n > 6 ? "\n  ..." : "");
 	showErrorAndExit(msg);
 }
 
@@ -4219,6 +4342,7 @@ main(int argc, char *argv[])
 	RwV2d pos;
 	RwInt32 i;
 	pspMainThread = sceKernelGetThreadId();
+	pspSetupPaths();	// (from an ISO: the data on the disc, the player's files on ms0:)
 
 #ifdef N3DS
 	extern void n3dsStartup(void);
@@ -4250,6 +4374,10 @@ main(int argc, char *argv[])
 		snprintf(b, sizeof(b), "reVC PSP start: largest heap block %d KB, kernel free %d KB\n",
 			kb, (int)(sceKernelTotalFreeMemSize()/1024));
 		pspLog(b);
+		if(pspOnDisc){
+			snprintf(b, sizeof(b), "started from an ISO: game data on disc0:/PSP_GAME/USRDIR, settings and log in %s\n", pspUserPath(""));
+			pspLog(b);
+		}
 	}
 	pspLoadTune();
 	setupCallbacks();
@@ -4264,12 +4392,22 @@ main(int argc, char *argv[])
 	// loading runs out of memory and the PSP crashes. Say so instead.
 	if(pspHeapTotalKB > 0 && pspHeapTotalKB < 30*1024){
 		char msg[400];
-		snprintf(msg, sizeof(msg),
-			"Only %d MB of memory is free for the game (it needs about 40 MB).\n\n"
-			"The PSP's extra memory is turned off: in your CFW settings turn on "
-			"\"Extra RAM\" (or \"Force extra memory\") for homebrew, restart the PSP "
-			"and start the game again.\n\n"
-			"A PSP-1000 needs the PSP-1000 version of the game.", pspHeapTotalKB/1024);
+		if(pspOnDisc)
+			// (the CFW gives the extra memory to an ISO only when told to)
+			snprintf(msg, sizeof(msg),
+				"Only %d MB of memory is free for the game (it needs about 40 MB).\n\n"
+				"Games started from an ISO only get the PSP's extra memory when the CFW "
+				"forces it: in your CFW settings turn on \"Use Extra Memory\" (ARK) or "
+				"\"Force high memory layout\" (PRO) for games, restart the PSP "
+				"and start the game again.\n\n"
+				"A PSP-1000 needs the PSP-1000 version of the game.", pspHeapTotalKB/1024);
+		else
+			snprintf(msg, sizeof(msg),
+				"Only %d MB of memory is free for the game (it needs about 40 MB).\n\n"
+				"The PSP's extra memory is turned off: in your CFW settings turn on "
+				"\"Extra RAM\" (or \"Force extra memory\") for homebrew, restart the PSP "
+				"and start the game again.\n\n"
+				"A PSP-1000 needs the PSP-1000 version of the game.", pspHeapTotalKB/1024);
 		showErrorAndExit(msg);
 	}
 #endif
@@ -4436,7 +4574,7 @@ main(int argc, char *argv[])
 				case GS_INIT_FRONTEND:
 				{
 					// testing aid: skip the menu when autostart.txt exists
-					FILE *f = fopen("autostart.txt", "r");
+					FILE *f = fopen(pspUserPath("autostart.txt"), "r");
 					if(f){
 						// "load N" (optionally followed by "walk") loads save slot N
 						char buf[32] = { 0 };

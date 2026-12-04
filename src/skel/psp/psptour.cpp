@@ -24,6 +24,7 @@
 #include "CarCtrl.h"
 #include "Renderer.h"
 #include "psptune.h"
+extern const char *pspUserPath(const char *name);
 #include "TxdStore.h"
 #include "ModelInfo.h"
 #include "rwcore.h"
@@ -38,13 +39,13 @@ static void
 readTour(void)
 {
 	numStops = 0;
-	FILE *f = fopen("autostart.txt", "r");
+	FILE *f = fopen(pspUserPath("autostart.txt"), "r");
 	if(f == nil) return;
 	char buf[128] = { 0 };
 	fread(buf, 1, 127, f);
 	fclose(f);
 	if(strstr(buf, "tour") == nil) return;
-	f = fopen("tour.txt", "r");
+	f = fopen(pspUserPath("tour.txt"), "r");
 	if(f == nil){ debug("TOUR no tour.txt\n"); return; }
 	char line[128];
 	while(numStops < 64 && fgets(line, sizeof(line), f)){
@@ -137,7 +138,7 @@ pspTourShot(void)
 	if(stops[cur].flick){
 		sprintf(name, "tour%02d_%d.ppm", cur, flickFrame);
 		if(++flickFrame < 4){
-			FILE *f = fopen(name, "wb");
+			FILE *f = fopen(pspUserPath(name), "wb");
 			if(f && img){
 				fprintf(f, "P6\n%d %d\n255\n", img->width, img->height);
 				for(int y = 0; y < img->height; y++)
@@ -152,7 +153,7 @@ pspTourShot(void)
 	}
 	shotPending = 0;
 	sprintf(name, "tour%02d.ppm", cur);
-	FILE *f = fopen(name, "wb");
+	FILE *f = fopen(pspUserPath(name), "wb");
 	if(f && img){
 		fprintf(f, "P6\n%d %d\n255\n", img->width, img->height);
 		for(int y = 0; y < img->height; y++)
