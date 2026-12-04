@@ -20,6 +20,7 @@
 #include "General.h"
 #include "GenericGameStorage.h"
 #include "Script.h"
+#include "CutsceneMgr.h"
 #include "Camera.h"
 #include "ControllerConfig.h"
 #include "Vehicle.h"
@@ -5788,7 +5789,18 @@ CMenuManager::ProcessFileActions()
 void
 CMenuManager::SwitchMenuOnAndOff()
 {
+#ifdef CUTSCENE_PAUSE_MENU
+	// VC keeps the menu shut while the camera is widescreen (cutscenes and
+	// the scripts' widescreen scenes, from SWITCH_WIDESCREEN on); GTA III
+	// doesn't. The game stops in the menu as anywhere else: the cutscene's
+	// clock goes with the game's (CTimer: no time step while paused), the
+	// cutscene's music and speech pause with it (cMusicManager::Service),
+	// the scripts' speech already did. Not while the intro plays (Start
+	// skips it) or the frames a cutscene starts in (its music starting).
+	if (!TheCamera.m_WideScreenOn || (!CGame::playingIntro && CCutsceneMgr::ms_cutsceneLoadStatus == 0)) {
+#else
 	if (!TheCamera.m_WideScreenOn) {
+#endif
 
 		// Reminder: You need REGISTER_START_BUTTON defined to make it work.
 		if ((CPad::GetPad(0)->GetStartJustDown() || CPad::GetPad(0)->GetEscapeJustDown())

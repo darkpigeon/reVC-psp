@@ -449,7 +449,15 @@ cMusicManager::Service()
 		{
 		case MUSICMODE_FRONTEND: ServiceFrontEndMode(); break;
 		case MUSICMODE_GAME: ServiceGameMode(); break;
-		case MUSICMODE_CUTSCENE: SampleManager.SetStreamedVolumeAndPan(MAX_VOLUME, SURROUND_PAN(63, 30), TRUE); break;
+		case MUSICMODE_CUTSCENE:
+#ifdef CUTSCENE_PAUSE_MENU
+			// the pause menu in a cutscene (Frontend.cpp): its music and
+			// speech stop with the picture and go on with it
+			if (AudioManager.m_bIsPaused != AudioManager.m_bWasPaused)
+				SampleManager.PauseStream(AudioManager.m_bIsPaused, 0);
+#endif
+			SampleManager.SetStreamedVolumeAndPan(MAX_VOLUME, SURROUND_PAN(63, 30), TRUE);
+			break;
 		}
 	}
 }

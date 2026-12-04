@@ -402,6 +402,7 @@ enum Config {
 #	define TRIANGLE_BACK_BUTTON
 //#	define CIRCLE_BACK_BUTTON
 #define LEGACY_MENU_OPTIONS			// i.e. frame sync(vsync)
+#define CUTSCENE_PAUSE_MENU			// the pause menu opens in cutscenes and widescreen scenes too, as in GTA III (their music and speech pause with them)
 #define MUCH_SHORTER_OUTRO_SCREEN
 // #define XBOX_MESSAGE_SCREEN			// Blue background, no "saved successfully press OK" screen etc.
 #define CUSTOM_FRONTEND_OPTIONS

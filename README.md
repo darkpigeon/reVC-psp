@@ -176,7 +176,7 @@ with every button, and the game's help texts name the PSP buttons.
 | D-pad up | - | Sub-mission (taxi, vigilante...) |
 | D-pad down | Crouch | Horn / siren |
 | Select | Camera mode | Camera mode |
-| Start | Pause menu | Pause menu |
+| Start | Pause menu (in cutscenes too, as in GTA III) | Pause menu |
 
 In the menus the d-pad moves, Cross selects, Triangle goes back (on the pause menu: back to
 the game). HOME quits.
