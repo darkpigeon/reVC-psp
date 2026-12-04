@@ -283,8 +283,10 @@ window) and `pspconv.cpp` (the command line).
 
 The PSP code is mostly in `src/skel/psp` (platform, input, saves, cheat menu, GPS),
 `src/audio/sampman_psp.cpp` (sound) and `vendor/librw/src/psp` (graphics). The tuning limits
-are in `src/core/config.h`, section "Sony PSP". The XMB pictures are `res/psp/ICON0.PNG` and
-`res/psp/PIC1.PNG` (you can put your own there).
+are in `src/core/config.h`, section "Sony PSP". The XMB's icon, animated icon, background and
+music are in `res/psp-art` (`ICON0.PNG` 144x80, `ICON1.PMF`, `PIC1.PNG` 480x272, `SND0.AT3`);
+without that folder the build uses the plain pictures in `res/psp`. The converter's ISO/CSO
+output copies all of them from the EBOOT into `PSP_GAME`.
 
 ### Host tests (PC, no game files)
 

@@ -56,7 +56,8 @@ def pbp_parts(path):
 
 def make_pbp(path):
     s = sfo([('CATEGORY', 'MG'), ('MEMSIZE', 1), ('TITLE', 'GTA: Vice City')])
-    parts = [s, b'\x89PNG icon0' * 10, b'', b'', b'\x89PNG pic1' * 50, b'', b'\x7fELF' + bytes(range(256)) * 300, b'']
+    parts = [s, b'\x89PNG icon0' * 10, b'PSMF0014 icon1' * 40, b'', b'\x89PNG pic1' * 50, b'RIFF snd0' * 70,
+             b'\x7fELF' + bytes(range(256)) * 300, b'']
     off, offs = 40, []
     for p in parts:
         offs.append(off); off += len(p)
@@ -153,8 +154,9 @@ def check_iso(img, folder, pbp):
             rel = os.path.relpath(os.path.join(dp, f), folder).replace(os.sep, '/')
             want['PSP_GAME/USRDIR/' + rel.upper()] = open(os.path.join(dp, f), 'rb').read()
     want['UMD_DATA.BIN'] = b'REVC-00001|0000000000000001|0001|G'
-    want['PSP_GAME/ICON0.PNG'] = parts[1]
-    want['PSP_GAME/PIC1.PNG'] = parts[4]
+    for i, name in ((1, 'ICON0.PNG'), (2, 'ICON1.PMF'), (3, 'PIC0.PNG'), (4, 'PIC1.PNG'), (5, 'SND0.AT3')):
+        if parts[i]:    # (the XMB's: what the EBOOT has)
+            want['PSP_GAME/' + name] = parts[i]
     want['PSP_GAME/SYSDIR/EBOOT.BIN'] = parts[6]
     got_sfo = files.pop('PSP_GAME/PARAM.SFO', None)
     expect(got_sfo is not None, 'no PSP_GAME/PARAM.SFO')

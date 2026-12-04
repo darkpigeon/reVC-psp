@@ -53,7 +53,10 @@ readPbp(const std::string &path, Pbp &pbp, std::string &error)
 	auto part = [&](int i) { return std::vector<uint8_t>(d.begin() + off[i], d.begin() + off[i+1]); };
 	pbp.sfo = part(0);
 	pbp.icon0 = part(1);
+	pbp.icon1 = part(2);
+	pbp.pic0 = part(3);
 	pbp.pic1 = part(4);
+	pbp.snd0 = part(5);
 	pbp.program = part(6);
 	if(pbp.program.size() < 4){ error = path + " has no program in it"; return false; }
 	if(!sfoValue(pbp.sfo, "TITLE", &pbp.title, nullptr)) pbp.title = "GTA: Vice City";

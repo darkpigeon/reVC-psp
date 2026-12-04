@@ -488,8 +488,12 @@ makeImage(Job &job, const iso::Pbp &pbp)
 	static const char umdData[] = "REVC-00001|0000000000000001|0001|G";	// (the game's ID: the savedata's REVC00001)
 	bytes("UMD_DATA.BIN", std::vector<uint8_t>(umdData, umdData + sizeof(umdData) - 1));
 	bytes("PSP_GAME/PARAM.SFO", iso::umdSfo(pbp, "REVC00001"));
+	// the XMB's: the icon, the animated one, the pictures, the music
 	if(!pbp.icon0.empty()) bytes("PSP_GAME/ICON0.PNG", pbp.icon0);
+	if(!pbp.icon1.empty()) bytes("PSP_GAME/ICON1.PMF", pbp.icon1);
+	if(!pbp.pic0.empty()) bytes("PSP_GAME/PIC0.PNG", pbp.pic0);
 	if(!pbp.pic1.empty()) bytes("PSP_GAME/PIC1.PNG", pbp.pic1);
+	if(!pbp.snd0.empty()) bytes("PSP_GAME/SND0.AT3", pbp.snd0);
 	bytes("PSP_GAME/SYSDIR/EBOOT.BIN", pbp.program);
 
 	struct L : iso::Listener {

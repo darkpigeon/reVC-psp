@@ -19,7 +19,7 @@ namespace iso {
 
 // the parts of an EBOOT.PBP that go into the image
 struct Pbp {
-	std::vector<uint8_t> sfo, icon0, pic1, program;
+	std::vector<uint8_t> sfo, icon0, icon1, pic0, pic1, snd0, program;	// (icon1: the animated icon, snd0: the music)
 	std::string title;
 	bool memsize = false;	// MEMSIZE 1: wants the PSP-2000's extra memory
 };
