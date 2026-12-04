@@ -217,7 +217,7 @@ delete it to get the defaults back) and restart the game.
 | `auto_quality` | 1 | Holds the frame rate: when frames get slow, detail switches to low models sooner, then the draw distance comes in, then people and cars are thinned out (never below 80%). 0 = fixed settings. |
 | `lod_scale` | 0.60 | How far detailed models are kept before the low detail ones. |
 | `ped_density` | 1.00 | Amount of people (0 - 2, 1 = like the PC game). |
-| `car_density` | 0.90 | Amount of traffic (0 - 2). |
+| `car_density` | 0.90 | Amount of traffic (0 - 2). Police cars chasing you (2 stars and up) don't count against it. |
 | `shadows` | 1 | 0 off, 1 player and cars, 2 everything. |
 | `particles` | 0 | 0 half the smoke and sparks, 1 all. |
 | `detail_water` | 0 | 1 = the PC's wavy water near the camera. |

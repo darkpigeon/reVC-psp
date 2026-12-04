@@ -165,7 +165,22 @@ CCarCtrl::GenerateOneRandomCar()
 	CZoneInfo zone;
 	CTheZones::GetZoneInfoForTimeOfDay(&vecTargetPos, &zone);
 	pPlayer->m_nTrafficMultiplier = pPlayer->m_fRoadDensity * zone.carDensity;
+#ifdef PSP
+	// Police cars after a wanted player count in the traffic's quota, checked
+	// first: with a low car_density (0.35: about 2 cars) the ordinary traffic
+	// filled it and hardly any police car came. When one is due (the same
+	// test as below), the quota doesn't stop it: the wanted level's own
+	// limit (2-3 police cars) and the total car limit still do.
+	CWanted *pW = pPlayer->m_pPed->m_pWanted;
+	bool policeDue = pW->GetWantedLevel() > 1 && NumLawEnforcerCars < pW->m_MaximumLawEnforcerVehicles &&
+		pW->m_CurrentCops < pW->m_MaxCops && !CGame::IsInInterior() && (
+			pW->GetWantedLevel() > 3 ||
+			pW->GetWantedLevel() > 2 && CTimer::GetTimeInMilliseconds() > LastTimeLawEnforcerCreated + 5000 ||
+			pW->GetWantedLevel() > 1 && CTimer::GetTimeInMilliseconds() > LastTimeLawEnforcerCreated + 8000);
+	if (!policeDue &&
+#else
 	if (
+#endif
 #ifdef PSP
 		(pspRefillCars >= 0 ? pspRefillCars : NumRandomCars)
 #else
