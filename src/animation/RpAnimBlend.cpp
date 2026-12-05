@@ -442,6 +442,21 @@ RpAnimBlendNodeUpdateKeyframes(AnimBlendFrameData *frames, AnimBlendFrameUpdateD
 	}
 }
 
+#ifdef PSP
+// the animation is one of the animation block's (an IFP's, by its name in
+// the game's list, e.g. "strip"), loaded now or not (the block keeps where
+// its animations are when it's unloaded)
+static bool
+PspFromAnimBlock(CAnimBlendHierarchy *hier, const char *block)
+{
+	CAnimBlock *b = CAnimManager::GetAnimationBlock(block);
+	if(b == nil || b->numAnims <= 0)
+		return false;
+	int32 i = hier - CAnimManager::GetAnimation(0);
+	return i >= b->firstIndex && i < b->firstIndex + b->numAnims;
+}
+#endif
+
 // TODO:
 // CAnimBlendClumpData::LoadFramesIntoSPR
 // CAnimBlendClumpData::ForAllFramesInSPR
@@ -478,8 +493,32 @@ RpAnimBlendClumpUpdateAnimations(RpClump *clump, float timeDelta, bool doRender,
 					totalBlend += assoc->blendAmount;
 				}else
 					updateData.foobar = 1;
-			}else
+			}else{
+#ifdef PSP
+				// Its animation block was unloaded while it was still on
+				// this clump: the scripts of the Malibu's dancers (strip.ifp)
+				// and of the Riot mission (riot.ifp) remove their block while
+				// a character still has one of its animations (the Malibu's
+				// strip_B after the player died there). It was skipped
+				// forever and this was logged every frame (with the log
+				// writing every line, ~20 ms a frame). For those two it now
+				// fades out and is deleted the game's normal way
+				// (finish/delete callbacks called), logged 3 times.
+				if(PspFromAnimBlock(assoc->hierarchy, "strip") || PspFromAnimBlock(assoc->hierarchy, "riot")){
+					static int told;
+					if(told < 3){
+						told++;
+						debug("anim %s is not loaded, removed%s\n", assoc->hierarchy->name, told == 3 ? " (not logged again)" : "");
+					}
+					assoc->flags |= ASSOC_DELETEFADEDOUT;
+					if(assoc->blendDelta >= 0.0f)
+						assoc->blendDelta = -4.0f;
+				}else
+					debug("anim %s is not loaded\n", assoc->hierarchy->name);
+#else
 				debug("anim %s is not loaded\n", assoc->hierarchy->name);
+#endif
+			}
 		}
 	}
 
