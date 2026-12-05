@@ -2658,19 +2658,21 @@ CPed::ClearInvestigateEvent(void)
 // one just goes, as in VC
 static bool pspHeadFlies;
 
-// the attacker is swinging with knife.ifp's WEAPON_knife_1 or WEAPON_knife_2
-// (the knife group's ANIM_MELEE_ATTACK / ANIM_MELEE_ATTACK_2ND): the only
-// swings a katana or machete cuts parts off with
+// the attacker is swinging with knife.ifp's WEAPON_knife_1 or WEAPON_knife_2:
+// ANIM_ATTACK_1 / ANIM_ATTACK_2 (205, 206) of the knife group (ASSOCGRP_KNIFE,
+// 9; every weapon group has its own ANIM_ATTACK_1/2): the only swings a
+// katana or machete cuts parts off with
 static bool
 PspKnifeSwing(CEntity *attacker)
 {
 	if (attacker == nil || !attacker->IsPed() || ((CPed*)attacker)->GetClump() == nil)
 		return false;
-	for (CAnimBlendAssociation *a = RpAnimBlendClumpGetFirstAssociation(((CPed*)attacker)->GetClump()); a; a = RpAnimBlendGetNextAssociation(a))
-		if (a->hierarchy && a->blendAmount > 0.0f &&
-		    (!CGeneral::faststricmp(a->hierarchy->name, "WEAPON_knife_1") || !CGeneral::faststricmp(a->hierarchy->name, "WEAPON_knife_2")))
-			return true;
-	return false;
+	RpClump *clump = ((CPed*)attacker)->GetClump();
+	CAnimBlendAssociation *a = RpAnimBlendClumpGetAssociation(clump, ANIM_ATTACK_1);
+	if (a && a->groupId == ASSOCGRP_KNIFE && a->blendAmount > 0.0f)
+		return true;
+	a = RpAnimBlendClumpGetAssociation(clump, ANIM_ATTACK_2);
+	return a && a->groupId == ASSOCGRP_KNIFE && a->blendAmount > 0.0f;
 }
 
 // A chainsaw keeps cutting a character while it's dying (its death
