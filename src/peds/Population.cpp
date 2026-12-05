@@ -121,18 +121,21 @@ CPopulation::RemovePed(CPed *ent)
 #ifdef PSP
 extern void pspLog(const char *str);
 
-// At most dead_body_limit dead characters (psp_settings.txt, 12) lie around:
-// past that, random characters' bodies go (off screen first, then the ones
-// dead longest) until the count is back to the limit. Characters made by
-// the scripts (shop clerks, dancers, mission characters) count but are left
-// for the scripts to remove: with more of them dead than the limit, every
-// random body goes as soon as it lies dead. Characters still dying, in a
-// vehicle, fading out (interiors) or the player aren't touched. Every frame,
-// outside the world's processing (psp.cpp).
+// At most dead_body_limit dead characters (psp_settings.txt, 12) lie around
+// on the main map: past that, random characters' bodies fade out the
+// original way (bFadeOut: ManagePopulation removes them when faded; off
+// screen first, then the ones dead longest) until the count is back to the
+// limit. Characters made by the scripts (shop clerks, dancers, mission
+// characters) count but are left for the scripts to remove: with more of
+// them dead than the limit, every random body fades as soon as it lies
+// dead. Characters still dying, in a vehicle, already fading or the player
+// aren't touched. Not in interiors (random bodies fade there anyway,
+// INTERIOR_DEAD_PEDS_FADE). Every frame, outside the world's processing
+// (psp.cpp).
 void
 pspLimitDeadBodies(void)
 {
-	if (pspDeadBodyLimit <= 0)
+	if (pspDeadBodyLimit <= 0 || CGame::currArea != AREA_MAIN_MAP)
 		return;
 	CPed *player = FindPlayerPed();
 	int poolSize = CPools::GetPedPool()->GetSize();
@@ -162,11 +165,11 @@ pspLimitDeadBodies(void)
 		if (told < 3) {
 			told++;
 			char b[120];
-			snprintf(b, sizeof(b), "BODIES %d dead, over dead_body_limit %d: a random one removed%s\n",
+			snprintf(b, sizeof(b), "BODIES %d dead, over dead_body_limit %d: a random one fades out%s\n",
 				dead, pspDeadBodyLimit, told == 3 ? " (not logged again)" : "");
 			pspLog(b);
 		}
-		CPopulation::RemovePed(pick);
+		pick->bFadeOut = true;	// (no longer counted)
 		dead--;
 	}
 }
@@ -1234,7 +1237,12 @@ CPopulation::ManagePopulation(void)
 
 		if (ped && !ped->IsPlayer() && ped->CanBeDeleted() && !ped->bInVehicle) {
 			uint32 timeSinceDeath = CTimer::GetTimeInMilliseconds() - ped->m_bloodyFootprintCountOrDeathTime;
+#ifdef PSP
+			// random bodies fade after 20 s (30 in VC; 15 in a rampage as there)
+			if (ped->m_nPedState == PED_DEAD && (timeSinceDeath > 20000 || CDarkel::FrenzyOnGoing() && timeSinceDeath > 15000))
+#else
 			if (ped->m_nPedState == PED_DEAD && (timeSinceDeath > 30000 || CDarkel::FrenzyOnGoing() && timeSinceDeath > 15000))
+#endif
 				ped->bFadeOut = true;
 
 			if (ped->bFadeOut && CVisibilityPlugins::GetClumpAlpha(ped->GetClump()) == 0) {
