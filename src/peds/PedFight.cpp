@@ -2761,7 +2761,7 @@ pspBladeFollowStep(void)
 		if (CTimer::GetTimeInMilliseconds() - f->start < 350)
 			continue;
 		CPed *victim = f->victim;
-		bool cut = f->bestPiece >= 0 && f->bestDist < 0.15f;
+		bool cut = f->bestPiece >= 0 && f->bestDist < 0.15f && victim->DyingOrDead();	// (never on a living one)
 		if (told < 20) {
 			told++;
 			static const char *names[] = { "torso", "stomach", "left arm", "right arm", "left leg", "right leg", "head" };
@@ -2957,8 +2957,11 @@ CPed::InflictDamage(CEntity *damagedBy, eWeaponType method, float damage, ePedPi
 				// katana and machete only in a WEAPON_knife_1 / _2 swing.
 				// (the katana and machete: what the blade reaches in the rest of
 				// the swing, PspStartBladeFollow; the death animation as usual)
+				// (this part of InflictDamage runs for every hit, not only a
+				// killing one: only when this hit kills, health and armour
+				// as further down, or the cut would come on a living one)
 				if ((method == WEAPONTYPE_MACHETE || method == WEAPONTYPE_KATANA) && !IsPlayer() && !bNoCriticalHits &&
-				    CGame::nastyGame && PspKnifeSwing(damagedBy)) {
+				    CGame::nastyGame && 1.0f + healthImpact > m_fArmour + m_fHealth && PspKnifeSwing(damagedBy)) {
 					int chance = damagedBy == FindPlayerPed() ? 3 : 10;
 					if (CGeneral::GetRandomNumber() % chance == 0)
 						PspStartBladeFollow(this, (CPed*)damagedBy, method, direction);
