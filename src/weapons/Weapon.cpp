@@ -36,6 +36,11 @@
 #include "Sprite.h"
 #include "Pickups.h"
 #include "SaveBuf.h"
+#ifdef PSP
+#include "PedModelInfo.h"
+#include "RwHelper.h"
+extern void pspLog(const char *str);
+#endif
 
 float fReloadAnimSampleFraction[5] = {  0.5f,  0.7f,  0.75f,  0.75f,  0.7f };
 float fSeaSparrowAimingAngle = 10.0f;
@@ -482,6 +487,85 @@ CWeapon::FireFromCar(CVehicle *shooter, bool left, bool right)
 	return true;
 }
 
+#ifdef PSP
+static CVector
+PspXform(const RwMatrix *m, float x, float y, float z)
+{
+	return CVector(m->right.x*x + m->up.x*y + m->at.x*z + m->pos.x,
+	               m->right.y*x + m->up.y*y + m->at.y*z + m->pos.y,
+	               m->right.z*x + m->up.z*y + m->at.z*z + m->pos.z);
+}
+
+static float
+PspDistToSegment(const CVector &p, const CVector &a, const CVector &b)
+{
+	CVector d = b - a;
+	float len2 = d.MagnitudeSqr();
+	float t = len2 > 0.0f ? DotProduct(p - a, d) / len2 : 0.0f;
+	t = Clamp(t, 0.0f, 1.0f);
+	return (a + d*t - p).Magnitude();
+}
+
+// Which part of the victim a blade (machete, katana, chainsaw) reached:
+// the blade as a line from the attacker's right hand along the weapon (the
+// weapons point along the hand's z: the katana's ends are the game's own,
+// its motion blur in SpecialFX.cpp), at the moment the game decides the
+// hit, against the victim's 10 spheres on its bones (the ones bullets use:
+// head, chest, stomach, arms, lower legs, feet). The sphere it passes
+// closest to (past its edge) is the part. If the blade is far from all of
+// them (its pose a frame old, an odd hold), the sphere nearest the game's
+// own hit point instead. PEDPIECE_TORSO when it can't tell.
+static ePedPieceTypes
+PspBladePiece(CPed *attacker, CPed *victim, eWeaponType type, const CVector &hitPoint)
+{
+	if (!IsClumpSkinned(attacker->GetClump()) || !IsClumpSkinned(victim->GetClump()) ||
+	    attacker->m_pFrames[PED_HANDR] == nil)
+		return PEDPIECE_TORSO;
+	RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump(attacker->GetClump());
+	if (hier == nil)
+		return PEDPIECE_TORSO;
+	int idx = RpHAnimIDGetIndex(hier, attacker->m_pFrames[PED_HANDR]->nodeID);
+	if (idx < 0)
+		return PEDPIECE_TORSO;
+	RwMatrix *hand = &RpHAnimHierarchyGetMatrixArray(hier)[idx];
+	CVector bladeStart = PspXform(hand, 0.02f, 0.05f, 0.07f);
+	CVector bladeEnd = type == WEAPONTYPE_KATANA ? PspXform(hand, 0.096f, -0.0175f, 1.096f) :
+		type == WEAPONTYPE_MACHETE ? PspXform(hand, 0.05f, 0.0f, 0.65f) : PspXform(hand, 0.05f, 0.0f, 0.75f);
+
+	CColModel *col = ((CPedModelInfo*)CModelInfo::GetModelInfo(victim->GetModelIndex()))->AnimatePedColModelSkinnedWorld(victim->GetClump());
+	if (col == nil || col->numSpheres <= 0)
+		return PEDPIECE_TORSO;
+	int best = -1, nearest = -1;
+	float bestDist = 1.0e9f, nearestDist = 1.0e9f;
+	for (int i = 0; i < col->numSpheres; i++) {
+		CColSphere *s = &col->spheres[i];
+		float d = PspDistToSegment(s->center, bladeStart, bladeEnd) - s->radius;
+		if (d < bestDist) { bestDist = d; best = i; }
+		float h = (s->center - hitPoint).Magnitude() - s->radius;
+		if (h < nearestDist) { nearestDist = h; nearest = i; }
+	}
+	bool byBlade = bestDist < 0.4f;
+	int pick = byBlade ? best : nearest;
+	if (pick < 0)
+		return PEDPIECE_TORSO;
+	static int told;
+	if (told < 20) {
+		told++;
+		static const char *names[] = { "torso", "stomach", "left arm", "right arm", "left leg", "right leg", "head" };
+		int piece = col->spheres[pick].piece;
+		char b[200];
+		snprintf(b, sizeof(b), "MELEE %s by %s: %s (blade %d cm from the nearest sphere, %s; hit point %d cm)%s\n",
+			type == WEAPONTYPE_KATANA ? "katana" : type == WEAPONTYPE_MACHETE ? "machete" : "chainsaw",
+			attacker->IsPlayer() ? "the player" : "a character",
+			piece >= PEDPIECE_TORSO && piece <= PEDPIECE_HEAD ? names[piece - PEDPIECE_TORSO] : "?",
+			(int)(bestDist * 100.0f), byBlade ? "by the blade" : "by the hit point", (int)(nearestDist * 100.0f),
+			told == 20 ? " (not logged again)" : "");
+		pspLog(b);
+	}
+	return (ePedPieceTypes)col->spheres[pick].piece;
+}
+#endif
+
 bool
 CWeapon::FireMelee(CEntity *shooter, CVector &fireSource)
 {
@@ -620,16 +704,23 @@ CWeapon::FireMelee(CEntity *shooter, CVector &fireSource)
 
 							if ( !victimPed->DyingOrDead() )
 							{
+								// the part hit: the torso, but for the blades the part
+								// the blade reached (it can come off, PedFight.cpp)
+								ePedPieceTypes hitPiece = PEDPIECE_TORSO;
+#ifdef PSP
+								if ( m_eWeaponType == WEAPONTYPE_MACHETE || m_eWeaponType == WEAPONTYPE_KATANA || m_eWeaponType == WEAPONTYPE_CHAINSAW )
+									hitPiece = PspBladePiece(shooterPed, victimPed, m_eWeaponType, fireSource);
+#endif
 								if ( shooterPed->IsPlayer() && isHeavy && anim2Playing )
-									victimPed->InflictDamage(shooterPed, m_eWeaponType, 100.0f, PEDPIECE_TORSO, localDir);
+									victimPed->InflictDamage(shooterPed, m_eWeaponType, 100.0f, hitPiece, localDir);
 								else if ( shooterPed->IsPlayer() && ((CPlayerPed*)shooterPed)->m_bAdrenalineActive )
-									victimPed->InflictDamage(shooterPed, m_eWeaponType, 3.5f*info->m_nDamage, PEDPIECE_TORSO, localDir);
+									victimPed->InflictDamage(shooterPed, m_eWeaponType, 3.5f*info->m_nDamage, hitPiece, localDir);
 								else
 								{
 									if ( victimPed->IsPlayer() && isHeavy ) // wtf, it's not fair
-										victimPed->InflictDamage(shooterPed, m_eWeaponType, 2.0f*info->m_nDamage, PEDPIECE_TORSO, localDir);
+										victimPed->InflictDamage(shooterPed, m_eWeaponType, 2.0f*info->m_nDamage, hitPiece, localDir);
 									else
-										victimPed->InflictDamage(shooterPed, m_eWeaponType,      info->m_nDamage, PEDPIECE_TORSO, localDir);
+										victimPed->InflictDamage(shooterPed, m_eWeaponType,      info->m_nDamage, hitPiece, localDir);
 								}
 							}
 

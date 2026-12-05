@@ -2653,6 +2653,12 @@ CPed::ClearInvestigateEvent(void)
 		SetMoveState(PEDMOVE_WALK);
 }
 
+#ifdef PSP
+// a head cut off by a blade flies off as a piece (RemoveBodyPart); a shot
+// one just goes, as in VC
+static bool pspHeadFlies;
+#endif
+
 bool
 CPed::InflictDamage(CEntity *damagedBy, eWeaponType method, float damage, ePedPieceTypes pedPiece, uint8 direction)
 {
@@ -2783,6 +2789,33 @@ CPed::InflictDamage(CEntity *damagedBy, eWeaponType method, float damage, ePedPi
 				if (bMeleeProof)
 					return false;
 
+#ifdef PSP
+				// a blade's killing blow can take off the part it reached
+				// (Weapon.cpp, PspBladePiece): the player's 1 in 3 with the
+				// machete and katana, every time with the chainsaw; anyone
+				// else's 1 in 10. A head flies off too (pspHeadFlies).
+				if ((method == WEAPONTYPE_MACHETE || method == WEAPONTYPE_KATANA || method == WEAPONTYPE_CHAINSAW) &&
+				    !IsPlayer() && !bNoCriticalHits && pedPiece >= PEDPIECE_LEFTARM && pedPiece <= PEDPIECE_HEAD) {
+					int chance = damagedBy == FindPlayerPed() ? (method == WEAPONTYPE_CHAINSAW ? 1 : 3) : 10;
+					if (chance == 1 || CGeneral::GetRandomNumber() % chance == 0) {
+						switch (pedPiece) {
+						case PEDPIECE_LEFTARM: dieAnim = ANIM_STD_KO_SHOT_ARM_L; RemoveBodyPart(PED_UPPERARML, direction); break;
+						case PEDPIECE_RIGHTARM: dieAnim = ANIM_STD_KO_SHOT_ARM_R; RemoveBodyPart(PED_UPPERARMR, direction); break;
+						case PEDPIECE_LEFTLEG: dieAnim = ANIM_STD_KO_SHOT_LEG_L; RemoveBodyPart(PED_UPPERLEGL, direction); break;
+						case PEDPIECE_RIGHTLEG: dieAnim = ANIM_STD_KO_SHOT_LEG_R; RemoveBodyPart(PED_UPPERLEGR, direction); break;
+						default:
+							dieAnim = ANIM_STD_KO_SHOT_FACE;
+							pspHeadFlies = true;
+							RemoveBodyPart(PED_HEAD, direction);
+							pspHeadFlies = false;
+							headShot = true;
+							break;
+						}
+						willLinger = true;
+						break;
+					}
+				}
+#endif
 				if (method != WEAPONTYPE_KATANA ||
 					damagedBy != FindPlayerPed()
 					|| FindPlayerPed()->m_nPedState != PED_FIGHT
@@ -2826,7 +2859,13 @@ CPed::InflictDamage(CEntity *damagedBy, eWeaponType method, float damage, ePedPi
 					}
 				} else {
 					dieAnim = ANIM_STD_KO_SHOT_FACE;
+#ifdef PSP
+					pspHeadFlies = true;	// (the katana's beheading: the head flies off)
+#endif
 					RemoveBodyPart(PED_HEAD, direction);
+#ifdef PSP
+					pspHeadFlies = false;
+#endif
 					headShot = true;
 					willLinger = true;
 				}
@@ -3252,7 +3291,8 @@ CPed::RemoveBodyPart(PedNode nodeId, int8 direction)
 			// PreRender)
 			{
 				bool lost = nodeId == PED_UPPERARML ? m_losearmL : nodeId == PED_UPPERARMR ? m_losearmR :
-					nodeId == PED_UPPERLEGL ? m_loselegL : nodeId == PED_UPPERLEGR ? m_loselegR : true;
+					nodeId == PED_UPPERLEGL ? m_loselegL : nodeId == PED_UPPERLEGR ? m_loselegR :
+					nodeId == PED_HEAD ? !pspHeadFlies || bBodyPartJustCameOff && m_bodyPartBleeding == PED_HEAD : true;
 				// (in an interior none: the limb just goes, nothing stays loaded)
 				if (!lost && !IsPlayer() && pspFlyingLimbs &&
 				    (CGame::currArea == AREA_MAIN_MAP || CGame::currArea == AREA_EVERYWHERE))
@@ -3377,6 +3417,7 @@ CPed::SpawnFlyingComponent(int pedNode, int8 direction)
 	case PED_UPPERARMR: tags[0] = BONE_r_upperarm; tags[1] = BONE_r_forearm; tags[2] = BONE_r_hand; tags[3] = BONE_r_finger; numTags = 4; colModel = MI_BODYPARTB; break;
 	case PED_UPPERLEGL: tags[0] = BONE_l_thigh; tags[1] = BONE_l_calf; tags[2] = BONE_l_foot; colModel = MI_BODYPARTA; break;
 	case PED_UPPERLEGR: tags[0] = BONE_r_thigh; tags[1] = BONE_r_calf; tags[2] = BONE_r_foot; colModel = MI_BODYPARTA; break;
+	case PED_HEAD: tags[0] = BONE_head; numTags = 1; colModel = MI_CAR_WHEEL; break;	// (III's choice for a head: it rolls)
 	default: return nil;
 	}
 	PspLimb *slot = PspFindLimb(nil);
