@@ -1261,12 +1261,23 @@ CPhysical::ProcessShiftSectorList(CPtrList *lists)
 
 	A->GetBoundCentre(center);
 	radius = A->GetBoundRadius();
+#ifdef PSP
+	bool aLimb = PspIsFlyingLimb(A);	// (only the ground: the building lists)
+#endif
 	for(i = 0; i <= ENTITYLIST_PEDS_OVERLAP; i++){
 		list = &lists[i];
+#ifdef PSP
+		if(aLimb && i > ENTITYLIST_BUILDINGS_OVERLAP)
+			break;
+#endif
 		for(node = list->first; node; node = node->next){
 			B = (CPhysical*)node->item;
 			Bobj = (CObject*)B;
 			skipShift = false;
+#ifdef PSP
+			if(B->IsObject() && PspIsFlyingLimb(B))
+				continue;	// (a flying limb only touches the ground)
+#endif
 
 			if(B->IsBuilding() ||
 			   B->IsObject() && B->bInfiniteMass ||
@@ -1435,6 +1446,10 @@ CPhysical::ProcessCollisionSectorList_SimpleCar(CPtrList *lists)
 		CPtrNode *listnode;
 		for(listnode = list->first; listnode; listnode = listnode->next){
 			B = (CPhysical*)listnode->item;
+#ifdef PSP
+			if(PspIsFlyingLimb(B))
+				continue;	// (a flying limb only touches the ground)
+#endif
 			if(B != A &&
 			   !(B->IsObject() && ((CObject*)B)->bIsStreetLight && B->GetUp().z < 0.66f) &&
 			   B->m_scanCode != CWorld::GetCurrentScanCode() &&
@@ -1591,14 +1606,25 @@ CPhysical::ProcessCollisionSectorList(CPtrList *lists)
 	radius = A->GetBoundRadius();
 	A->GetBoundCentre(center);
 
+#ifdef PSP
+	bool aLimb = PspIsFlyingLimb(A);	// (only the ground: the building lists)
+#endif
 	for(j = 0; j <= ENTITYLIST_PEDS_OVERLAP; j++){
 		list = &lists[j];
+#ifdef PSP
+		if(aLimb && j > ENTITYLIST_BUILDINGS_OVERLAP)
+			break;
+#endif
 
 		CPtrNode *listnode;
 		for(listnode = list->first; listnode; listnode = listnode->next){
 			B = (CPhysical*)listnode->item;
 			Bobj = (CObject*)B;
 			Bped = (CPed*)B;
+#ifdef PSP
+			if(B->IsObject() && PspIsFlyingLimb(B))
+				continue;	// (a flying limb only touches the ground)
+#endif
 
 			bool isTouching = true;
 			if(!B->bUsesCollision ||

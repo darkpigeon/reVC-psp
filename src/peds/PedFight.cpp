@@ -3298,6 +3298,13 @@ PspFindLimb(CObject *obj)
 	return nil;
 }
 
+// one of them (Object.h, PspIsFlyingLimb)
+bool
+PspFlyingLimbCheck(CObject *obj)
+{
+	return obj != nil && PspFindLimb(obj) != nil;
+}
+
 // CObject's destructor: the slot is free again
 void
 PspForgetFlyingLimb(CObject *obj)

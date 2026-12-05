@@ -116,4 +116,14 @@ public:
 
 bool IsObjectPointerValid(CObject* pObject);
 
+#ifdef PSP
+// a flying limb (PedFight.cpp): it touches only the ground (buildings), no
+// characters, vehicles or objects, and no line of sight (shots, the camera)
+bool PspFlyingLimbCheck(CObject *obj);
+inline bool PspIsFlyingLimb(CEntity *e)
+{
+	return e->IsObject() && ((CObject*)e)->ObjectCreatedBy == TEMP_OBJECT && PspFlyingLimbCheck((CObject*)e);
+}
+#endif
+
 #endif // __GTA_OBJECT_H__

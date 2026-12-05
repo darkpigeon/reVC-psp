@@ -356,7 +356,11 @@ CWorld::ProcessLineOfSightSectorList(CPtrList &list, const CColLine &line, CColP
 	for(node = list.first; node; node = node->next) {
 		e = (CEntity *)node->item;
 		if(e->m_scanCode != GetCurrentScanCode() && e != pIgnoreEntity && (e->bUsesCollision || deadPeds || bikers) &&
-		   !(ignoreSomeObjects && CameraToIgnoreThisObject(e))) {
+		   !(ignoreSomeObjects && CameraToIgnoreThisObject(e))
+#ifdef PSP
+		   && !PspIsFlyingLimb(e)	// (shots and the camera go through flying limbs, Object.h)
+#endif
+		   ) {
 			colmodel = nil;
 			tyreDist = mindist;
 			e->m_scanCode = GetCurrentScanCode();
