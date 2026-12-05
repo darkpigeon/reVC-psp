@@ -25,6 +25,11 @@
 #include "Bike.h"
 #include "Glass.h"
 #include "SpecialFX.h"
+#ifdef PSP
+#include "Bones.h"
+#include "RwHelper.h"
+#include "ModelIndices.h"
+#endif
 
 uint16 nPlayerInComboMove;
 RpClump* flyingClumpTemp;
@@ -3240,6 +3245,17 @@ CPed::RemoveBodyPart(PedNode nodeId, int8 direction)
 						nil, 0.0f, 0, 0, 0, 0);
 				}
 			}
+#ifdef PSP
+			// the limb flies off as a piece of its own (III's flying
+			// components; the character's own limb is hidden from now on,
+			// PreRender)
+			{
+				bool lost = nodeId == PED_UPPERARML ? m_losearmL : nodeId == PED_UPPERARMR ? m_losearmR :
+					nodeId == PED_UPPERLEGL ? m_loselegL : nodeId == PED_UPPERLEGR ? m_loselegR : true;
+				if (!lost && !IsPlayer())
+					SpawnFlyingComponent(nodeId, direction);
+			}
+#endif
 			bBodyPartJustCameOff = true;
 			m_bodyPartBleeding = nodeId;
 			switch(nodeId) {
@@ -3255,11 +3271,172 @@ CPed::RemoveBodyPart(PedNode nodeId, int8 direction)
 	}
 }
 
+#ifdef PSP
+// Flying limbs. III's characters were a limb per part, so a lost limb's
+// part was simply cloned; VC's are one skinned model. So a limb is another
+// instance of the character's model whose bones all have no size except
+// the limb's: those are posed as they were when it came off, carried by
+// the piece as it flies (PspFlyingLimbPose, from CObject::Render). It's a
+// temporary object (like a car's flying door) gone after 15 s.
+#define PSP_MAX_LIMBS 8
+struct PspLimb
+{
+	CObject *obj;
+	int32 numBones;
+	int32 bone[4];	// in the model's skeleton
+	RwMatrix rel[4];	// each bone as it was, from the limb's first bone
+};
+static PspLimb pspLimbs[PSP_MAX_LIMBS];
+
+static PspLimb*
+PspFindLimb(CObject *obj)
+{
+	for (int i = 0; i < PSP_MAX_LIMBS; i++)
+		if (pspLimbs[i].obj == obj)
+			return &pspLimbs[i];
+	return nil;
+}
+
+// CObject's destructor: the slot is free again
+void
+PspForgetFlyingLimb(CObject *obj)
+{
+	PspLimb *l = PspFindLimb(obj);
+	if (l)
+		l->obj = nil;
+}
+
+// CObject::Render: the limb's bones where the piece is now, every other
+// bone shrunk to nothing at the limb's start (a vertex shared with the
+// body ends there)
+bool
+PspFlyingLimbPose(CObject *obj)
+{
+	PspLimb *l = PspFindLimb(obj);
+	if (l == nil || obj->m_rwObject == nil || RwObjectGetType(obj->m_rwObject) != rpCLUMP)
+		return false;
+	RpClump *clump = (RpClump*)obj->m_rwObject;
+	RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump(clump);
+	if (hier == nil)
+		return false;
+	RwMatrix *mats = RpHAnimHierarchyGetMatrixArray(hier);
+	RwMatrix *ltm = RwFrameGetLTM(RpClumpGetFrame(clump));
+	for (int i = 0; i < hier->numNodes; i++) {
+		RwMatrix *m = &mats[i];
+		m->right.x = m->right.y = m->right.z = 0.0f;
+		m->up.x = m->up.y = m->up.z = 0.0f;
+		m->at.x = m->at.y = m->at.z = 0.0f;
+		m->pos = ltm->pos;
+		m->flags = 0;
+	}
+	for (int i = 0; i < l->numBones; i++)
+		RwMatrixMultiply(&mats[l->bone[i]], &l->rel[i], ltm);
+	return true;
+}
+#endif
+
 CObject*
 CPed::SpawnFlyingComponent(int pedNode, int8 direction)
 {
+#ifdef PSP
+	if (CObject::nNoTempObjects >= NUMTEMPOBJECTS || !IsClumpSkinned(GetClump()) || !GetIsOnScreen())
+		return nil;
+	int32 tags[4];
+	int32 numTags = 3;
+	int32 colModel;
+	switch (pedNode) {
+	case PED_UPPERARML: tags[0] = BONE_l_upperarm; tags[1] = BONE_l_forearm; tags[2] = BONE_l_hand; tags[3] = BONE_l_finger; numTags = 4; colModel = MI_BODYPARTB; break;
+	case PED_UPPERARMR: tags[0] = BONE_r_upperarm; tags[1] = BONE_r_forearm; tags[2] = BONE_r_hand; tags[3] = BONE_r_finger; numTags = 4; colModel = MI_BODYPARTB; break;
+	case PED_UPPERLEGL: tags[0] = BONE_l_thigh; tags[1] = BONE_l_calf; tags[2] = BONE_l_foot; colModel = MI_BODYPARTA; break;
+	case PED_UPPERLEGR: tags[0] = BONE_r_thigh; tags[1] = BONE_r_calf; tags[2] = BONE_r_foot; colModel = MI_BODYPARTA; break;
+	default: return nil;
+	}
+	PspLimb *slot = PspFindLimb(nil);
+	if (slot == nil)
+		return nil;	// (8 flying already)
+	// the collision: III's body parts (in VC's data too), else a wheel's
+	{
+		int32 tries[3] = { colModel, colModel == MI_BODYPARTA ? MI_BODYPARTB : MI_BODYPARTA, MI_CAR_WHEEL };
+		colModel = -1;
+		for (int i = 0; i < 3 && colModel < 0; i++) {
+			CBaseModelInfo *cmi = CModelInfo::GetModelInfo(tries[i]);
+			if (cmi && cmi->GetColModel())
+				colModel = tries[i];
+		}
+		if (colModel < 0)
+			return nil;
+	}
+	RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump(GetClump());
+	if (hier == nil)
+		return nil;
+	RwMatrix *mats = RpHAnimHierarchyGetMatrixArray(hier);
+	int32 bones[4], numBones = 0;
+	for (int i = 0; i < numTags; i++) {
+		int32 idx = RpHAnimIDGetIndex(hier, tags[i]);
+		if (idx >= 0)
+			bones[numBones++] = idx;
+		else if (i == 0)
+			return nil;
+	}
+	// the limb's first bone, as it is now, is where the piece starts
+	RwMatrix root = mats[bones[0]];
+	if (root.right.x*root.right.x + root.right.y*root.right.y + root.right.z*root.right.z < 0.01f)
+		return nil;	// (already shrunk: gone before)
+
+	CObject *obj = new CObject();
+	if (obj == nil)
+		return nil;
+	RpClump *clump = (RpClump*)CModelInfo::GetModelInfo(GetModelIndex())->CreateInstance();
+	if (clump == nil) {
+		delete obj;
+		return nil;
+	}
+	*RwFrameGetMatrix(RpClumpGetFrame(clump)) = root;
+	RwFrameGetMatrix(RpClumpGetFrame(clump))->flags = 0;
+	RwFrameUpdateObjects(RpClumpGetFrame(clump));
+
+	RwMatrix invRoot;
+	RwMatrixInvert(&invRoot, &root);
+	slot->obj = obj;
+	slot->numBones = numBones;
+	for (int i = 0; i < numBones; i++) {
+		slot->bone[i] = bones[i];
+		RwMatrixMultiply(&slot->rel[i], &mats[bones[i]], &invRoot);
+	}
+
+	obj->SetModelIndexNoCreate(colModel);
+	if (colModel == MI_BODYPARTB)
+		obj->SetCenterOfMass(0.25f, 0.0f, 0.0f);
+	else if (colModel == MI_BODYPARTA)
+		obj->SetCenterOfMass(0.4f, 0.0f, 0.0f);
+	obj->RefModelInfo(GetModelIndex());	// (the character's model stays loaded)
+	obj->AttachToRwObject((RwObject*)clump);
+	obj->bDontStream = true;
+	obj->m_fMass = 15.0f;
+	obj->m_fTurnMass = 5.0f;
+	obj->m_fAirResistance = 0.99f;
+	obj->m_fElasticity = 0.03f;
+	obj->m_fBuoyancy = obj->m_fMass*GRAVITY/0.75f;	// (III used the character's mass: limbs shot out of the water)
+	obj->ObjectCreatedBy = TEMP_OBJECT;
+	obj->SetIsStatic(false);
+	obj->bIsPickup = false;
+	obj->m_nSpecialCollisionResponseCases = COLLRESPONSE_SMALLBOX;
+	CObject::nNoTempObjects++;
+	obj->m_nEndOfLifeTime = CTimer::GetTimeInMilliseconds() + 15000;
+
+	// thrown the way the shot went (III's)
+	CVector forceDir = direction == 2 ? GetForward() : -GetForward();
+	obj->m_vecMoveSpeed = 0.03f * forceDir;
+	obj->m_vecMoveSpeed.z = (CGeneral::GetRandomNumber() & 0x3F) * 0.001f;
+	obj->m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
+	obj->ApplyTurnForce(forceDir, CVector(0.0f, 0.0f, 0.0f));
+	PspFlyingLimbPose(obj);
+	CWorld::Add(obj);
+	return obj;
+#else
 	// VC doesn't have detachable limbs :shrug:
 	return nil;
+#endif
 }
 
 // III leftover and unused

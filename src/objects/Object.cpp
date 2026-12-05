@@ -111,6 +111,10 @@ CObject::CObject(CDummyObject *dummy)
 CObject::~CObject(void)
 {
 	CRadar::ClearBlipForEntity(BLIP_OBJECT, CPools::GetObjectPool()->GetIndex(this));
+#ifdef PSP
+	extern void PspForgetFlyingLimb(CObject *obj);
+	PspForgetFlyingLimb(this);	// (a flying limb's slot, PedFight.cpp)
+#endif
 
 	if (m_nRefModelIndex != -1)
 		CModelInfo::GetModelInfo(m_nRefModelIndex)->RemoveRef();
@@ -223,6 +227,14 @@ CObject::Render(void)
 {
 	if (bDoNotRender)
 		return;
+
+#ifdef PSP
+	// a flying limb: its bones where the piece is now (PedFight.cpp)
+	if (ObjectCreatedBy == TEMP_OBJECT && m_nRefModelIndex != -1 && m_rwObject && RwObjectGetType(m_rwObject) == rpCLUMP) {
+		extern bool PspFlyingLimbPose(CObject *obj);
+		PspFlyingLimbPose(this);
+	}
+#endif
 
 	if (m_nRefModelIndex != -1 && ObjectCreatedBy == TEMP_OBJECT && bUseVehicleColours) {
 		CVehicleModelInfo *mi = (CVehicleModelInfo*)CModelInfo::GetModelInfo(m_nRefModelIndex);
