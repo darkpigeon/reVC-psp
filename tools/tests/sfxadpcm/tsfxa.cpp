@@ -20,10 +20,14 @@ test(const char *name, const std::vector<int16> &pcm)
 	int idx = sfxaStartIndex(pcm.data(), n);
 	for(uint32 i = 0; i < n; i += SFXA_BLOCK)
 		sfxaEncodeBlock(&pcm[i], Min(n - i, (uint32)SFXA_BLOCK), &enc[i / SFXA_BLOCK * SFXA_BYTES], idx);
+	// the converter's SFX.ADP (sfxaEncodeSample) must be the same bytes
+	std::vector<uint8> whole(sfxaBytes(n));
+	sfxaEncodeSample(pcm.data(), n, whole.data());
+	int bad0 = whole != enc;
 	std::vector<int16> dec(n + SFXA_BLOCK);
 	for(uint32 b = 0; b * SFXA_BLOCK < n; b++)
 		sfxaDecodeBlock(&enc[b * SFXA_BYTES], &dec[b * SFXA_BLOCK]);
-	int bad = 0;
+	int bad = bad0 ? 1000000 : 0;
 	for(uint32 i = 0; i < n; i += 37)
 		if(sfxaPeek(enc.data(), i) != dec[i]) bad++;
 	// the mixer's way: block by block through a channel, with the sample after

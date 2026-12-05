@@ -223,8 +223,26 @@ img('models/other.dir', 'models/other.img', [  # any other archive
 put('data/main.scm', open(scm, 'rb').read() if scm else b'\x02\x00\x01\x00\x00\x00\x00' * 4)
 put('data/default.ide', b'objs\nend\nweap\n276, ruger, ruger, colt45, 1, 30, 0\nend\n')
 put('Text/american.gxt', b'old text')                # gamefiles' replaces it
-put('Audio/SFX.RAW', b'r' * 5000)
-put('Audio/SFX.SDT', b's' * 300)
+# sound effects: a tone, a loud start (a gunshot), noise, an empty one, a
+# 1-sample one; lengths not whole 128-sample blocks
+def sfxbank():
+    rnd = random.Random(7)
+    waves = [
+        [int(9000 * math.sin(i * 0.0627)) for i in range(1000)],
+        [int(30000 * math.exp(-i / 60.0) * (1 if (i // 9) % 2 else -1)) for i in range(700)],
+        [rnd.randint(-12000, 12000) for i in range(257)],
+        [],
+        [1234],
+    ]
+    raw, sdt = b'', b''
+    raw += b'\0' * 6   # (samples don't have to start at 0)
+    for w in waves:
+        sdt += struct.pack('<IIIIi', len(raw), 2 * len(w), 22050, 0, -1)
+        raw += struct.pack('<%dh' % len(w), *w)
+    return raw, sdt
+sfxraw, sfxsdt = sfxbank()
+put('Audio/SFX.RAW', sfxraw)
+put('Audio/SFX.SDT', sfxsdt)
 put('Audio/FLASH.ADF', b'f' * 7000)
 put('movies/Logo.mpg', b'm' * 100)
 put('gta-vc.exe', b'MZ')

@@ -16,7 +16,7 @@ set(LIBRW_TOOLS OFF CACHE BOOL "" FORCE)
 set(LIBRW_INSTALL OFF CACHE BOOL "" FORCE)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../../vendor/librw librw)
 
-add_library(vcpspconv STATIC conv.cpp animconv.cpp scmpatch.cpp fsutil.cpp modelconv.cpp colconv.cpp deflate.cpp isowrite.cpp)
+add_library(vcpspconv STATIC conv.cpp animconv.cpp scmpatch.cpp fsutil.cpp modelconv.cpp colconv.cpp sfxconv.cpp deflate.cpp isowrite.cpp)
 target_link_libraries(vcpspconv PUBLIC librw::librw)
 set_target_properties(vcpspconv PROPERTIES CXX_STANDARD 11)
 if(MSVC)

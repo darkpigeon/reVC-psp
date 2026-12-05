@@ -8,6 +8,7 @@
 #include "scmpatch.h"
 #include "modelconv.h"
 #include "colconv.h"
+#include "sfxconv.h"
 #include "isowrite.h"
 
 #include <stdio.h>
@@ -828,10 +829,41 @@ run(const Options &opt, Listener &listener)
 			job.bytesWritten += kv.second.size;
 			job.filesCopied++;
 		}
+		// the sound effects again, already 4-bit ADPCM (SFX.ADP, next to
+		// SFX.RAW): what the game reads with sfx_adpcm=1, a quarter of the
+		// reading and no encoding on the PSP while loading
+		bool madeAdp = false;
+		{
+			const Item *raw = nullptr, *sdt = nullptr;
+			for(auto &kv : audio){
+				std::string base = kv.first.substr(kv.first.find('/') + 1);
+				if(base == "sfx.raw") raw = &kv.second;
+				if(base == "sfx.sdt") sdt = &kv.second;
+			}
+			if(raw && sdt){
+				std::vector<uint8_t> rawData, sdtData, adp;
+				job.read(raw->from, rawData);
+				job.read(sdt->from, sdtData);
+				sfxconv::Stats st;
+				std::string err;
+				std::string rel = raw->rel.substr(0, raw->rel.find_last_of('/') + 1) + "SFX.ADP";
+				if(sfxconv::convert(sdtData, rawData, adp, st, err)){
+					std::string dst = fs::join(job.work, rel);
+					size_t cut = dst.find_last_of("/\\");
+					if(cut != std::string::npos && !fs::makeDirs(dst.substr(0, cut)))
+						job.fail("can't create the folder for %s", dst.c_str());
+					job.write(dst, adp);
+					madeAdp = true;
+					job.say("sound effects: %s made, %d samples already 4-bit (%.1f MB from %.1f MB): read with sfx_adpcm=1 (SFX.RAW stays for 16-bit sound)",
+						rel.c_str(), st.samples, st.adpBytes/1048576.0, st.rawBytes/1048576.0);
+				}else
+					job.say("sound effects: no SFX.ADP (%s); the game encodes SFX.RAW while loading", err.c_str());
+			}
+		}
 		if(opt.audio == AUDIO_NONE)
 			job.say("sound: none (the game runs silent)");
 		else
-			job.say("sound: %d files copied", (int)audio.size());
+			job.say("sound: %d files copied%s", (int)audio.size(), madeAdp ? " (and SFX.ADP made)" : "");
 
 		job.say("animations: %d files compressed, %d already compressed, %d left as they were (the game compresses those while loading)",
 			job.anims, job.animsKept, job.animsFailed);

@@ -1033,11 +1033,22 @@ PspCopHeard(CPed *ped)
 }
 
 // once a frame, before the sounds are worked out (ServiceSoundEffects)
+int pspSoundLimitNow;	// chase_sound_limit while wanted 2+, else 0 (AudioManager.cpp)
+uint32 pspSoundLimitFrames;
+
 void
 pspChaseSoundsUpdate(void)
 {
 	pspSirenVeh = nil;
 	pspCopsHeard[0] = pspCopsHeard[1] = pspCopsHeard[2] = nil;
+	pspSoundLimitNow = 0;
+	if (pspChaseSoundLimit > 0) {
+		CPlayerPed *player = FindPlayerPed();
+		if (player && player->m_pWanted && player->m_pWanted->GetWantedLevel() >= 2) {
+			pspSoundLimitNow = pspChaseSoundLimit;
+			pspSoundLimitFrames++;
+		}
+	}
 	if (!pspChaseSounds) {
 		pspChaseQuiet = false;
 		return;
