@@ -118,6 +118,58 @@ CPopulation::RemovePed(CPed *ent)
 	delete ent;
 }
 
+#ifdef PSP
+// At most dead_body_limit dead characters (psp_settings.txt, 12) lie around:
+// past that, random characters' bodies go (off screen first, then the ones
+// dead longest) until the count is back to the limit. Characters made by
+// the scripts (shop clerks, dancers, mission characters) count but are left
+// for the scripts to remove: with more of them dead than the limit, every
+// random body goes as soon as it lies dead. Characters still dying, in a
+// vehicle, fading out (interiors) or the player aren't touched. Every frame,
+// outside the world's processing (psp.cpp).
+void
+pspLimitDeadBodies(void)
+{
+	if (pspDeadBodyLimit <= 0)
+		return;
+	CPed *player = FindPlayerPed();
+	int poolSize = CPools::GetPedPool()->GetSize();
+	int dead = 0;
+	for (int i = poolSize - 1; i >= 0; i--) {
+		CPed *ped = CPools::GetPedPool()->GetSlot(i);
+		if (ped && ped != player && !ped->bInVehicle && !ped->bFadeOut && ped->DyingOrDead())
+			dead++;
+	}
+	static int told;
+	while (dead > pspDeadBodyLimit) {
+		CPed *pick = nil;
+		bool pickSeen = true;
+		for (int i = poolSize - 1; i >= 0; i--) {
+			CPed *ped = CPools::GetPedPool()->GetSlot(i);
+			if (ped == nil || ped == player || ped->m_nPedState != PED_DEAD || ped->bFadeOut || !ped->CanBeDeleted())
+				continue;
+			bool seen = ped->GetIsOnScreen();
+			if (pick == nil || pickSeen && !seen ||
+			    seen == pickSeen && ped->m_bloodyFootprintCountOrDeathTime < pick->m_bloodyFootprintCountOrDeathTime) {
+				pick = ped;
+				pickSeen = seen;
+			}
+		}
+		if (pick == nil)
+			break;	// (the rest are the scripts' or still dying)
+		if (told < 3) {
+			told++;
+			char b[120];
+			snprintf(b, sizeof(b), "BODIES %d dead, over dead_body_limit %d: a random one removed%s\n",
+				dead, pspDeadBodyLimit, told == 3 ? " (not logged again)" : "");
+			pspLog(b);
+		}
+		RemovePed(pick);
+		dead--;
+	}
+}
+#endif
+
 int32
 CPopulation::ChooseCivilianOccupation(int32 group)
 {
