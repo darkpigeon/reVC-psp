@@ -109,6 +109,7 @@ extern PspPedDraws pspPedDraws;
 int pspStreamingBudget(void);	// bytes for streamed models
 void pspMemMark(const char *what);	// logs heap use
 void pspMeasureFixedData(int step);	// PSP-1000: measures the fixed game data while loading (psp.cpp)
+uint32 pspThreadCpuUs(void);	// the calling thread's own CPU time, in microseconds (psp.cpp)
 int pspSfxCacheUsedKB(void);	// sound effects in the cache (sampman_psp.cpp)
 int pspSfxCacheFlush(void);	// drop the effects that aren't playing, KB freed (sampman_psp.cpp)
 void *pspTryMalloc(size_t size);
