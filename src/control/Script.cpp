@@ -976,6 +976,9 @@ bool CTheScripts::IsPlayerOnAMission()
 	return OnAMissionFlag && *(int32*)&ScriptSpace[OnAMissionFlag] == 1;
 }
 
+#if defined(PSP) && !defined(N3DS)
+extern "C" unsigned int sceKernelGetSystemTimeLow(void);
+#endif
 void CRunningScript::Process()
 {
 #ifdef USE_ADVANCED_SCRIPT_DEBUG_OUTPUT
@@ -991,8 +994,34 @@ void CRunningScript::Process()
 		// loaded after the main script), not to those of the side scripts
 		extern bool pspScriptInMission;
 		pspScriptInMission = m_nIp >= SIZE_MAIN_SCRIPT;
+#ifdef N3DS
 		while (!ProcessOneCommand())
 			;
+#else
+		// Timed: a script that holds the frame up (over 30 ms) is logged with
+		// its slowest command. A chase log had one taking 270-330 ms every
+		// 2 s near (500, 1188), each time with 11 REMOVE_SOUNDs.
+		uint32 t0 = sceKernelGetSystemTimeLow(), slowest = 0, slowestIp = 0, startIp = m_nIp, n = 0;
+		for (;;) {
+			uint32 ip = m_nIp, c0 = sceKernelGetSystemTimeLow();
+			int8 done = ProcessOneCommand();
+			uint32 d = sceKernelGetSystemTimeLow() - c0;
+			n++;
+			if (d > slowest) {
+				slowest = d;
+				slowestIp = ip;
+			}
+			if (done)
+				break;
+		}
+		uint32 total = sceKernelGetSystemTimeLow() - t0;
+		if (total > 30000) {
+			uint32 ip = slowestIp;
+			int32 cmd = (uint16)CTheScripts::Read2BytesFromScript(&ip) & 0x7FFF;
+			debug("SCRIPT slow: %.8s %u ms, %u commands from ip %u; slowest command %04x (%u) at ip %u, %u ms\n",
+				m_abScriptName, total / 1000, n, startIp, cmd, cmd, slowestIp, slowest / 1000);
+		}
+#endif
 		pspScriptInMission = false;
 #else
 		while (!ProcessOneCommand())
