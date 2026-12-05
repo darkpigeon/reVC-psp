@@ -2658,6 +2658,21 @@ CPed::ClearInvestigateEvent(void)
 // one just goes, as in VC
 static bool pspHeadFlies;
 
+// the attacker is swinging with knife.ifp's WEAPON_knife_1 or WEAPON_knife_2
+// (the knife group's ANIM_MELEE_ATTACK / ANIM_MELEE_ATTACK_2ND): the only
+// swings a katana or machete cuts parts off with
+static bool
+PspKnifeSwing(CEntity *attacker)
+{
+	if (attacker == nil || !attacker->IsPed() || ((CPed*)attacker)->GetClump() == nil)
+		return false;
+	for (CAnimBlendAssociation *a = RpAnimBlendClumpGetFirstAssociation(((CPed*)attacker)->GetClump()); a; a = RpAnimBlendGetNextAssociation(a))
+		if (a->hierarchy && a->blendAmount > 0.0f &&
+		    (!CGeneral::faststricmp(a->hierarchy->name, "WEAPON_knife_1") || !CGeneral::faststricmp(a->hierarchy->name, "WEAPON_knife_2")))
+			return true;
+	return false;
+}
+
 // A chainsaw keeps cutting a character while it's dying (its death
 // animation, PED_DIE): each hit can take off another part the blade reaches
 // (Weapon.cpp picks it among those still on): the player's every time,
@@ -2821,9 +2836,11 @@ CPed::InflictDamage(CEntity *damagedBy, eWeaponType method, float damage, ePedPi
 				// a blade's killing blow can take off the part it reached
 				// (Weapon.cpp, PspBladePiece): the player's 1 in 3 with the
 				// machete and katana, every time with the chainsaw; anyone
-				// else's 1 in 10. A head flies off too (pspHeadFlies).
+				// else's 1 in 10. A head flies off too (pspHeadFlies). The
+				// katana and machete only in a WEAPON_knife_1 / _2 swing.
 				if ((method == WEAPONTYPE_MACHETE || method == WEAPONTYPE_KATANA || method == WEAPONTYPE_CHAINSAW) &&
-				    !IsPlayer() && !bNoCriticalHits && pedPiece >= PEDPIECE_LEFTARM && pedPiece <= PEDPIECE_HEAD) {
+				    !IsPlayer() && !bNoCriticalHits && pedPiece >= PEDPIECE_LEFTARM && pedPiece <= PEDPIECE_HEAD &&
+				    (method == WEAPONTYPE_CHAINSAW || PspKnifeSwing(damagedBy))) {
 					int chance = damagedBy == FindPlayerPed() ? (method == WEAPONTYPE_CHAINSAW ? 1 : 3) : 10;
 					if (chance == 1 || CGeneral::GetRandomNumber() % chance == 0) {
 						switch (pedPiece) {

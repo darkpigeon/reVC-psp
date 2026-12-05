@@ -577,12 +577,20 @@ PspBladePiece(CPed *attacker, CPed *victim, eWeaponType type, const CVector &hit
 	static int told;
 	if (told < 20) {
 		told++;
+		// the swing being played (the attacker's strongest partial animation)
+		const char *swing = "?";
+		float swingBlend = 0.0f;
+		for (CAnimBlendAssociation *a = RpAnimBlendClumpGetFirstAssociation(attacker->GetClump()); a; a = RpAnimBlendGetNextAssociation(a))
+			if ((a->flags & ASSOC_PARTIAL) && a->hierarchy && a->blendAmount > swingBlend) {
+				swingBlend = a->blendAmount;
+				swing = a->hierarchy->name;
+			}
 		static const char *names[] = { "torso", "stomach", "left arm", "right arm", "left leg", "right leg", "head" };
 		int piece = col->spheres[pick].piece;
-		char b[260];
-		snprintf(b, sizeof(b), "MELEE %s by %s: %s (blade %d cm from the nearest sphere, %s; hit point %d cm; blade from %s: model sphere %d %d %d r %d cm)%s\n",
+		char b[300];
+		snprintf(b, sizeof(b), "MELEE %s by %s, swing %s: %s (blade %d cm from the nearest sphere, %s; hit point %d cm; blade from %s: model sphere %d %d %d r %d cm)%s\n",
 			type == WEAPONTYPE_KATANA ? "katana" : type == WEAPONTYPE_MACHETE ? "machete" : "chainsaw",
-			attacker->IsPlayer() ? "the player" : "a character",
+			attacker->IsPlayer() ? "the player" : "a character", swing,
 			piece >= PEDPIECE_TORSO && piece <= PEDPIECE_HEAD ? names[piece - PEDPIECE_TORSO] : "?",
 			(int)(bestDist * 100.0f), byBlade ? "by the blade" : "by the hit point", (int)(nearestDist * 100.0f),
 			fromModel ? "the model" : "fixed numbers",
