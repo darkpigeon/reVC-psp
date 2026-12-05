@@ -2510,6 +2510,7 @@ memoryMaintenance(void)
 	pspRefillStep();	// after CLEAR_CUTSCENE, leaving an interior
 	pspRemoveFlyingLimbsIndoors();	// (PedFight.cpp)
 	pspLimitDeadBodies();	// dead_body_limit (Population.cpp)
+	pspBladeFollowStep();	// katana/machete cuts (PedFight.cpp)
 	if(emergencyReserve == nil && pspFreeHeapKB() >= RESERVE_SIZE/1024 + RESERVE_MARGIN_KB){
 		emergencyReserve = __real_malloc(RESERVE_SIZE);
 		if(emergencyReserve){

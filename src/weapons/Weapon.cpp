@@ -506,6 +506,75 @@ PspDistToSegment(const CVector &p, const CVector &a, const CVector &b)
 	return (a + d*t - p).Magnitude();
 }
 
+// The blade of a machete, katana or chainsaw now: a line from the
+// attacker's right hand along the weapon (hand space). The katana's ends
+// are the game's own (its motion blur, SpecialFX.cpp); the machete and
+// chainsaw have none in the game, so the held weapon model itself: from the
+// grip through its bounding sphere's middle to its far side. false when it
+// can't tell (no skinned model, no hand).
+bool
+PspBladeSegment(CPed *attacker, eWeaponType type, CVector &bladeStart, CVector &bladeEnd, RwSphere *modelOut)
+{
+	if (attacker == nil || !IsClumpSkinned(attacker->GetClump()) || attacker->m_pFrames[PED_HANDR] == nil)
+		return false;
+	RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump(attacker->GetClump());
+	if (hier == nil)
+		return false;
+	int idx = RpHAnimIDGetIndex(hier, attacker->m_pFrames[PED_HANDR]->nodeID);
+	if (idx < 0)
+		return false;
+	RwMatrix *hand = &RpHAnimHierarchyGetMatrixArray(hier)[idx];
+	bladeStart = PspXform(hand, 0.02f, 0.05f, 0.07f);
+	bladeEnd = type == WEAPONTYPE_KATANA ? PspXform(hand, 0.096f, -0.0175f, 1.096f) :
+		type == WEAPONTYPE_MACHETE ? PspXform(hand, 0.05f, 0.0f, 0.65f) : PspXform(hand, 0.05f, 0.0f, 0.75f);
+	RwSphere model = { { 0.0f, 0.0f, 0.0f }, 0.0f };
+	if (type != WEAPONTYPE_KATANA && attacker->m_pWeaponModel && RpAtomicGetGeometry(attacker->m_pWeaponModel)) {
+		model = *RpMorphTargetGetBoundingSphere(RpGeometryGetMorphTarget(RpAtomicGetGeometry(attacker->m_pWeaponModel), 0));
+		CVector c(model.center.x, model.center.y, model.center.z);
+		float len = c.Magnitude();
+		if (len > 0.05f && model.radius > 0.05f) {
+			CVector tip = c * ((len + model.radius) / len);
+			bladeStart = PspXform(hand, 0.0f, 0.0f, 0.0f);
+			bladeEnd = PspXform(hand, tip.x, tip.y, tip.z);
+		}
+	}
+	if (modelOut)
+		*modelOut = model;
+	return true;
+}
+
+static bool
+PspPartLost(CPed *victim, int piece)
+{
+	return piece == PEDPIECE_LEFTARM && victim->m_losearmL || piece == PEDPIECE_RIGHTARM && victim->m_losearmR ||
+	       piece == PEDPIECE_LEFTLEG && victim->m_loselegL || piece == PEDPIECE_RIGHTLEG && victim->m_loselegR ||
+	       piece == PEDPIECE_HEAD && victim->m_losehead;
+}
+
+// The victim's part (of its 10 bone spheres, the ones bullets use: head,
+// chest, stomach, arms, lower legs, feet) the line a-b passes closest to,
+// dist how far past its edge; only parts that can still come off with
+// onlyCuttable (arms, legs, head not lost yet). -1 if none.
+int
+PspNearestPart(CPed *victim, const CVector &a, const CVector &b, bool onlyCuttable, float &dist)
+{
+	dist = 1.0e9f;
+	if (victim == nil || !IsClumpSkinned(victim->GetClump()))
+		return -1;
+	CColModel *col = ((CPedModelInfo*)CModelInfo::GetModelInfo(victim->GetModelIndex()))->AnimatePedColModelSkinnedWorld(victim->GetClump());
+	if (col == nil)
+		return -1;
+	int best = -1;
+	for (int i = 0; i < col->numSpheres; i++) {
+		CColSphere *s = &col->spheres[i];
+		if (onlyCuttable && (s->piece < PEDPIECE_LEFTARM || s->piece > PEDPIECE_HEAD || PspPartLost(victim, s->piece)))
+			continue;
+		float d = PspDistToSegment(s->center, a, b) - s->radius;
+		if (d < dist) { dist = d; best = s->piece; }
+	}
+	return best;
+}
+
 // Which part of the victim a blade (machete, katana, chainsaw) reached:
 // the blade as a line from the attacker's right hand along the weapon (the
 // weapons point along the hand's z: the katana's ends are the game's own,
@@ -518,37 +587,11 @@ PspDistToSegment(const CVector &p, const CVector &a, const CVector &b)
 static ePedPieceTypes
 PspBladePiece(CPed *attacker, CPed *victim, eWeaponType type, const CVector &hitPoint, bool onlyStillOn = false)
 {
-	if (!IsClumpSkinned(attacker->GetClump()) || !IsClumpSkinned(victim->GetClump()) ||
-	    attacker->m_pFrames[PED_HANDR] == nil)
+	CVector bladeStart, bladeEnd;
+	RwSphere model;
+	if (!IsClumpSkinned(victim->GetClump()) || !PspBladeSegment(attacker, type, bladeStart, bladeEnd, &model))
 		return PEDPIECE_TORSO;
-	RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump(attacker->GetClump());
-	if (hier == nil)
-		return PEDPIECE_TORSO;
-	int idx = RpHAnimIDGetIndex(hier, attacker->m_pFrames[PED_HANDR]->nodeID);
-	if (idx < 0)
-		return PEDPIECE_TORSO;
-	RwMatrix *hand = &RpHAnimHierarchyGetMatrixArray(hier)[idx];
-	CVector bladeStart = PspXform(hand, 0.02f, 0.05f, 0.07f);
-	CVector bladeEnd = type == WEAPONTYPE_KATANA ? PspXform(hand, 0.096f, -0.0175f, 1.096f) :
-		type == WEAPONTYPE_MACHETE ? PspXform(hand, 0.05f, 0.0f, 0.65f) : PspXform(hand, 0.05f, 0.0f, 0.75f);
-	// The machete and chainsaw (no numbers in the game: the chainsaw's were
-	// a guess, its blade 30-40 cm off the body in a log): the weapon model
-	// itself, held in the hand, from the grip through the middle of its
-	// bounding sphere to its far side.
-	RwSphere model = { { 0.0f, 0.0f, 0.0f }, 0.0f };
-	bool fromModel = false;
-	if (type != WEAPONTYPE_KATANA && attacker->m_pWeaponModel && RpAtomicGetGeometry(attacker->m_pWeaponModel)) {
-		model = *RpMorphTargetGetBoundingSphere(RpGeometryGetMorphTarget(RpAtomicGetGeometry(attacker->m_pWeaponModel), 0));
-		CVector c(model.center.x, model.center.y, model.center.z);
-		float len = c.Magnitude();
-		if (len > 0.05f && model.radius > 0.05f) {
-			CVector tip = c * ((len + model.radius) / len);
-			bladeStart = PspXform(hand, 0.0f, 0.0f, 0.0f);
-			bladeEnd = PspXform(hand, tip.x, tip.y, tip.z);
-			fromModel = true;
-		}
-	}
-
+	bool fromModel = model.radius > 0.05f;
 	CColModel *col = ((CPedModelInfo*)CModelInfo::GetModelInfo(victim->GetModelIndex()))->AnimatePedColModelSkinnedWorld(victim->GetClump());
 	if (col == nil || col->numSpheres <= 0)
 		return PEDPIECE_TORSO;
@@ -556,15 +599,8 @@ PspBladePiece(CPed *attacker, CPed *victim, eWeaponType type, const CVector &hit
 	float bestDist = 1.0e9f, nearestDist = 1.0e9f;
 	for (int i = 0; i < col->numSpheres; i++) {
 		CColSphere *s = &col->spheres[i];
-		if (onlyStillOn) {
-			// (a dying character under the chainsaw: the parts still on,
-			// and the blade has to really reach them)
-			int p = s->piece;
-			if (p == PEDPIECE_LEFTARM && victim->m_losearmL || p == PEDPIECE_RIGHTARM && victim->m_losearmR ||
-			    p == PEDPIECE_LEFTLEG && victim->m_loselegL || p == PEDPIECE_RIGHTLEG && victim->m_loselegR ||
-			    p == PEDPIECE_HEAD && victim->m_losehead)
-				continue;
-		}
+		if (onlyStillOn && PspPartLost(victim, s->piece))
+			continue;	// (a dying character under the chainsaw: the parts still on)
 		float d = PspDistToSegment(s->center, bladeStart, bladeEnd) - s->radius;
 		if (d < bestDist) { bestDist = d; best = i; }
 		float h = (s->center - hitPoint).Magnitude() - s->radius;

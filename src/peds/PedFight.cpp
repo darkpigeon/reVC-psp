@@ -2658,27 +2658,142 @@ CPed::ClearInvestigateEvent(void)
 // one just goes, as in VC
 static bool pspHeadFlies;
 
-// the attacker is swinging with knife.ifp's WEAPON_knife_1 or WEAPON_knife_2:
-// ANIM_ATTACK_1 / ANIM_ATTACK_2 (205, 206) of the knife group (ASSOCGRP_KNIFE,
-// 9; every weapon group has its own ANIM_ATTACK_1/2): the only swings a
-// katana or machete cuts parts off with
+// the attacker is swinging with knife.ifp's WEAPON_knife_1, WEAPON_knife_2
+// or knife_part: ANIM_ATTACK_1 / ANIM_ATTACK_2 / ANIM_MELEE_ATTACK_START
+// (205, 206, 207) of the knife group (ASSOCGRP_KNIFE, 9; every weapon group
+// has its own): the only swings a katana or machete cuts parts off with
+// (knife_part is the player's first swing: its hit comes 0.2 s in)
 static bool
 PspKnifeSwing(CEntity *attacker)
 {
 	if (attacker == nil || !attacker->IsPed() || ((CPed*)attacker)->GetClump() == nil)
 		return false;
 	RpClump *clump = ((CPed*)attacker)->GetClump();
-	CAnimBlendAssociation *a = RpAnimBlendClumpGetAssociation(clump, ANIM_ATTACK_1);
-	if (a && a->groupId == ASSOCGRP_KNIFE && a->blendAmount > 0.0f)
-		return true;
-	a = RpAnimBlendClumpGetAssociation(clump, ANIM_ATTACK_2);
-	return a && a->groupId == ASSOCGRP_KNIFE && a->blendAmount > 0.0f;
+	static const AnimationId swings[] = { ANIM_ATTACK_1, ANIM_ATTACK_2, ANIM_MELEE_ATTACK_START };
+	for (int i = 0; i < 3; i++) {
+		CAnimBlendAssociation *a = RpAnimBlendClumpGetAssociation(clump, swings[i]);
+		if (a && a->groupId == ASSOCGRP_KNIFE && a->blendAmount > 0.0f)
+			return true;
+	}
+	return false;
+}
+
+// Katana and machete: the game decides a hit early in the swing (0.2 s into
+// knife_part), before the blade gets to the victim, so the part it cuts is
+// found by following the blade through the rest of the swing: a killing
+// blow (that won its chance) leaves a pending cut, and every frame
+// (pspBladeFollowStep, psp.cpp) the blade (Weapon.cpp) is measured against
+// the victim's arms, legs and head still on. After 0.35 s the one it came
+// closest to goes, if the blade got within 15 cm of it; else nothing.
+extern bool PspBladeSegment(CPed *attacker, eWeaponType type, CVector &bladeStart, CVector &bladeEnd, RwSphere *modelOut);
+extern int PspNearestPart(CPed *victim, const CVector &a, const CVector &b, bool onlyCuttable, float &dist);
+extern void pspLog(const char *str);
+#define PSP_MAX_FOLLOWS 4
+struct PspBladeFollow
+{
+	CPed *victim, *attacker;	// (references: nil when deleted)
+	eWeaponType weapon;
+	uint32 start;
+	int32 frames;
+	int32 bestPiece;
+	float bestDist;
+	uint8 direction;
+};
+static PspBladeFollow pspFollows[PSP_MAX_FOLLOWS];
+
+static void
+PspStartBladeFollow(CPed *victim, CPed *attacker, eWeaponType weapon, uint8 direction)
+{
+	for (int i = 0; i < PSP_MAX_FOLLOWS; i++) {
+		PspBladeFollow *f = &pspFollows[i];
+		if (f->victim || f->attacker)
+			continue;
+		f->victim = victim;
+		victim->RegisterReference((CEntity**)&f->victim);
+		f->attacker = attacker;
+		attacker->RegisterReference((CEntity**)&f->attacker);
+		f->weapon = weapon;
+		f->start = CTimer::GetTimeInMilliseconds();
+		f->frames = 0;
+		f->bestPiece = -1;
+		f->bestDist = 1.0e9f;
+		f->direction = direction;
+		return;
+	}
+}
+
+static void
+PspEndBladeFollow(PspBladeFollow *f)
+{
+	if (f->victim)
+		f->victim->CleanUpOldReference((CEntity**)&f->victim);
+	if (f->attacker)
+		f->attacker->CleanUpOldReference((CEntity**)&f->attacker);
+	f->victim = f->attacker = nil;
 }
 
 // A chainsaw keeps cutting a character while it's dying (its death
 // animation, PED_DIE): each hit can take off another part the blade reaches
 // (Weapon.cpp picks it among those still on): the player's every time,
 // anyone else's 1 in 10, as its killing blow.
+void
+pspBladeFollowStep(void)
+{
+	static int told;
+	for (int i = 0; i < PSP_MAX_FOLLOWS; i++) {
+		PspBladeFollow *f = &pspFollows[i];
+		if (f->victim == nil && f->attacker == nil)
+			continue;
+		if (f->victim == nil || f->attacker == nil) {
+			PspEndBladeFollow(f);	// (one of them went)
+			continue;
+		}
+		CVector a, b;
+		float d;
+		if (PspBladeSegment(f->attacker, f->weapon, a, b, nil)) {
+			int piece = PspNearestPart(f->victim, a, b, true, d);
+			if (piece >= 0 && d < f->bestDist) {
+				f->bestDist = d;
+				f->bestPiece = piece;
+			}
+			f->frames++;
+		}
+		if (CTimer::GetTimeInMilliseconds() - f->start < 350)
+			continue;
+		CPed *victim = f->victim;
+		bool cut = f->bestPiece >= 0 && f->bestDist < 0.15f;
+		if (told < 20) {
+			told++;
+			static const char *names[] = { "torso", "stomach", "left arm", "right arm", "left leg", "right leg", "head" };
+			char buf[200];
+			snprintf(buf, sizeof(buf), "MELEE %s swing followed %d frames: closest %s, %d cm: %s%s\n",
+				f->weapon == WEAPONTYPE_KATANA ? "katana" : "machete", f->frames,
+				f->bestPiece >= PEDPIECE_TORSO && f->bestPiece <= PEDPIECE_HEAD ? names[f->bestPiece - PEDPIECE_TORSO] : "nothing",
+				f->bestDist < 1.0e8f ? (int)(f->bestDist * 100.0f) : -1, cut ? "cut off" : "not reached",
+				told == 20 ? " (not logged again)" : "");
+			pspLog(buf);
+		}
+		if (cut) {
+			switch (f->bestPiece) {
+			case PEDPIECE_LEFTARM: if (!victim->m_losearmL) victim->RemoveBodyPart(PED_UPPERARML, f->direction); break;
+			case PEDPIECE_RIGHTARM: if (!victim->m_losearmR) victim->RemoveBodyPart(PED_UPPERARMR, f->direction); break;
+			case PEDPIECE_LEFTLEG: if (!victim->m_loselegL) victim->RemoveBodyPart(PED_UPPERLEGL, f->direction); break;
+			case PEDPIECE_RIGHTLEG: if (!victim->m_loselegR) victim->RemoveBodyPart(PED_UPPERLEGR, f->direction); break;
+			case PEDPIECE_HEAD:
+				if (!victim->m_losehead) {
+					pspHeadFlies = true;
+					victim->RemoveBodyPart(PED_HEAD, f->direction);
+					pspHeadFlies = false;
+				}
+				break;
+			default:
+				break;
+			}
+		}
+		PspEndBladeFollow(f);
+	}
+}
+
 void
 CPed::PspChainsawCutDying(CEntity *attacker, ePedPieceTypes piece, uint8 direction)
 {
@@ -2840,10 +2955,17 @@ CPed::InflictDamage(CEntity *damagedBy, eWeaponType method, float damage, ePedPi
 				// machete and katana, every time with the chainsaw; anyone
 				// else's 1 in 10. A head flies off too (pspHeadFlies). The
 				// katana and machete only in a WEAPON_knife_1 / _2 swing.
-				if ((method == WEAPONTYPE_MACHETE || method == WEAPONTYPE_KATANA || method == WEAPONTYPE_CHAINSAW) &&
-				    !IsPlayer() && !bNoCriticalHits && pedPiece >= PEDPIECE_LEFTARM && pedPiece <= PEDPIECE_HEAD &&
-				    (method == WEAPONTYPE_CHAINSAW || PspKnifeSwing(damagedBy))) {
-					int chance = damagedBy == FindPlayerPed() ? (method == WEAPONTYPE_CHAINSAW ? 1 : 3) : 10;
+				// (the katana and machete: what the blade reaches in the rest of
+				// the swing, PspStartBladeFollow; the death animation as usual)
+				if ((method == WEAPONTYPE_MACHETE || method == WEAPONTYPE_KATANA) && !IsPlayer() && !bNoCriticalHits &&
+				    CGame::nastyGame && PspKnifeSwing(damagedBy)) {
+					int chance = damagedBy == FindPlayerPed() ? 3 : 10;
+					if (CGeneral::GetRandomNumber() % chance == 0)
+						PspStartBladeFollow(this, (CPed*)damagedBy, method, direction);
+				}
+				if (method == WEAPONTYPE_CHAINSAW &&
+				    !IsPlayer() && !bNoCriticalHits && pedPiece >= PEDPIECE_LEFTARM && pedPiece <= PEDPIECE_HEAD) {
+					int chance = damagedBy == FindPlayerPed() ? 1 : 10;
 					if (chance == 1 || CGeneral::GetRandomNumber() % chance == 0) {
 						switch (pedPiece) {
 						case PEDPIECE_LEFTARM: dieAnim = ANIM_STD_KO_SHOT_ARM_L; RemoveBodyPart(PED_UPPERARML, direction); break;
