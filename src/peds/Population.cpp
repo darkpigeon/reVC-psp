@@ -119,6 +119,8 @@ CPopulation::RemovePed(CPed *ent)
 }
 
 #ifdef PSP
+extern void pspLog(const char *str);
+
 // At most dead_body_limit dead characters (psp_settings.txt, 12) lie around:
 // past that, random characters' bodies go (off screen first, then the ones
 // dead longest) until the count is back to the limit. Characters made by
@@ -164,7 +166,7 @@ pspLimitDeadBodies(void)
 				dead, pspDeadBodyLimit, told == 3 ? " (not logged again)" : "");
 			pspLog(b);
 		}
-		RemovePed(pick);
+		CPopulation::RemovePed(pick);
 		dead--;
 	}
 }
