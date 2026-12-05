@@ -1267,11 +1267,15 @@ CPlayerPed::ProcessPlayerWeapon(CPad *padUsed)
 	if (!m_pFire) {
 		eWeaponType weapon = GetWeapon()->m_eWeaponType;
 #ifdef PSP
-		// free aim (R + down, like VCS): pistols and SMGs aim in first person
+		// free aim (R + down, like VCS): pistols, SMGs, shotguns, the
+		// flamethrower and the minigun aim in first person (the shotguns and
+		// the flamethrower then fire where the camera looks: Weapon.cpp)
 		extern int pspFreeAimReq;
 		if (pspFreeAimReq && padUsed->GetTarget() && !m_attachedTo &&
 			(weapon == WEAPONTYPE_COLT45 || weapon == WEAPONTYPE_PYTHON || weapon == WEAPONTYPE_UZI ||
-			 weapon == WEAPONTYPE_TEC9 || weapon == WEAPONTYPE_SILENCED_INGRAM || weapon == WEAPONTYPE_MP5)) {
+			 weapon == WEAPONTYPE_TEC9 || weapon == WEAPONTYPE_SILENCED_INGRAM || weapon == WEAPONTYPE_MP5 ||
+			 weapon == WEAPONTYPE_SHOTGUN || weapon == WEAPONTYPE_SPAS12_SHOTGUN || weapon == WEAPONTYPE_STUBBY_SHOTGUN ||
+			 weapon == WEAPONTYPE_FLAMETHROWER || weapon == WEAPONTYPE_MINIGUN)) {
 			ClearWeaponTarget();
 			TheCamera.SetNewPlayerWeaponMode(CCam::MODE_M16_1STPERSON, 0, 0);
 			m_fMoveSpeed = 0.0f;

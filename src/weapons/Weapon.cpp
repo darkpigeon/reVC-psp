@@ -1652,6 +1652,17 @@ CWeapon::DoBulletImpact(CEntity *shooter, CEntity *victim,
 }
 
 
+#ifdef PSP
+// the player in free aim (R + down: the M16's first-person camera with a
+// pistol, SMG, shotgun, the flamethrower or minigun, PlayerPed.cpp): shots
+// go where the camera looks
+static bool
+PspFirstPersonAim(CEntity *shooter)
+{
+	return shooter == FindPlayerPed() && TheCamera.Cams[TheCamera.ActiveCam].Mode == CCam::MODE_M16_1STPERSON;
+}
+#endif
+
 bool
 CWeapon::FireShotgun(CEntity *shooter, CVector *fireSource)
 {
@@ -1733,9 +1744,24 @@ CWeapon::FireShotgun(CEntity *shooter, CVector *fireSource)
 		CColPoint point;
 		CEntity *victim;
 
+#ifdef PSP
+		bool pspFirst = PspFirstPersonAim(shooter);
+		if ( pspFirst || shooter == FindPlayerPed() && TheCamera.Cams[0].Using3rdPersonMouseCam() )
+#else
 		if ( shooter == FindPlayerPed() && TheCamera.Cams[0].Using3rdPersonMouseCam() )
+#endif
 		{
 			CVector Left;
+#ifdef PSP
+			if (pspFirst) {
+				// from the camera along its front, the pellets spread to the sides
+				CCam *cam = &TheCamera.Cams[TheCamera.ActiveCam];
+				source = cam->Source;
+				target = cam->Source + cam->Front;
+				Left = CrossProduct(cam->Front, cam->Up);
+			}
+			else
+#endif
 #ifdef FREE_CAM
 			if (CCamera::bFreeCam) {
 				CPlayerPed* shooterPed = (CPlayerPed*)shooter;
@@ -1756,7 +1782,15 @@ CWeapon::FireShotgun(CEntity *shooter, CVector *fireSource)
 			CWorld::bIncludeCarTyres = true;
 			CWorld::bIncludeBikers = true;
 			CWorld::bIncludeDeadPeds = true;
+#ifdef PSP
+			if (pspFirst)
+				CWorld::pIgnoreEntity = shooter;	// (the line starts in the player's head)
+#endif
 			ProcessLineOfSight(source, target, point, victim, m_eWeaponType, shooter, true, true, true, true, true, false, false);
+#ifdef PSP
+			if (pspFirst)
+				CWorld::pIgnoreEntity = nil;
+#endif
 			CWorld::bIncludeDeadPeds = false;
 			CWorld::bIncludeCarTyres = false;
 		}
@@ -2187,6 +2221,17 @@ CWeapon::FireAreaEffect(CEntity *shooter, CVector *fireSource)
 	CVector target;
 	CVector dir;
 
+#ifdef PSP
+	if ( PspFirstPersonAim(shooter) )
+	{
+		// free aim: the flames go where the camera looks
+		CCam *cam = &TheCamera.Cams[TheCamera.ActiveCam];
+		source = *fireSource;
+		dir    = cam->Front;
+		target = *fireSource + dir * info->m_fRange;
+	}
+	else
+#endif
 	if ( shooter == FindPlayerPed() && TheCamera.Cams[0].Using3rdPersonMouseCam() )
 	{
 #ifdef FREE_CAM
