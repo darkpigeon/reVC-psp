@@ -1,12 +1,6 @@
 #include "common.h"
 
 #include "Script.h"
-#ifdef PSP
-#include "../skel/psp/psptune.h"
-#endif
-#if defined(PSP) && !defined(N3DS)
-extern "C" unsigned int sceKernelGetSystemTimeLow(void);
-#endif
 #include "ScriptCommands.h"
 
 #include "Camera.h"
@@ -734,37 +728,11 @@ int8 CRunningScript::ProcessCommands300To399(int32 command)
 	{
 		CollectParameters(&m_nIp, 4);
 		if (DMAudio.IsAudioInitialised()) {
-#if defined(PSP) && !defined(N3DS)
-			// The 11 shop scripts took 30-39 ms each on this command, many
-			// times a second, near the North Point Mall with a wanted level
-			// (with REMOVE_SOUNDs of sounds that didn't exist). Its code is
-			// small: this tells the time it took from the game's own CPU
-			// time (the rest: waiting, or the audio threads running first)
-			// and how full the pools are.
-			uint32 w0 = sceKernelGetSystemTimeLow(), c0 = pspThreadCpuUs();
-			cAudioScriptObject* obj = new cAudioScriptObject();
-			uint32 w1 = sceKernelGetSystemTimeLow();
-			obj->Posn = *(CVector*)&ScriptParams[0];
-			obj->AudioId = ScriptParams[3];
-			obj->AudioEntity = DMAudio.CreateLoopingScriptObject(obj);
-			ScriptParams[0] = CPools::GetAudioScriptObjectPool()->GetIndex(obj);
-			uint32 w2 = sceKernelGetSystemTimeLow(), c2 = pspThreadCpuUs();
-			static int logged;
-			if (w2 - w0 > 5000 && logged < 40) {
-				logged++;
-				debug("SOUND add %.8s id %d at %d %d %d: %u ms (the game's own CPU %u ms; new %u ms, audio entity %u ms), script sounds %d of %d, entity %d\n",
-					m_abScriptName, (int)obj->AudioId, (int)obj->Posn.x, (int)obj->Posn.y, (int)obj->Posn.z,
-					(w2 - w0) / 1000, (c2 - c0) / 1000, (w1 - w0) / 1000, (w2 - w1) / 1000,
-					CPools::GetAudioScriptObjectPool()->GetNoOfUsedSpaces(), CPools::GetAudioScriptObjectPool()->GetSize(),
-					(int)obj->AudioEntity);
-			}
-#else
 			cAudioScriptObject* obj = new cAudioScriptObject();
 			obj->Posn = *(CVector*)&ScriptParams[0];
 			obj->AudioId = ScriptParams[3];
 			obj->AudioEntity = DMAudio.CreateLoopingScriptObject(obj);
 			ScriptParams[0] = CPools::GetAudioScriptObjectPool()->GetIndex(obj);
-#endif
 		}
 		else
 			ScriptParams[0] = -1;
@@ -776,7 +744,20 @@ int8 CRunningScript::ProcessCommands300To399(int32 command)
 		CollectParameters(&m_nIp, 1);
 		cAudioScriptObject* obj = CPools::GetAudioScriptObjectPool()->GetAt(ScriptParams[0]);
 		if (!obj){
+#ifdef PSP
+			// The shop scripts (shop1-5, ammu1-3, hard1-3) remove their
+			// robbery alarm ($865, made only in a hold-up) every time they
+			// tidy up, many times a second near a shop: 759 of these lines
+			// in one log, each one a Memory Stick write (30-39 ms) with the
+			// log writing every line. Only the first few are logged.
+			static int told;
+			if (told < 3) {
+				told++;
+				debug("REMOVE_SOUND - Sound doesn't exist%s\n", told == 3 ? " (not logged again)" : "");
+			}
+#else
 			debug("REMOVE_SOUND - Sound doesn't exist\n");
+#endif
 			return 0;
 		}
 		DMAudio.DestroyLoopingScriptObject(obj->AudioEntity);

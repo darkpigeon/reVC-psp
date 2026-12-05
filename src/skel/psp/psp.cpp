@@ -3325,23 +3325,6 @@ psGrabScreen(RwCamera *pCamera)
 	return nil;
 }
 
-// the calling thread's own CPU time: a wait or the audio threads (which
-// run before the game's) don't count, unlike sceKernelGetSystemTimeLow
-uint32
-pspThreadCpuUs(void)
-{
-#ifdef N3DS
-	return 0;
-#else
-	SceKernelThreadRunStatus st;
-	memset(&st, 0, sizeof(st));
-	st.size = sizeof(st);
-	if(sceKernelReferThreadRunStatus(0, &st) < 0)
-		return 0;
-	return st.runClocks.low;
-#endif
-}
-
 RwUInt32
 psTimerMS(void)
 {
