@@ -531,6 +531,23 @@ PspBladePiece(CPed *attacker, CPed *victim, eWeaponType type, const CVector &hit
 	CVector bladeStart = PspXform(hand, 0.02f, 0.05f, 0.07f);
 	CVector bladeEnd = type == WEAPONTYPE_KATANA ? PspXform(hand, 0.096f, -0.0175f, 1.096f) :
 		type == WEAPONTYPE_MACHETE ? PspXform(hand, 0.05f, 0.0f, 0.65f) : PspXform(hand, 0.05f, 0.0f, 0.75f);
+	// The machete and chainsaw (no numbers in the game: the chainsaw's were
+	// a guess, its blade 30-40 cm off the body in a log): the weapon model
+	// itself, held in the hand, from the grip through the middle of its
+	// bounding sphere to its far side.
+	RwSphere model = { { 0.0f, 0.0f, 0.0f }, 0.0f };
+	bool fromModel = false;
+	if (type != WEAPONTYPE_KATANA && attacker->m_pWeaponModel && RpAtomicGetGeometry(attacker->m_pWeaponModel)) {
+		model = *RpMorphTargetGetBoundingSphere(RpGeometryGetMorphTarget(RpAtomicGetGeometry(attacker->m_pWeaponModel), 0));
+		CVector c(model.center.x, model.center.y, model.center.z);
+		float len = c.Magnitude();
+		if (len > 0.05f && model.radius > 0.05f) {
+			CVector tip = c * ((len + model.radius) / len);
+			bladeStart = PspXform(hand, 0.0f, 0.0f, 0.0f);
+			bladeEnd = PspXform(hand, tip.x, tip.y, tip.z);
+			fromModel = true;
+		}
+	}
 
 	CColModel *col = ((CPedModelInfo*)CModelInfo::GetModelInfo(victim->GetModelIndex()))->AnimatePedColModelSkinnedWorld(victim->GetClump());
 	if (col == nil || col->numSpheres <= 0)
@@ -562,12 +579,14 @@ PspBladePiece(CPed *attacker, CPed *victim, eWeaponType type, const CVector &hit
 		told++;
 		static const char *names[] = { "torso", "stomach", "left arm", "right arm", "left leg", "right leg", "head" };
 		int piece = col->spheres[pick].piece;
-		char b[200];
-		snprintf(b, sizeof(b), "MELEE %s by %s: %s (blade %d cm from the nearest sphere, %s; hit point %d cm)%s\n",
+		char b[260];
+		snprintf(b, sizeof(b), "MELEE %s by %s: %s (blade %d cm from the nearest sphere, %s; hit point %d cm; blade from %s: model sphere %d %d %d r %d cm)%s\n",
 			type == WEAPONTYPE_KATANA ? "katana" : type == WEAPONTYPE_MACHETE ? "machete" : "chainsaw",
 			attacker->IsPlayer() ? "the player" : "a character",
 			piece >= PEDPIECE_TORSO && piece <= PEDPIECE_HEAD ? names[piece - PEDPIECE_TORSO] : "?",
 			(int)(bestDist * 100.0f), byBlade ? "by the blade" : "by the hit point", (int)(nearestDist * 100.0f),
+			fromModel ? "the model" : "fixed numbers",
+			(int)(model.center.x * 100.0f), (int)(model.center.y * 100.0f), (int)(model.center.z * 100.0f), (int)(model.radius * 100.0f),
 			told == 20 ? " (not logged again)" : "");
 		pspLog(b);
 	}
