@@ -2657,6 +2657,34 @@ CPed::ClearInvestigateEvent(void)
 // a head cut off by a blade flies off as a piece (RemoveBodyPart); a shot
 // one just goes, as in VC
 static bool pspHeadFlies;
+
+// A chainsaw keeps cutting a character while it's dying (its death
+// animation, PED_DIE): each hit can take off another part the blade reaches
+// (Weapon.cpp picks it among those still on): the player's every time,
+// anyone else's 1 in 10, as its killing blow.
+void
+CPed::PspChainsawCutDying(CEntity *attacker, ePedPieceTypes piece, uint8 direction)
+{
+	if (IsPlayer() || bNoCriticalHits || m_nPedState != PED_DIE || !CGame::nastyGame)
+		return;
+	if (attacker != FindPlayerPed() && CGeneral::GetRandomNumber() % 10 != 0)
+		return;
+	switch (piece) {
+	case PEDPIECE_LEFTARM: if (!m_losearmL) RemoveBodyPart(PED_UPPERARML, direction); break;
+	case PEDPIECE_RIGHTARM: if (!m_losearmR) RemoveBodyPart(PED_UPPERARMR, direction); break;
+	case PEDPIECE_LEFTLEG: if (!m_loselegL) RemoveBodyPart(PED_UPPERLEGL, direction); break;
+	case PEDPIECE_RIGHTLEG: if (!m_loselegR) RemoveBodyPart(PED_UPPERLEGR, direction); break;
+	case PEDPIECE_HEAD:
+		if (!m_losehead) {
+			pspHeadFlies = true;
+			RemoveBodyPart(PED_HEAD, direction);
+			pspHeadFlies = false;
+		}
+		break;
+	default:
+		break;
+	}
+}
 #endif
 
 bool
@@ -3292,7 +3320,7 @@ CPed::RemoveBodyPart(PedNode nodeId, int8 direction)
 			{
 				bool lost = nodeId == PED_UPPERARML ? m_losearmL : nodeId == PED_UPPERARMR ? m_losearmR :
 					nodeId == PED_UPPERLEGL ? m_loselegL : nodeId == PED_UPPERLEGR ? m_loselegR :
-					nodeId == PED_HEAD ? !pspHeadFlies || bBodyPartJustCameOff && m_bodyPartBleeding == PED_HEAD : true;
+					nodeId == PED_HEAD ? !pspHeadFlies || m_losehead : true;
 				// (in an interior none: the limb just goes, nothing stays loaded)
 				if (!lost && !IsPlayer() && pspFlyingLimbs &&
 				    (CGame::currArea == AREA_MAIN_MAP || CGame::currArea == AREA_EVERYWHERE))

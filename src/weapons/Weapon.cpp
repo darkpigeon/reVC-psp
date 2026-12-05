@@ -516,7 +516,7 @@ PspDistToSegment(const CVector &p, const CVector &a, const CVector &b)
 // them (its pose a frame old, an odd hold), the sphere nearest the game's
 // own hit point instead. PEDPIECE_TORSO when it can't tell.
 static ePedPieceTypes
-PspBladePiece(CPed *attacker, CPed *victim, eWeaponType type, const CVector &hitPoint)
+PspBladePiece(CPed *attacker, CPed *victim, eWeaponType type, const CVector &hitPoint, bool onlyStillOn = false)
 {
 	if (!IsClumpSkinned(attacker->GetClump()) || !IsClumpSkinned(victim->GetClump()) ||
 	    attacker->m_pFrames[PED_HANDR] == nil)
@@ -539,13 +539,22 @@ PspBladePiece(CPed *attacker, CPed *victim, eWeaponType type, const CVector &hit
 	float bestDist = 1.0e9f, nearestDist = 1.0e9f;
 	for (int i = 0; i < col->numSpheres; i++) {
 		CColSphere *s = &col->spheres[i];
+		if (onlyStillOn) {
+			// (a dying character under the chainsaw: the parts still on,
+			// and the blade has to really reach them)
+			int p = s->piece;
+			if (p == PEDPIECE_LEFTARM && victim->m_losearmL || p == PEDPIECE_RIGHTARM && victim->m_losearmR ||
+			    p == PEDPIECE_LEFTLEG && victim->m_loselegL || p == PEDPIECE_RIGHTLEG && victim->m_loselegR ||
+			    p == PEDPIECE_HEAD && victim->m_losehead)
+				continue;
+		}
 		float d = PspDistToSegment(s->center, bladeStart, bladeEnd) - s->radius;
 		if (d < bestDist) { bestDist = d; best = i; }
 		float h = (s->center - hitPoint).Magnitude() - s->radius;
 		if (h < nearestDist) { nearestDist = h; nearest = i; }
 	}
 	bool byBlade = bestDist < 0.4f;
-	int pick = byBlade ? best : nearest;
+	int pick = byBlade ? best : onlyStillOn ? -1 : nearest;
 	if (pick < 0)
 		return PEDPIECE_TORSO;
 	static int told;
@@ -723,6 +732,14 @@ CWeapon::FireMelee(CEntity *shooter, CVector &fireSource)
 										victimPed->InflictDamage(shooterPed, m_eWeaponType,      info->m_nDamage, hitPiece, localDir);
 								}
 							}
+#ifdef PSP
+							else if ( m_eWeaponType == WEAPONTYPE_CHAINSAW && victimPed->GetPedState() == PED_DIE )
+							{
+								// still dying: the chainsaw can take off more (PedFight.cpp)
+								ePedPieceTypes cutPiece = PspBladePiece(shooterPed, victimPed, m_eWeaponType, fireSource, true);
+								victimPed->PspChainsawCutDying(shooterPed, cutPiece, localDir);
+							}
+#endif
 
 							if ( CGame::nastyGame && victimPed->GetIsOnScreen() )
 							{

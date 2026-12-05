@@ -4902,7 +4902,12 @@ CPed::PreRender(void)
 		RwMatrixScale(upperArmR, &scale, rwCOMBINEPRECONCAT);
 	}
 
+#ifdef PSP
+	// (m_losehead: it stays off when another part comes off after it)
+	if (bBodyPartJustCameOff && (m_bodyPartBleeding == PED_HEAD || m_losehead)) {
+#else
 	if (bBodyPartJustCameOff && m_bodyPartBleeding == PED_HEAD) {
+#endif
 		// scale head to 0 if shot off
 		RpHAnimHierarchy* hier = GetAnimHierarchyFromSkinClump(GetClump());
 		int32 idx = RpHAnimIDGetIndex(hier, ConvertPedNode2BoneTag(PED_HEAD));

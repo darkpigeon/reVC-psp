@@ -689,6 +689,9 @@ public:
 	void SetDead(void);
 	void ApplyHeadShot(eWeaponType weaponType, CVector pos, bool evenOnPlayer);
 	void RemoveBodyPart(PedNode nodeId, int8 direction);
+#ifdef PSP
+	void PspChainsawCutDying(CEntity *attacker, ePedPieceTypes piece, uint8 direction);	// (PedFight.cpp)
+#endif
 	bool OurPedCanSeeThisOne(CEntity *target, bool shootablesDoBlock = false);
 	void Avoid(void);
 	void Attack(void);
