@@ -245,6 +245,7 @@ delete it to get the defaults back) and restart the game.
 | `road_bias`, `decal_bias` | 6, 3 | Keep distant roads and ground details from flickering (0 = off). |
 | `ground_fix` | 0 | Leave at 0. |
 | `show_fps` | 1 | Timing lines in the log (only written while testing). |
+| `chase_sounds` | 1 | 1 = lighter sounds while a police or emergency siren is near: only the nearest siren, no other traffic's engines, footsteps, people's voices (except the 3 nearest cops) or background loops. Your vehicle, police vehicles, the police radio, gunfire, crashes, explosions, mission speech and music stay. 0 = every sound as usual. |
 | `crash_log` | 0 | 1 = write `reVC_log.txt` (and `reVC_crash.txt` on a PSP) for crash reports, see below. 2 = every log line at once. |
 
 If the game is slow, lower `min_draw_distance` first (300, then 200), then the densities.

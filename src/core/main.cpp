@@ -11,6 +11,7 @@
 
 #ifdef PSP
 #include "../skel/psp/psptune.h"
+uint32 pspAudioGameUs;
 #endif
 #include "main.h"
 #include "CdStream.h"
@@ -1701,7 +1702,13 @@ Idle(void *arg)
 	PROF_END(0);
 
 	tbStartTimer(0, "DMAudio.Service");
+#ifdef PSP
+	unsigned int pspAu0 = sceKernelGetSystemTimeLow();
+#endif
 	DMAudio.Service();
+#ifdef PSP
+	pspAudioGameUs += sceKernelGetSystemTimeLow() - pspAu0;	// (PROF audio; still in renderlist too)
+#endif
 	tbEndTimer("DMAudio.Service");
 
 	if(CGame::bDemoMode && CTimer::GetTimeInMilliseconds() > (3*60 + 30)*1000 && !CCutsceneMgr::IsCutsceneProcessing()){

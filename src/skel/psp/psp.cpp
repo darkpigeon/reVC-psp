@@ -384,6 +384,8 @@ pspLogWriteNow(const char *str)
 static int pspHeapLimitKB;
 static float pspReflectionDistance = 45.0f;
 static bool gotReflectionDistance;	// car_reflections_distance: the cars' shine is gone this far away (fades from 55% of it)
+int pspChaseSounds = 1;	// chase_sounds: lighter sounds while a siren is near (AudioLogic.cpp)
+static bool gotChaseSounds;
 static int pspVectorUnit = 1;
 static int autoLoadSlot;
 int pspRadioStep;	// d-pad radio: +1 next, -1 previous station (read by the music manager)
@@ -602,6 +604,11 @@ static const char *tuneHelp =
 	"# motion_blur: 1 = trails when driving fast, like VCS (default), 2 = stronger, 0 = off\n"
 	"# malibu_crowd: 1 = every dancer in the Malibu is drawn (as in the PC game), 0 = every\n"
 	"#   second one hidden outside missions (faster in the club)\n"
+	"# chase_sounds: 1 = lighter sounds while a police or emergency siren is near (less\n"
+	"#   for the CPU and memory stick): only the nearest siren, no other traffic's engines,\n"
+	"#   footsteps, people's voices (but the 3 nearest cops') or background loops; your\n"
+	"#   vehicle, police vehicles, the police radio, gunfire, crashes, explosions, mission\n"
+	"#   speech and music stay. 0 = every sound as usual\n"
 	"# crash_log: 1 = write reVC_log.txt, and reVC_crash.txt when the game crashes on a PSP,\n"
 	"#   to send in with a crash report (a little slower); 2 = also every line at once; 0 = off\n";
 
@@ -676,6 +683,7 @@ pspLoadTune(void)
 #endif
 			else if(strcmp(key, "car_reflections") == 0) pspTune.carReflections = (int)val;
 			else if(strcmp(key, "car_reflections_distance") == 0){ pspReflectionDistance = Clamp(val, 5.0f, 300.0f); gotReflectionDistance = true; found--; }
+			else if(strcmp(key, "chase_sounds") == 0){ pspChaseSounds = (int)val != 0; gotChaseSounds = true; found--; }
 			else if(strcmp(key, "crash_log") == 0) ;	// (read at the start: crashLogSetting)
 			else if(strcmp(key, "audio") == 0) pspTune.audio = (int)val;
 			else if(strcmp(key, "near_clip") == 0) pspTune.nearClip = Clamp(val, 0.5f, 3.0f);
@@ -794,7 +802,7 @@ pspLoadTune(void)
 #endif
 	// new file, or settings added by a newer version missing: (re)write it
 	// with the current values so every setting is listed
-	if(found < 29 || version < SETTINGS_VERSION || limited || oldName || !gotReflectionDistance){	// (a file from before car_reflections_distance: written again with it)	// (limited: the file shows what's used)
+	if(found < 29 || version < SETTINGS_VERSION || limited || oldName || !gotReflectionDistance || !gotChaseSounds){	// (a file from before car_reflections_distance: written again with it)	// (limited: the file shows what's used)
 		f = fopen(pspUserPath(SETTINGS_FILE), "w");
 		if(f){
 			fputs(tuneHelp, f);
@@ -816,14 +824,15 @@ pspLoadTune(void)
 			if(pspTune.batchDiscOrder)
 				fprintf(f, "batch_disc_order=1\n");
 			fprintf(f, "car_reflections_distance=%d\n", (int)pspReflectionDistance);
+			fprintf(f, "chase_sounds=%d\n", pspChaseSounds);
 			fclose(f);
 		}
 	}
 	char b[256];
-	snprintf(b, sizeof(b), "settings: draw_distance %d lod_scale %.2f peds %.2f cars %.2f shadows %d particles %d water %d reflections %d ground_fix %.1f audio %d music %d near %.2f bias %d/%d\n",
+	snprintf(b, sizeof(b), "settings: draw_distance %d lod_scale %.2f peds %.2f cars %.2f shadows %d particles %d water %d reflections %d ground_fix %.1f audio %d music %d near %.2f bias %d/%d chase_sounds %d\n",
 		(int)pspTune.drawDistance, pspTune.lodScale, pspTune.pedDensity, pspTune.carDensity,
 		pspTune.shadows, pspTune.particles, pspTune.detailWater, pspTune.carReflections, pspTune.groundFix,
-		pspTune.audio, pspTune.music, pspTune.nearClip, pspTune.roadDepthBias, pspTune.decalDepthBias);
+		pspTune.audio, pspTune.music, pspTune.nearClip, pspTune.roadDepthBias, pspTune.decalDepthBias, pspChaseSounds);
 	pspLog(b);
 	extern int pspApplyHeapLimit(int);
 	pspApplyHeapLimit(pspHeapLimitKB);
@@ -3219,6 +3228,8 @@ psCameraShowRaster(RwCamera *camera)
 			pspLog(cb);
 			pspRouteSearches = pspRouteReused = pspRouteCycles = pspColTris = pspShadowTris = 0;
 		}
+		pspAudioProfLine(pspAudioGameUs, 60);
+		pspAudioGameUs = 0;
 		{
 			// characters' animations over the window: how many were animated
 			// on screen a frame, how many of them got a pose, crowd mode share

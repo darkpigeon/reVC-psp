@@ -111,13 +111,38 @@ static uint32 gPlayerTalkSfx = UINT32_MAX;
 static uint8 *gPlayerTalkData;
 static uint32 gPlayerTalkDataSize;
 
+// For the "PROF audio" line (pspAudioProfLine, every 60 frames)
+static uint32 profLoaded, profLoadedBytes, profStickUs, profEvicted;
+static uint32 profLoadCpuUs, profMusicCpuUs;	// the decoder thread's own CPU: loading, music
+static uint32 profMixBlocks, profMixChannels;	// mix rounds, sounds mixed in them
+// a thread's own CPU time so far in microseconds (0: the calling thread)
+static uint32
+threadCpuUs(SceUID th)
+{
+#ifdef N3DS
+	return 0;
+#else
+	if(th < 0)
+		return 0;
+	SceKernelThreadRunStatus st;
+	memset(&st, 0, sizeof(st));
+	st.size = sizeof(st);
+	if(sceKernelReferThreadRunStatus(th, &st) < 0)
+		return 0;
+	return st.runClocks.low;
+#endif
+}
+
 static bool
 readSfx(uint32 offset, void *dst, uint32 size)
 {
 	if(sfxFile < 0)
 		return false;
-	if(sceIoLseek32(sfxFile, offset, PSP_SEEK_SET) == (int)offset &&
-	   sceIoRead(sfxFile, dst, size) == (int)size)
+	uint32 t0 = sceKernelGetSystemTimeLow();
+	bool ok = sceIoLseek32(sfxFile, offset, PSP_SEEK_SET) == (int)offset &&
+	   sceIoRead(sfxFile, dst, size) == (int)size;
+	profStickUs += sceKernelGetSystemTimeLow() - t0;
+	if(ok)
 		return true;
 	// after sleep mode the PSP's open files are dead: open it again
 	sceIoClose(sfxFile);
@@ -890,6 +915,8 @@ readSfxAdpcm(uint32 offset, uint32 pcmBytes, uint8 *dst)
 static bool
 loadSfxData(uint32 offset, uint32 pcmBytes, void *dst)
 {
+	profLoaded++;
+	profLoadedBytes += pcmBytes;
 	return sfxAdpcm ? readSfxAdpcm(offset, pcmBytes, (uint8*)dst) : readSfx(offset, dst, pcmBytes);
 }
 
@@ -1050,13 +1077,17 @@ decoderMain(SceSize, void*)
 #endif
 	}
 	while(audioRunning){
+		uint32 c0 = threadCpuUs(0);
 		serviceIoQueue();
+		uint32 c1 = threadCpuUs(0);
 		for(int i = 0; i < MAX_STREAMS; i++){
 			lockStreams();
 			serviceStreamRequest(&streams[i]);
 			decodeStream(&streams[i]);
 			unlockStreams();
 		}
+		profLoadCpuUs += c1 - c0;
+		profMusicCpuUs += threadCpuUs(0) - c1;
 		backgroundLengths();
 		if(ioTail != ioHead)
 			sceKernelDelayThread(500);	// more to load: just let the others run a moment
@@ -1234,6 +1265,7 @@ mixerMain(SceSize, void*)
 					continue;
 			}
 			if(c->playing && c->data && (c->volL || c->volR)){
+				profMixChannels++;
 				if(sfxAdpcm)
 					mixChannelAdpcm(c);
 				else
@@ -1260,6 +1292,7 @@ mixerMain(SceSize, void*)
 			if(s->opened && s->playing && !s->paused)
 				mixStream(s);
 		}
+		profMixBlocks++;
 		sceKernelSignalSema(mixLock, 1);
 		int16 *out = outBuf[cur];
 		for(int i = 0; i < MIX_SAMPLES*2; i++){
@@ -1290,6 +1323,36 @@ mixerMain(SceSize, void*)
 
 cSampleManager::cSampleManager(void) { }
 cSampleManager::~cSampleManager(void) { }
+
+// "PROF audio": where sound's CPU time goes, per frame over the last 60
+// frames (gameUs: the game thread's cAudioManager work, DMAudio.Service).
+// The mixer and loader are threads of their own that run before the game
+// whenever they have work, so their time comes off the game's frames too.
+void
+pspAudioProfLine(uint32 gameUs, int frames)
+{
+	static uint32 lastWall, lastMix, lastDec;
+	uint32 wall = sceKernelGetSystemTimeLow(), mix = threadCpuUs(mixThread), dec = threadCpuUs(decodeThread);
+	if(lastWall != 0 && frames > 0){
+		uint32 w = wall - lastWall, m = mix - lastMix, d = dec - lastDec;
+		if(w == 0) w = 1;
+		uint32 f = frames;
+		char b[400];
+		snprintf(b, sizeof(b), "PROF audio ms/frame: game thread %u.%u | mixer thread %u.%u (%u%% of the time, %u.%u sounds mixed) | "
+			"loader thread %u.%u (loading %u.%u, music %u.%u) | sounds loaded %u (%u KB, %u ms waiting on the stick), dropped from cache %u | lighter chase sounds %u of %u frames\n",
+			gameUs/f/1000, gameUs/f/100%10,
+			m/f/1000, m/f/100%10, (uint32)((uint64)m*100/w),
+			profMixBlocks ? profMixChannels/profMixBlocks : 0, profMixBlocks ? profMixChannels*10/profMixBlocks%10 : 0,
+			d/f/1000, d/f/100%10, profLoadCpuUs/f/1000, profLoadCpuUs/f/100%10, profMusicCpuUs/f/1000, profMusicCpuUs/f/100%10,
+			profLoaded, profLoadedBytes/1024, profStickUs/1000, profEvicted, pspChaseQuietFrames, f);
+		pspLog(b);
+	}
+	lastWall = wall; lastMix = mix; lastDec = dec;
+	profLoaded = profLoadedBytes = profStickUs = profEvicted = 0;
+	profLoadCpuUs = profMusicCpuUs = 0;
+	profMixBlocks = profMixChannels = 0;
+	pspChaseQuietFrames = 0;
+}
 
 bool8 cSampleManager::IsMP3RadioChannelAvailable(void) { return FALSE; }
 void cSampleManager::ReleaseDigitalHandle(void) { }
@@ -1723,6 +1786,7 @@ loadSampleIoLocked(tSample *samples, uint32 nSfx)
 		int16 *old = sampleCache[oldest].data;
 		sampleCache[oldest].data = nil;
 		unlockMix();
+		profEvicted++;
 		free(old);
 		cacheUsed -= storedSize(samples[oldest].nSize);
 	}

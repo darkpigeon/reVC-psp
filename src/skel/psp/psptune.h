@@ -109,7 +109,13 @@ extern PspPedDraws pspPedDraws;
 int pspStreamingBudget(void);	// bytes for streamed models
 void pspMemMark(const char *what);	// logs heap use
 void pspMeasureFixedData(int step);	// PSP-1000: measures the fixed game data while loading (psp.cpp)
-int pspSfxCacheUsedKB(void);	// sound effects in the cache (sampman_psp.cpp)
+int pspSfxCacheUsedKB(void);
+extern int pspChaseSounds;	// chase_sounds in psp_settings.txt (psp.cpp)
+extern bool pspChaseQuiet;	// lighter sounds now: a siren is near (AudioLogic.cpp)
+extern uint32 pspChaseQuietFrames;	// frames with them, for the PROF audio line
+void pspChaseSoundsUpdate(void);
+extern uint32 pspAudioGameUs;	// DMAudio.Service's time on the game thread (main.cpp)
+void pspAudioProfLine(uint32 gameUs, int frames);	// the PROF audio line (sampman_psp.cpp)	// sound effects in the cache (sampman_psp.cpp)
 int pspSfxCacheFlush(void);	// drop the effects that aren't playing, KB freed (sampman_psp.cpp)
 void *pspTryMalloc(size_t size);
 int pspHeapUsedKB(void);	// memory in use / the heap's size (psp.cpp)

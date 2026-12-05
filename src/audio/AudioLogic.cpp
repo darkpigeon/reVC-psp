@@ -44,6 +44,9 @@
 #include "Script.h"
 #include "Wanted.h"
 #include "debugmenu.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 #ifndef GTA_PS2
 #define CHANNEL_PLAYER_VEHICLE_ENGINE m_nActiveSamples
@@ -994,6 +997,97 @@ Const static bool8 HornPattern[8][44] = {
      FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, TRUE,  TRUE,  TRUE, TRUE, TRUE, TRUE, TRUE, TRUE,  TRUE,  TRUE,  TRUE, FALSE, FALSE, FALSE, FALSE, FALSE},
 };
 
+#ifdef PSP
+// Lighter sounds in a chase (chase_sounds=1 in psp_settings.txt): while an
+// emergency vehicle's siren is on within earshot (and 2 s after), only the
+// nearest one's siren is played, other traffic's engines and noises,
+// people's footsteps and voices (but the 3 nearest cops') and background
+// loops are left out: not worked out, not loaded, not mixed. Kept: the
+// player, police and emergency vehicles, the police radio, gunfire, crashes,
+// explosions, mission speech and music.
+bool pspChaseQuiet;
+uint32 pspChaseQuietFrames;
+static CVehicle *pspSirenVeh;
+static CPed *pspCopsHeard[3];
+static uint32 pspChaseQuietUntil;
+
+static bool
+PspEmergencyVehicle(CVehicle *veh)
+{
+	if (veh->bIsLawEnforcer || veh->m_vehType == VEHICLE_TYPE_HELI)	// (helicopters: the police's)
+		return true;
+	switch (veh->GetModelIndex()) {
+	case MI_FIRETRUCK: case MI_AMBULAN: case MI_FBICAR: case MI_POLICE: case MI_ENFORCER:
+	case MI_PREDATOR: case MI_FBIRANCH: case MI_VICECHEE: case MI_POLMAV: case MI_HUNTER:
+	case MI_RHINO: case MI_BARRACKS:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static bool
+PspCopHeard(CPed *ped)
+{
+	return ped == pspCopsHeard[0] || ped == pspCopsHeard[1] || ped == pspCopsHeard[2];
+}
+
+// once a frame, before the sounds are worked out (ServiceSoundEffects)
+void
+pspChaseSoundsUpdate(void)
+{
+	pspSirenVeh = nil;
+	pspCopsHeard[0] = pspCopsHeard[1] = pspCopsHeard[2] = nil;
+	if (!pspChaseSounds) {
+		pspChaseQuiet = false;
+		return;
+	}
+	const CVector &c = TheCamera.GetPosition();
+	CVehicle *mine = FindPlayerVehicle();
+	float best = SQR(VEHICLE_SIREN_MAX_DIST);
+	CVehiclePool *vp = CPools::GetVehiclePool();
+	for (int i = vp->GetSize() - 1; i >= 0; i--) {
+		CVehicle *v = vp->GetSlot(i);
+		// (the player's own siren is always heard and doesn't count)
+		if (v == nil || v == mine || !v->m_bSirenOrAlarm || !v->UsesSiren() || v->GetModelIndex() == MI_MRWHOOP ||
+		    v->GetStatus() == STATUS_ABANDONED || v->GetStatus() == STATUS_WRECKED)
+			continue;
+		const CVector &p = v->GetPosition();
+		float d = sq(p.x - c.x) + sq(p.y - c.y) + sq((p.z - c.z) * 0.2f);
+		if (d < best) {
+			best = d;
+			pspSirenVeh = v;
+		}
+	}
+	uint32 now = CTimer::GetTimeInMilliseconds();
+	if (pspSirenVeh)
+		pspChaseQuietUntil = now + 2000;
+	pspChaseQuiet = pspChaseQuietUntil > now && pspChaseQuietUntil - now <= 2000;
+	if (!pspChaseQuiet)
+		return;
+	pspChaseQuietFrames++;
+	float dist[3] = { 1.0e30f, 1.0e30f, 1.0e30f };
+	CPedPool *pp = CPools::GetPedPool();
+	for (int i = pp->GetSize() - 1; i >= 0; i--) {
+		CPed *ped = pp->GetSlot(i);
+		if (ped == nil || ped->m_nPedType != PEDTYPE_COP || ped->DyingOrDead())
+			continue;
+		const CVector &p = ped->GetPosition();
+		float d = sq(p.x - c.x) + sq(p.y - c.y) + sq((p.z - c.z) * 0.2f);
+		for (int k = 0; k < 3; k++)
+			if (d < dist[k]) {
+				for (int m = 2; m > k; m--) {
+					dist[m] = dist[m - 1];
+					pspCopsHeard[m] = pspCopsHeard[m - 1];
+				}
+				dist[k] = d;
+				pspCopsHeard[k] = ped;
+				break;
+			}
+	}
+}
+#endif
+
 void
 cAudioManager::ProcessVehicle(CVehicle* veh)
 {
@@ -1025,6 +1119,18 @@ cAudioManager::ProcessVehicle(CVehicle* veh)
 	else
 		params.m_fVelocityChange = DotProduct(veh->m_vecMoveSpeed, veh->GetForward());
 	params.m_VehicleType = veh->m_vehType;
+
+#ifdef PSP
+	if (pspChaseQuiet && FindVehicleOfPlayer() != veh && !PspEmergencyVehicle(veh)) {
+		// chase: other traffic keeps only its one-off sounds (doors, bullet hits)
+		ProcessVehicleOneShots(params);
+		if (params.m_VehicleType == VEHICLE_TYPE_CAR)
+			((CAutomobile*)veh)->m_fVelocityChangeForAudio = params.m_fVelocityChange;
+		else if (params.m_VehicleType == VEHICLE_TYPE_BIKE)
+			((CBike*)veh)->m_fVelocityChangeForAudio = params.m_fVelocityChange;
+		return;
+	}
+#endif
 		
 	if (CGame::currArea == AREA_MALL && FindVehicleOfPlayer() != veh) {
 		ProcessVehicleOneShots(params);
@@ -2844,6 +2950,11 @@ cAudioManager::ProcessVehicleSirenOrAlarm(cVehicleParams& params)
 {
 	uint8 Vol;
 
+#ifdef PSP
+	// chase: one siren only, the nearest (and the player's own)
+	if (pspChaseQuiet && params.m_pVehicle != pspSirenVeh && params.m_pVehicle != FindVehicleOfPlayer())
+		return FALSE;
+#endif
 	if (params.m_fDistance < SQR(VEHICLE_SIREN_MAX_DIST)) {
 		CVehicle *veh = params.m_pVehicle;
 		if (veh->m_bSirenOrAlarm || veh->IsAlarmOn()) {
@@ -4401,6 +4512,10 @@ cAudioManager::ProcessPedOneShots(cPedParams &params)
 		case SOUND_STEP_END:
 			if (params.m_pPed->bIsInTheAir)
 				continue;
+#ifdef PSP
+			if (pspChaseQuiet && params.m_pPed != FindPlayerPed())
+				continue;	// chase: only the player's footsteps
+#endif
 			Vol = m_anRandomTable[3] % 15 + PED_ONE_SHOT_STEP_VOLUME;
 			if (FindPlayerPed() != m_asAudioEntities[m_sQueueSample.m_nEntityIndex].m_pEntity)
 				Vol >>= 1;
@@ -5288,6 +5403,10 @@ cAudioManager::SetupPedComments(cPedParams &params, uint16 sound)
 
 	if(ped != nil) {
 		if(!ped->m_canTalk) return;
+#ifdef PSP
+		// chase: only the player and the 3 nearest cops talk
+		if(pspChaseQuiet && ped != FindPlayerPed() && !PspCopHeard(ped)) return;
+#endif
 		m_bGenericSfx = FALSE;
 		pedComment.m_nSampleIndex = GetPedCommentSfx(ped, sound);
 		if(pedComment.m_nSampleIndex == NO_SAMPLE)
@@ -8324,6 +8443,10 @@ cAudioManager::ProcessScriptObject(int32 id)
 			m_sQueueSample.m_vecPos = entity->Posn;
 			if (m_asAudioEntities[id].m_AudioEvents == 1)
 				ProcessOneShotScriptObject(m_asAudioEntities[id].m_awAudioEvent[0]);
+#ifdef PSP
+			else if (pspChaseQuiet)
+				;	// chase: no background loops
+#endif
 			else
 				ProcessLoopingScriptObject(entity->AudioId);
 		}
@@ -9236,6 +9359,11 @@ void
 cAudioManager::ProcessEscalators()
 {
 	float distance;
+
+#ifdef PSP
+	if (pspChaseQuiet)
+		return;	// chase: no background loops
+#endif
 
 	for (int i = 0; i < CEscalators::NumEscalators; i++) {
 		if (!CEscalators::GetEscalator(i).IsActive())

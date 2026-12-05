@@ -10,6 +10,9 @@
 #include "sampman.h"
 #include "Camera.h"
 #include "World.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 #include "ZoneCull.h"
 #include "debugmenu.h"
 
@@ -581,6 +584,9 @@ cAudioManager::ServiceSoundEffects()
 #endif
 	ProcessSpecial();
 	ClearRequestedQueue();
+#ifdef PSP
+	pspChaseSoundsUpdate();
+#endif
 	InterrogateAudioEntities();
 	m_sPedComments.Process();
 	ServicePoliceRadio();
