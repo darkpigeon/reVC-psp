@@ -112,6 +112,8 @@ void pspMeasureFixedData(int step);	// PSP-1000: measures the fixed game data wh
 int pspSfxCacheUsedKB(void);
 extern int pspChaseSounds;	// chase_sounds in psp_settings.txt (psp.cpp)
 extern int pspFlyingLimbs;	// flying_limbs in psp_settings.txt (psp.cpp)
+extern int pspDeadBodyLimit;	// dead_body_limit in psp_settings.txt (psp.cpp)
+void pspLimitDeadBodies(void);	// every frame (Population.cpp)
 void pspRemoveFlyingLimbsIndoors(void);	// every frame: none in an interior (PedFight.cpp)
 extern int pspChaseSoundLimit;	// chase_sound_limit in psp_settings.txt (psp.cpp)
 extern int pspSoundLimitNow;	// that, while wanted 2+ (AudioLogic.cpp)

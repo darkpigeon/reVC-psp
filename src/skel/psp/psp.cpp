@@ -390,6 +390,8 @@ int pspChaseSoundLimit = 12;	// chase_sound_limit: most sounds at once at wanted
 static bool gotChaseSoundLimit;
 int pspFlyingLimbs = 1;	// flying_limbs: shot-off arms and legs fly off as pieces (PedFight.cpp)
 static bool gotFlyingLimbs;
+int pspDeadBodyLimit = 12;	// dead_body_limit: most dead characters lying around (Population.cpp; 0: no limit)
+static bool gotDeadBodyLimit;
 static int pspVectorUnit = 1;
 static int autoLoadSlot;
 int pspRadioStep;	// d-pad radio: +1 next, -1 previous station (read by the music manager)
@@ -618,6 +620,10 @@ static const char *tuneHelp =
 	"#   Mixing 15-22 sounds took up to 11 ms a frame in chases. 0 = no limit (27)\n"
 	"# flying_limbs: 1 = an arm or leg shot off flies off as a piece and lies there 15 s\n"
 	"#   (like GTA III; at most 8 at once; not in interiors). 0 = it just disappears\n"
+	"# dead_body_limit: at most this many dead characters lying around (12): past it,\n"
+	"#   random characters' bodies are removed (off screen first, then the oldest).\n"
+	"#   The scripts' characters (shop clerks, dancers) count but are left to the\n"
+	"#   scripts. 0 = no limit\n"
 	"# crash_log: 1 = write reVC_log.txt, and reVC_crash.txt when the game crashes on a PSP,\n"
 	"#   to send in with a crash report (a little slower); 2 = also every line at once; 0 = off\n";
 
@@ -693,6 +699,7 @@ pspLoadTune(void)
 			else if(strcmp(key, "car_reflections") == 0) pspTune.carReflections = (int)val;
 			else if(strcmp(key, "car_reflections_distance") == 0){ pspReflectionDistance = Clamp(val, 5.0f, 300.0f); gotReflectionDistance = true; found--; }
 			else if(strcmp(key, "chase_sounds") == 0){ pspChaseSounds = (int)val != 0; gotChaseSounds = true; found--; }
+			else if(strcmp(key, "dead_body_limit") == 0){ pspDeadBodyLimit = (int)val < 0 ? 0 : (int)val; gotDeadBodyLimit = true; found--; }
 			else if(strcmp(key, "flying_limbs") == 0){ pspFlyingLimbs = (int)val != 0; gotFlyingLimbs = true; found--; }
 			else if(strcmp(key, "chase_sound_limit") == 0){ pspChaseSoundLimit = (int)val <= 0 ? 0 : Clamp((int)val, 4, 27); gotChaseSoundLimit = true; found--; }
 			else if(strcmp(key, "crash_log") == 0) ;	// (read at the start: crashLogSetting)
@@ -813,7 +820,7 @@ pspLoadTune(void)
 #endif
 	// new file, or settings added by a newer version missing: (re)write it
 	// with the current values so every setting is listed
-	if(found < 29 || version < SETTINGS_VERSION || limited || oldName || !gotReflectionDistance || !gotChaseSounds || !gotChaseSoundLimit || !gotFlyingLimbs){	// (a file from before car_reflections_distance: written again with it)	// (limited: the file shows what's used)
+	if(found < 29 || version < SETTINGS_VERSION || limited || oldName || !gotReflectionDistance || !gotChaseSounds || !gotChaseSoundLimit || !gotFlyingLimbs || !gotDeadBodyLimit){	// (a file from before car_reflections_distance: written again with it)	// (limited: the file shows what's used)
 		f = fopen(pspUserPath(SETTINGS_FILE), "w");
 		if(f){
 			fputs(tuneHelp, f);
@@ -838,14 +845,15 @@ pspLoadTune(void)
 			fprintf(f, "chase_sounds=%d\n", pspChaseSounds);
 			fprintf(f, "chase_sound_limit=%d\n", pspChaseSoundLimit);
 			fprintf(f, "flying_limbs=%d\n", pspFlyingLimbs);
+			fprintf(f, "dead_body_limit=%d\n", pspDeadBodyLimit);
 			fclose(f);
 		}
 	}
-	char b[256];
-	snprintf(b, sizeof(b), "settings: draw_distance %d lod_scale %.2f peds %.2f cars %.2f shadows %d particles %d water %d reflections %d ground_fix %.1f audio %d music %d near %.2f bias %d/%d chase_sounds %d limit %d limbs %d\n",
+	char b[320];
+	snprintf(b, sizeof(b), "settings: draw_distance %d lod_scale %.2f peds %.2f cars %.2f shadows %d particles %d water %d reflections %d ground_fix %.1f audio %d music %d near %.2f bias %d/%d chase_sounds %d limit %d limbs %d bodies %d\n",
 		(int)pspTune.drawDistance, pspTune.lodScale, pspTune.pedDensity, pspTune.carDensity,
 		pspTune.shadows, pspTune.particles, pspTune.detailWater, pspTune.carReflections, pspTune.groundFix,
-		pspTune.audio, pspTune.music, pspTune.nearClip, pspTune.roadDepthBias, pspTune.decalDepthBias, pspChaseSounds, pspChaseSoundLimit, pspFlyingLimbs);
+		pspTune.audio, pspTune.music, pspTune.nearClip, pspTune.roadDepthBias, pspTune.decalDepthBias, pspChaseSounds, pspChaseSoundLimit, pspFlyingLimbs, pspDeadBodyLimit);
 	pspLog(b);
 	extern int pspApplyHeapLimit(int);
 	pspApplyHeapLimit(pspHeapLimitKB);
@@ -2501,6 +2509,7 @@ memoryMaintenance(void)
 	pspAfterCutsceneStep();	// after CLEAR_CUTSCENE (pspCutsceneCleared)
 	pspRefillStep();	// after CLEAR_CUTSCENE, leaving an interior
 	pspRemoveFlyingLimbsIndoors();	// (PedFight.cpp)
+	pspLimitDeadBodies();	// dead_body_limit (Population.cpp)
 	if(emergencyReserve == nil && pspFreeHeapKB() >= RESERVE_SIZE/1024 + RESERVE_MARGIN_KB){
 		emergencyReserve = __real_malloc(RESERVE_SIZE);
 		if(emergencyReserve){
