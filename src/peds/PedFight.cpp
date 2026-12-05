@@ -3253,7 +3253,9 @@ CPed::RemoveBodyPart(PedNode nodeId, int8 direction)
 			{
 				bool lost = nodeId == PED_UPPERARML ? m_losearmL : nodeId == PED_UPPERARMR ? m_losearmR :
 					nodeId == PED_UPPERLEGL ? m_loselegL : nodeId == PED_UPPERLEGR ? m_loselegR : true;
-				if (!lost && !IsPlayer() && pspFlyingLimbs)
+				// (in an interior none: the limb just goes, nothing stays loaded)
+				if (!lost && !IsPlayer() && pspFlyingLimbs &&
+				    (CGame::currArea == AREA_MAIN_MAP || CGame::currArea == AREA_EVERYWHERE))
 					SpawnFlyingComponent(nodeId, direction);
 			}
 #endif
@@ -3303,6 +3305,24 @@ bool
 PspFlyingLimbCheck(CObject *obj)
 {
 	return obj != nil && PspFindLimb(obj) != nil;
+}
+
+// Every frame (psp.cpp, outside the world's processing): in an interior no
+// flying limb stays (one from outside is gone the moment the player is in),
+// nor the character model it keeps loaded
+void
+pspRemoveFlyingLimbsIndoors(void)
+{
+	if (CGame::currArea == AREA_MAIN_MAP || CGame::currArea == AREA_EVERYWHERE)
+		return;
+	for (int i = 0; i < PSP_MAX_LIMBS; i++) {
+		CObject *obj = pspLimbs[i].obj;
+		if (obj) {
+			CWorld::Remove(obj);
+			delete obj;	// (frees the slot, ~CObject)
+			pspLimbs[i].obj = nil;
+		}
+	}
 }
 
 // CObject's destructor: the slot is free again

@@ -617,7 +617,7 @@ static const char *tuneHelp =
 	"#   the most important and loudest, as when all of the game's channels are taken.\n"
 	"#   Mixing 15-22 sounds took up to 11 ms a frame in chases. 0 = no limit (27)\n"
 	"# flying_limbs: 1 = an arm or leg shot off flies off as a piece and lies there 15 s\n"
-	"#   (like GTA III; at most 8 at once). 0 = it just disappears from the character\n"
+	"#   (like GTA III; at most 8 at once; not in interiors). 0 = it just disappears\n"
 	"# crash_log: 1 = write reVC_log.txt, and reVC_crash.txt when the game crashes on a PSP,\n"
 	"#   to send in with a crash report (a little slower); 2 = also every line at once; 0 = off\n";
 
@@ -2500,6 +2500,7 @@ memoryMaintenance(void)
 	}
 	pspAfterCutsceneStep();	// after CLEAR_CUTSCENE (pspCutsceneCleared)
 	pspRefillStep();	// after CLEAR_CUTSCENE, leaving an interior
+	pspRemoveFlyingLimbsIndoors();	// (PedFight.cpp)
 	if(emergencyReserve == nil && pspFreeHeapKB() >= RESERVE_SIZE/1024 + RESERVE_MARGIN_KB){
 		emergencyReserve = __real_malloc(RESERVE_SIZE);
 		if(emergencyReserve){
