@@ -38,6 +38,8 @@ for target in normal lite; do
 		out="$T/out-$target-$size"
 		# (the models left in the PC format once)
 		models=""; [ $n = 3 ] && models="--no-native-models"
+		# (an SFX.RAW left from converting before, in different case: it goes)
+		[ $audio != none ] && { mkdir -p "$out/AUDIO"; echo old > "$out/AUDIO/sfx.raw"; }
 		"$T/build/pspconv" "$T/game" "$out" $arg --size $size --audio $audio $models --extras "$R/gamefiles" > "$T/log.txt" || { cat "$T/log.txt"; exit 1; }
 		python3 "$R/tools/tests/converter/check.py" "$T/game" "$out" $target $audio "$EXPECT" "$T/anpv.sh" $shrink $(case "$arg" in *low*) echo low;; esac) $([ -n "$models" ] && echo nomodels)
 	done

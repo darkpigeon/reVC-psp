@@ -73,11 +73,14 @@ sound), with:
   driving (`downtown.col`: ~494 KB to read before). The game gets exactly the same collision.
   It needs an EBOOT from `dca3-optimizations` of December 5, 2026 or later; older ones can't
   read it;
-- the sound effects again as `Audio\SFX.ADP` (when the sound is copied), already in the 4-bit
-  ADPCM the game keeps them in with `sfx_adpcm=1`: with it the PSP reads a quarter of the bytes
-  for each sound and doesn't encode it while loading (in chases up to ~3 ms a frame and a
-  third of a second of Memory Stick reading every 60 frames). `SFX.RAW` stays for 16-bit
-  sound; older EBOOTs ignore `SFX.ADP`;
+- the sound effects as `Audio\SFX.ADP` instead of `SFX.RAW` (when the sound is copied), already
+  in the 4-bit ADPCM the game keeps them in with `sfx_adpcm=1`: the PSP reads a quarter of the
+  bytes for each sound and doesn't encode it while loading (in chases up to ~3 ms a frame and a
+  third of a second of Memory Stick reading every 60 frames), and the folder is about 3/4 of
+  `SFX.RAW`'s size smaller. With 16-bit sound (`sfx_adpcm=0`) the game decodes it while
+  loading (the 4-bit sound's quality then, a little hiss). An `SFX.RAW` from converting
+  before is deleted from the output folder. It needs an EBOOT from `dca3-optimizations` of
+  December 5, 2026 or later: older ones have no sound effects without `SFX.RAW`;
 - every model (`.dff`), loose or inside an archive, ready for the PSP's graphics chip, on
   every PSP model (**Models ready for the PSP**, on by default): like the Dreamcast port does for its own, the converter makes on the
   PC the copy of each model the PSP would make the first time it's drawn, and stores that
@@ -242,7 +245,7 @@ delete it to get the defaults back) and restart the game.
 | `music` | 1 | 0 = sound effects only (no radio, cutscene music or speech). |
 | `audio_rate` | 16000 | Sound output rate: 11025, 16000 (like LCS/VCS), 22050 or 44100. |
 | `sfx_cache_kb` | 3072 (PSP-1000: 512, at most 768) | Memory for sound effects. A sound whose sample isn't in it yet plays as soon as it's read (up to 0.3 s late; the log's `audio:` line counts these) instead of not at all. |
-| `sfx_adpcm` | 0 (PSP-1000: 1) | 1 = sound effects and speech are kept as 4-bit ADPCM: read already encoded from `Audio/SFX.ADP` when the converter made it (a quarter of the reading), else encoded as they're read from SFX.RAW: a quarter of the memory, a little hiss. `sfx_cache_kb` then holds as much as before in about a quarter of it. |
+| `sfx_adpcm` | 0 (PSP-1000: 1) | 1 = sound effects and speech are kept as 4-bit ADPCM: read already encoded from `Audio/SFX.ADP` when the converter made it (a quarter of the reading), else encoded as they're read from SFX.RAW: a quarter of the memory, a little hiss. With 0 and only `SFX.ADP` (the converter's), it's decoded to 16-bit while loading: the memory of 16-bit sound, the quality of 4-bit. `sfx_cache_kb` then holds as much as before in about a quarter of it. |
 | `music_buffer_ms` | 1000 (PSP-1000: 500) | How much decoded music/speech is kept ready per stream (500–3000 ms). It's stored at the output rate (16 kHz on the PSP-1000), so 500 ms is 32 KB per stream instead of the old 256 KB. Raise it if music or cutscene speech stutters. |
 | `malibu_crowd` | 1 | 1 = every dancer in the Malibu is drawn, as in the PC game. 0 = outside missions every second one is hidden (and can't be bumped into), which is faster in the club. |
 | `ram_counter` | 0 | 1 = memory in use at the top left of the screen, in KB: `RAM` is the heap (in use / its size), `streaming` the streamed models (loaded / the budget); then `fps` (frames a second) and `CPU` (the clock the system reports, and the speed measured once a second). Updated 4 times a second. |

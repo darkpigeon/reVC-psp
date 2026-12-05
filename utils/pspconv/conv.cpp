@@ -813,31 +813,16 @@ run(const Options &opt, Listener &listener)
 			job.advance(gd.size);
 		}
 
-		for(auto &kv : audio){
-			if(image){
-				job.direct.push_back({ kv.second.rel, kv.second.from });
-				job.advance(kv.second.size);
-				job.filesCopied++;
-				continue;
-			}
-			std::string dst = fs::join(job.work, kv.second.rel);
-			size_t cut = dst.find_last_of("/\\");
-			if(cut != std::string::npos && !fs::makeDirs(dst.substr(0, cut)))
-				job.fail("can't create the folder for %s", dst.c_str());
-			if(!fs::copy(kv.second.from, dst, Job::onCopied, &job))
-				job.fail("can't copy %s (disk full?)", kv.second.from.c_str());
-			job.bytesWritten += kv.second.size;
-			job.filesCopied++;
-		}
-		// the sound effects again, already 4-bit ADPCM (SFX.ADP, next to
-		// SFX.RAW): what the game reads with sfx_adpcm=1, a quarter of the
-		// reading and no encoding on the PSP while loading
+		// the sound effects already 4-bit ADPCM (SFX.ADP) instead of SFX.RAW:
+		// a quarter of the reading and no encoding on the PSP while loading
+		// (with 16-bit sound, sfx_adpcm=0, the game decodes it while loading)
 		bool madeAdp = false;
+		std::string rawKey;
 		{
 			const Item *raw = nullptr, *sdt = nullptr;
 			for(auto &kv : audio){
 				std::string base = kv.first.substr(kv.first.find('/') + 1);
-				if(base == "sfx.raw") raw = &kv.second;
+				if(base == "sfx.raw"){ raw = &kv.second; rawKey = kv.first; }
 				if(base == "sfx.sdt") sdt = &kv.second;
 			}
 			if(raw && sdt){
@@ -854,16 +839,40 @@ run(const Options &opt, Listener &listener)
 						job.fail("can't create the folder for %s", dst.c_str());
 					job.write(dst, adp);
 					madeAdp = true;
-					job.say("sound effects: %s made, %d samples already 4-bit (%.1f MB from %.1f MB): read with sfx_adpcm=1 (SFX.RAW stays for 16-bit sound)",
+					job.advance(raw->size);
+					job.say("sound effects: %s made, %d samples already 4-bit (%.1f MB from %.1f MB), instead of SFX.RAW",
 						rel.c_str(), st.samples, st.adpBytes/1048576.0, st.rawBytes/1048576.0);
+					// an SFX.RAW from converting before goes (the game would
+					// read it for 16-bit sound instead)
+					std::string old = fs::resolveNoCase(job.work, raw->rel);
+					if(!old.empty() && fs::removeFile(old))
+						job.say("sound effects: the old %s in the output folder deleted", raw->rel.c_str());
 				}else
 					job.say("sound effects: no SFX.ADP (%s); the game encodes SFX.RAW while loading", err.c_str());
 			}
 		}
+		for(auto &kv : audio){
+			if(madeAdp && kv.first == rawKey)
+				continue;	// (SFX.ADP instead)
+			if(image){
+				job.direct.push_back({ kv.second.rel, kv.second.from });
+				job.advance(kv.second.size);
+				job.filesCopied++;
+				continue;
+			}
+			std::string dst = fs::join(job.work, kv.second.rel);
+			size_t cut = dst.find_last_of("/\\");
+			if(cut != std::string::npos && !fs::makeDirs(dst.substr(0, cut)))
+				job.fail("can't create the folder for %s", dst.c_str());
+			if(!fs::copy(kv.second.from, dst, Job::onCopied, &job))
+				job.fail("can't copy %s (disk full?)", kv.second.from.c_str());
+			job.bytesWritten += kv.second.size;
+			job.filesCopied++;
+		}
 		if(opt.audio == AUDIO_NONE)
 			job.say("sound: none (the game runs silent)");
 		else
-			job.say("sound: %d files copied%s", (int)audio.size(), madeAdp ? " (and SFX.ADP made)" : "");
+			job.say("sound: %d files copied%s", (int)audio.size() - (madeAdp ? 1 : 0), madeAdp ? " (and SFX.ADP made)" : "");
 
 		job.say("animations: %d files compressed, %d already compressed, %d left as they were (the game compresses those while loading)",
 			job.anims, job.animsKept, job.animsFailed);

@@ -46,12 +46,14 @@ for f in ['anim/ped.ifp', 'anim/cuts.img', 'anim/cuts.dir', 'models/other.img', 
     expect(f in got, 'missing ' + f)
 for f in got:
     expect(not f.startswith(('movies/', 'gta-vc', 'neo/')) and f != 'gamecontrollerdb.txt', 'should not be there: ' + f)
-want_audio = {'none': set(), 'sfx': {'Audio/SFX.RAW', 'Audio/SFX.SDT', 'Audio/SFX.ADP'},
-              'all': {'Audio/SFX.RAW', 'Audio/SFX.SDT', 'Audio/SFX.ADP', 'Audio/FLASH.ADF'}}[audio]
-expect({f for f in got if f.startswith('Audio/')} == want_audio, 'sound files: %s' % sorted(f for f in got if f.startswith('Audio/')))
+# (SFX.ADP instead of SFX.RAW, an old SFX.RAW in the folder deleted)
+want_audio = {'none': set(), 'sfx': {'Audio/SFX.SDT', 'Audio/SFX.ADP'},
+              'all': {'Audio/SFX.SDT', 'Audio/SFX.ADP', 'Audio/FLASH.ADF'}}[audio]
+got_audio = {f for f in got if f.lower().startswith('audio/')}
+expect(got_audio == want_audio, 'sound files: %s' % sorted(got_audio))
 if audio != 'none':
     r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'checksfx.py'),
-                        os.path.join(out, 'Audio/SFX.SDT'), os.path.join(out, 'Audio/SFX.RAW'), os.path.join(out, 'Audio/SFX.ADP')],
+                        os.path.join(out, 'Audio/SFX.SDT'), os.path.join(game, 'Audio/SFX.RAW'), os.path.join(out, 'Audio/SFX.ADP')],
                        capture_output=True, text=True)
     expect(r.returncode == 0, 'SFX.ADP: ' + (r.stdout + r.stderr).strip())
 

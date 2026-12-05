@@ -338,7 +338,7 @@ createControls(void)
 	HWND au = add(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, M + 230, y, W - 230, 200, ID_AUDIO);
 	const wchar_t *auItems[] = {
 		L"No sound (copy the Audio folder yourself later)",
-		L"Sound effects only (Audio\\SFX.RAW and SFX.SDT)",
+		L"Sound effects only (Audio\\SFX.RAW and SFX.SDT, made SFX.ADP)",
 		L"Everything: effects, radio, speech (about 1.4 GB)",
 	};
 	for(auto s : auItems) SendMessageW(au, CB_ADDSTRING, 0, (LPARAM)s);
