@@ -3330,7 +3330,7 @@ PspFlyingLimbPose(CObject *obj)
 		m->flags = 0;
 	}
 	for (int i = 0; i < l->numBones; i++)
-		RwMatrixMultiply(&mats[l->bone[i]], &l->rel[i], ltm);
+		rw::Matrix::mult(&mats[l->bone[i]], &l->rel[i], ltm);	// (bone = rel x piece)
 	return true;
 }
 #endif
@@ -3401,7 +3401,7 @@ CPed::SpawnFlyingComponent(int pedNode, int8 direction)
 	slot->numBones = numBones;
 	for (int i = 0; i < numBones; i++) {
 		slot->bone[i] = bones[i];
-		RwMatrixMultiply(&slot->rel[i], &mats[bones[i]], &invRoot);
+		rw::Matrix::mult(&slot->rel[i], &mats[bones[i]], &invRoot);	// (rel = bone x inverse of the root)
 	}
 
 	obj->SetModelIndexNoCreate(colModel);
