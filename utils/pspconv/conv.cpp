@@ -844,9 +844,21 @@ run(const Options &opt, Listener &listener)
 						rel.c_str(), st.samples, st.adpBytes/1048576.0, st.rawBytes/1048576.0);
 					// an SFX.RAW from converting before goes (the game would
 					// read it for 16-bit sound instead)
-					std::string old = fs::resolveNoCase(job.work, raw->rel);
-					if(!old.empty() && fs::removeFile(old))
-						job.say("sound effects: the old %s in the output folder deleted", raw->rel.c_str());
+					// (every folder named like the sound folder, in any case:
+					// on a case-sensitive disk there can be more than one)
+					std::string dirName = raw->rel.substr(0, raw->rel.find_last_of('/'));
+					std::vector<fs::Entry> top, inner;
+					fs::list(job.work, top);
+					for(auto &d : top){
+						if(!d.isDir || fs::lower(d.name) != fs::lower(dirName))
+							continue;
+						inner.clear();
+						fs::list(fs::join(job.work, d.name), inner);
+						for(auto &f : inner)
+							if(!f.isDir && fs::lower(f.name) == "sfx.raw" &&
+							   fs::removeFile(fs::join(fs::join(job.work, d.name), f.name)))
+								job.say("sound effects: the old %s/%s in the output folder deleted", d.name.c_str(), f.name.c_str());
+					}
 				}else
 					job.say("sound effects: no SFX.ADP (%s); the game encodes SFX.RAW while loading", err.c_str());
 			}
