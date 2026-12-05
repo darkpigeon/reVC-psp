@@ -111,6 +111,7 @@ void pspMemMark(const char *what);	// logs heap use
 void pspMeasureFixedData(int step);	// PSP-1000: measures the fixed game data while loading (psp.cpp)
 int pspSfxCacheUsedKB(void);
 extern int pspChaseSounds;	// chase_sounds in psp_settings.txt (psp.cpp)
+extern int pspFlyingLimbs;	// flying_limbs in psp_settings.txt (psp.cpp)
 extern int pspChaseSoundLimit;	// chase_sound_limit in psp_settings.txt (psp.cpp)
 extern int pspSoundLimitNow;	// that, while wanted 2+ (AudioLogic.cpp)
 extern uint32 pspSoundLimitFrames;	// frames with it, for the PROF audio line

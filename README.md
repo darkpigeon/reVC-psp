@@ -255,6 +255,7 @@ delete it to get the defaults back) and restart the game.
 | `show_fps` | 1 | Timing lines in the log (only written while testing). |
 | `chase_sounds` | 0 | 1 = lighter sounds while a police or emergency siren is near: only the nearest siren, no other traffic's engines, footsteps, people's voices (except the 3 nearest cops) or background loops. Your vehicle, police vehicles, the police radio, gunfire, crashes, explosions, mission speech and music stay. 0 = every sound as usual (the default: in tests it didn't make chases faster). |
 | `chase_sound_limit` | 12 | At wanted level 2 and up, at most this many sounds at once (4-27): the most important and loudest, the way the game picks when all its channels are taken. 0 = no limit. |
+| `flying_limbs` | 1 | 1 = an arm or leg shot off flies off as a piece and lies there for 15 s, like GTA III (at most 8 at once; a temporary object, not a character). 0 = it just disappears from the character. |
 | `crash_log` | 0 | 1 = write `reVC_log.txt` (and `reVC_crash.txt` on a PSP) for crash reports, see below. 2 = every log line at once. |
 
 If the game is slow, lower `min_draw_distance` first (300, then 200), then the densities.

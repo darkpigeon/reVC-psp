@@ -26,6 +26,7 @@
 #include "Glass.h"
 #include "SpecialFX.h"
 #ifdef PSP
+#include "../skel/psp/psptune.h"
 #include "Bones.h"
 #include "RwHelper.h"
 #include "ModelIndices.h"
@@ -3252,7 +3253,7 @@ CPed::RemoveBodyPart(PedNode nodeId, int8 direction)
 			{
 				bool lost = nodeId == PED_UPPERARML ? m_losearmL : nodeId == PED_UPPERARMR ? m_losearmR :
 					nodeId == PED_UPPERLEGL ? m_loselegL : nodeId == PED_UPPERLEGR ? m_loselegR : true;
-				if (!lost && !IsPlayer())
+				if (!lost && !IsPlayer() && pspFlyingLimbs)
 					SpawnFlyingComponent(nodeId, direction);
 			}
 #endif
