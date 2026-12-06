@@ -8169,6 +8169,17 @@ PlayRandomAnimationsFromAnimBlock(CPed* ped, AssocGroupId animGroup, uint32 firs
 	const char *groupName = CAnimManager::GetAnimGroupName(animGroup);
 	CAnimBlock *animBlock = CAnimManager::GetAnimationBlock(groupName);
 	CAnimBlendAssociation *assoc;
+#ifdef PSP
+	// The script removed the block (strip.ifp when the player leaves the
+	// Malibu, riot.ifp) while this one still dances: its animation fades
+	// out (RpAnimBlend.cpp), and blending a new one from the unloaded block
+	// read the freed animations (a 322 MB allocation, the game froze). The
+	// dancing stops instead.
+	if (animBlock == nil || !animBlock->isLoaded) {
+		ped->ClearWaitState();
+		return;
+	}
+#endif
 	for (assoc = RpAnimBlendClumpGetFirstAssociation(ped->GetClump()); assoc; assoc = RpAnimBlendGetNextAssociation(assoc)) {
 		int first = animBlock->firstIndex;
 		int index = assoc->hierarchy - CAnimManager::GetAnimation(0);
