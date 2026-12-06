@@ -2732,6 +2732,39 @@ PspEndBladeFollow(PspBladeFollow *f)
 	f->victim = f->attacker = nil;
 }
 
+// The player's katana and machete hits, the first 30: the swing, the fight
+// move, the victim's health and what came of it (a cut needs a killing
+// blow in a knife swing that wins its chance; the fight move beheading,
+// fight moves 1 and 2, its own chance)
+static void
+PspLogBladeHit(CPed *victim, eWeaponType method, const char *what)
+{
+	static int told;
+	if (told >= 30)
+		return;
+	told++;
+	CPlayerPed *player = FindPlayerPed();
+	const char *swing = "other";
+	if (player && player->GetClump()) {
+		static const AnimationId ids[] = { ANIM_ATTACK_1, ANIM_ATTACK_2, ANIM_MELEE_ATTACK_START, ANIM_ATTACK_3 };
+		static const char *names[] = { "knife_1", "knife_2", "knife_part", "knife_3" };
+		float best = 0.0f;
+		for (int i = 0; i < 4; i++) {
+			CAnimBlendAssociation *a = RpAnimBlendClumpGetAssociation(player->GetClump(), ids[i]);
+			if (a && a->groupId == ASSOCGRP_KNIFE && a->blendAmount > best) {
+				best = a->blendAmount;
+				swing = names[i];
+			}
+		}
+	}
+	char buf[200];
+	snprintf(buf, sizeof(buf), "MELEE %s hit by the player: swing %s, %s fight move %d, health %d armour %d: %s%s\n",
+		method == WEAPONTYPE_KATANA ? "katana" : "machete", swing,
+		player && player->GetPedState() == PED_FIGHT ? "fighting," : "not fighting,", player ? (int)player->m_curFightMove : -1,
+		(int)victim->m_fHealth, (int)victim->m_fArmour, what, told == 30 ? " (not logged again)" : "");
+	pspLog(buf);
+}
+
 // A chainsaw keeps cutting a character while it's dying (its death
 // animation, PED_DIE): each hit can take off another part the blade reaches
 // (Weapon.cpp picks it among those still on): the player's every time,
@@ -2964,13 +2997,23 @@ CPed::InflictDamage(CEntity *damagedBy, eWeaponType method, float damage, ePedPi
 				// (this part of InflictDamage runs for every hit, not only a
 				// killing one: only when this hit kills, health and armour
 				// as further down, or the cut would come on a living one)
+				const char *pspBladeHit = nil;	// (the player's katana / machete hits, for the log)
+				if ((method == WEAPONTYPE_MACHETE || method == WEAPONTYPE_KATANA) && !IsPlayer() && damagedBy == FindPlayerPed())
+					pspBladeHit = bNoCriticalHits ? "no critical hits on this one" : !CGame::nastyGame ? "gore off" :
+						!(1.0f + healthImpact > m_fArmour + m_fHealth) ? "not a killing blow" :
+						!PspKnifeSwing(damagedBy) ? "killing blow, not a knife swing" : "killing blow, chance lost";
 				if ((method == WEAPONTYPE_MACHETE || method == WEAPONTYPE_KATANA) && !IsPlayer() && !bNoCriticalHits &&
 				    CGame::nastyGame && 1.0f + healthImpact > m_fArmour + m_fHealth && PspKnifeSwing(damagedBy)) {
 					// (the player's katana 1 in 4, as its beheading in VC; machete 1 in 5)
 					int chance = damagedBy != FindPlayerPed() ? 10 : method == WEAPONTYPE_KATANA ? 4 : 5;
-					if (CGeneral::GetRandomNumber() % chance == 0)
+					if (CGeneral::GetRandomNumber() % chance == 0) {
 						PspStartBladeFollow(this, (CPed*)damagedBy, method, direction);
+						if (pspBladeHit)
+							pspBladeHit = "killing blow, chance won: following the blade";
+					}
 				}
+				if (pspBladeHit)
+					PspLogBladeHit(this, method, pspBladeHit);
 				if (method == WEAPONTYPE_CHAINSAW &&
 				    !IsPlayer() && !bNoCriticalHits && pedPiece >= PEDPIECE_LEFTARM && pedPiece <= PEDPIECE_HEAD) {
 					int chance = damagedBy == FindPlayerPed() ? 1 : 10;
@@ -3047,6 +3090,7 @@ CPed::InflictDamage(CEntity *damagedBy, eWeaponType method, float damage, ePedPi
 				} else {
 					dieAnim = ANIM_STD_KO_SHOT_FACE;
 #ifdef PSP
+					PspLogBladeHit(this, method, "fight move beheading");
 					pspHeadFlies = true;	// (the katana's and machete's beheading: the head flies off)
 #endif
 					RemoveBodyPart(PED_HEAD, direction);
