@@ -2993,11 +2993,21 @@ CPed::InflictDamage(CEntity *damagedBy, eWeaponType method, float damage, ePedPi
 					}
 				}
 #endif
+#ifdef PSP
+				// the katana's beheading (the player's fight moves 1 and 2, 1 in 4);
+				// the machete gets it too, 1 in 5
+				if (method != WEAPONTYPE_KATANA && method != WEAPONTYPE_MACHETE ||
+					damagedBy != FindPlayerPed()
+					|| FindPlayerPed()->m_nPedState != PED_FIGHT
+					|| FindPlayerPed()->m_curFightMove != FIGHTMOVE_MELEE1 && FindPlayerPed()->m_curFightMove != FIGHTMOVE_MELEE2
+					|| (method == WEAPONTYPE_KATANA ? (CGeneral::GetRandomNumber() & 3) != 0 : CGeneral::GetRandomNumber() % 5 != 0)) {
+#else
 				if (method != WEAPONTYPE_KATANA ||
 					damagedBy != FindPlayerPed()
 					|| FindPlayerPed()->m_nPedState != PED_FIGHT
 					|| FindPlayerPed()->m_curFightMove != FIGHTMOVE_MELEE1 && FindPlayerPed()->m_curFightMove != FIGHTMOVE_MELEE2
 					|| CGeneral::GetRandomNumber() & 3) {
+#endif
 
 					if (m_nPedState == PED_FALL) {
 						if (IsPedHeadAbovePos(-0.3f)) {
@@ -3037,7 +3047,7 @@ CPed::InflictDamage(CEntity *damagedBy, eWeaponType method, float damage, ePedPi
 				} else {
 					dieAnim = ANIM_STD_KO_SHOT_FACE;
 #ifdef PSP
-					pspHeadFlies = true;	// (the katana's beheading: the head flies off)
+					pspHeadFlies = true;	// (the katana's and machete's beheading: the head flies off)
 #endif
 					RemoveBodyPart(PED_HEAD, direction);
 #ifdef PSP
