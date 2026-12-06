@@ -249,12 +249,16 @@ static void *geFreeList[GEFREE_MAX];
 static int32 geFreeCount;
 uint32 geFreedBytesPending;
 
+static void vramTexFlushPending(void);
+static int32 vramTexPendingCount(void);
+
 static void
 geFlushFrees(void)
 {
 	for(int32 i = 0; i < geFreeCount; i++)
 		rwFree(geFreeList[i]);
 	geFreeCount = 0;
+	vramTexFlushPending();
 }
 
 // rwmem: a pointer from rwMalloc (not an aligned one)
@@ -279,7 +283,7 @@ static void kickGE(void);
 bool32
 geFlushFreesNow(void)
 {
-	if(geFreeCount == 0)
+	if(geFreeCount == 0 && vramTexPendingCount() == 0)
 		return 0;
 	if(frameOpen){
 		// In the middle of a frame the GE waits at the stall address of
@@ -303,6 +307,149 @@ geFlushFreesNow(void)
 	geFlushFrees();
 	return 1;
 }
+
+//
+// Textures in VRAM. The VRAM holds the three colour buffers, the depth
+// buffer and the blur buffer (5 x 272 KB); the rest, 688 KB of the 2 MB,
+// was never used. Textures the game keeps loaded the whole time (fonts,
+// HUD, particles, the generic textures) are moved there after loading
+// (psp.cpp, rasterToVram): their main memory goes back to streaming, and
+// the GE reads them faster from VRAM. Blocks are 16 byte aligned, kept
+// sorted; a freed one is given back once the GE is done with the frames
+// in flight (like geDeferFree).
+//
+#define VRAMTEX_REL (5*FB_SIZE)	// after the colour, depth and blur buffers
+#define VRAMTEX_MAX 512
+struct VramTexPool
+{
+	uint32 off[VRAMTEX_MAX], size[VRAMTEX_MAX];	// blocks in use, by offset (from the VRAM start)
+	uint32 pending[VRAMTEX_MAX];	// freed, given back after the next GE sync
+	int32 n, nPending;
+	uint32 end;	// VRAM size
+};
+static VramTexPool vramPool;
+uint32 vramTexUsed, vramTexPeak, vramTexFree;	// bytes (log)
+
+static void
+vramTexRemove(uint32 off)
+{
+	for(int32 i = 0; i < vramPool.n; i++)
+		if(vramPool.off[i] == off){
+			vramTexUsed -= vramPool.size[i];
+			for(int32 j = i; j < vramPool.n-1; j++){
+				vramPool.off[j] = vramPool.off[j+1];
+				vramPool.size[j] = vramPool.size[j+1];
+			}
+			vramPool.n--;
+			return;
+		}
+}
+
+static void
+vramTexFlushPending(void)
+{
+	for(int32 i = 0; i < vramPool.nPending; i++)
+		vramTexRemove(vramPool.pending[i]);
+	vramPool.nPending = 0;
+}
+
+static int32
+vramTexPendingCount(void)
+{
+	return vramPool.nPending;
+}
+
+static uint8*
+vramTexTryAlloc(uint32 size)
+{
+	uint32 prev = VRAMTEX_REL;
+	int32 at = vramPool.n;
+	for(int32 i = 0; i < vramPool.n; i++){
+		if(vramPool.off[i] - prev >= size){
+			at = i;
+			break;
+		}
+		prev = vramPool.off[i] + vramPool.size[i];
+	}
+	if(at == vramPool.n && vramPool.end - prev < size)
+		return nil;
+	for(int32 j = vramPool.n; j > at; j--){
+		vramPool.off[j] = vramPool.off[j-1];
+		vramPool.size[j] = vramPool.size[j-1];
+	}
+	vramPool.off[at] = prev;
+	vramPool.size[at] = size;
+	vramPool.n++;
+	vramTexUsed += size;
+	if(vramTexUsed > vramTexPeak)
+		vramTexPeak = vramTexUsed;
+	return (uint8*)sceGeEdramGetAddr() + prev;
+}
+
+// a block of VRAM for a texture's pixels (16 byte aligned), nil when it
+// doesn't fit (the texture stays in main memory then)
+uint8*
+vramTexAlloc(uint32 size)
+{
+	if(!geInitialised || size == 0 || vramPool.n >= VRAMTEX_MAX)
+		return nil;
+	if(vramPool.end == 0){
+		vramPool.end = sceGeEdramGetSize();
+		if(vramPool.end > 2*1024*1024)
+			vramPool.end = 2*1024*1024;	// (what every PSP has without asking for more)
+	}
+	size = (size + 15) & ~15u;
+	uint8 *p = vramTexTryAlloc(size);
+	if(p == nil && vramPool.nPending > 0){
+		// freed ones still waiting for the GE (a restart's textures)
+		geFlushFreesNow();
+		p = vramTexTryAlloc(size);
+	}
+	vramTexFree = vramPool.end - VRAMTEX_REL - vramTexUsed;
+	return p;
+}
+
+bool32
+isVramTex(const void *p)
+{
+	uintptr a = (uintptr)p & 0x0FFFFFFF, base = (uintptr)sceGeEdramGetAddr() & 0x0FFFFFFF;
+	return a >= base && a < base + 4*1024*1024;
+}
+
+// the texture is gone: its VRAM is given back once the GE is done with it
+void
+vramTexDeferFree(void *p)
+{
+	if(p == nil)
+		return;
+	uint32 off = (uint32)(((uintptr)p & 0x0FFFFFFF) - ((uintptr)sceGeEdramGetAddr() & 0x0FFFFFFF));
+	if(!geInitialised){
+		vramTexRemove(off);
+		return;
+	}
+	if(vramPool.nPending == VRAMTEX_MAX){
+		geSync();
+		vramTexFlushPending();
+	}
+	vramPool.pending[vramPool.nPending++] = off;
+	vramTexFree = vramPool.end - VRAMTEX_REL - vramTexUsed;
+}
+
+// a checksum of the textures in VRAM (the system's save / load dialog is
+// checked not to draw over them)
+static uint32
+vramTexHash(void)
+{
+	uint32 h = 2166136261u;
+	const uint8 *base = (const uint8*)((uintptr)sceGeEdramGetAddr() | 0x40000000);	// (uncached)
+	for(int32 i = 0; i < vramPool.n; i++){
+		const uint32 *w = (const uint32*)(base + vramPool.off[i]);
+		for(uint32 k = 0; k < vramPool.size[i]/4; k += 16)	// (every 64th byte: enough to notice)
+			h = (h ^ w[k]) * 16777619u;
+	}
+	return h;
+}
+uint32 vramTexDialogDamage;	// times a system dialog changed them (log)
 
 static void
 presentPending(void)
@@ -1609,6 +1756,13 @@ static bool overlayValid;
 static unsigned int *overlayStart;
 uint32 overlayBytes;	// size of the last copy (log)
 
+// a texture moved (rasterToVram): the copy holds its old address
+void
+overlayInvalidate(void)
+{
+	overlayValid = false;
+}
+
 void invalidateLightingCache(void);
 // GE state set behind the device's caches (sceGu calls): everything is
 // sent again (also psppipe.cpp, the cars' shine)
@@ -1976,6 +2130,7 @@ utilityDialog(int32 (*step)(void))
 		pendingIdx = -1;
 	}
 	listCached = false;
+	uint32 vramHash = vramTexHash();
 	uint8 *edram = (uint8*)sceGeEdramGetAddr();
 	int32 bg = dispIdx;
 	int32 bufs[2], nb = 0;
@@ -2014,6 +2169,8 @@ utilityDialog(int32 (*step)(void))
 		if(!more)
 			break;
 	}
+	if(vramTexHash() != vramHash)
+		vramTexDialogDamage++;
 	// the game's next frame goes into a buffer that isn't on screen
 	drawIdx = dispIdx == 0 ? 1 : 0;
 	pendingIdx = -1;

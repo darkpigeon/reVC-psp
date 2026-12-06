@@ -271,6 +271,10 @@ CGame::InitialiseRenderWare(void)
 	PUSH_MEMID(MEMID_TEXTURES);
 	CFont::Initialise();
 	CHud::Initialise();
+#ifdef PSP
+	pspTxdToVram(CTxdStore::FindTxdSlot("fonts"), "fonts");
+	pspTxdToVram(CTxdStore::FindTxdSlot("hud"), "hud");
+#endif
 	CPlayerSkin::Initialise();
 	POP_MEMID();
 
@@ -419,6 +423,9 @@ bool CGame::Initialise(const char* datFile)
 	CTxdStore::LoadTxd(particleTxdSlot, "MODELS/PARTICLE.TXD");
 	CTxdStore::AddRef(particleTxdSlot);
 	CTxdStore::SetCurrentTxd(gameTxdSlot);
+#ifdef PSP
+	pspTxdToVram(particleTxdSlot, "particle");
+#endif
 #ifdef PSP_LITE
 	pspMemMark("particle txd");
 #endif
@@ -490,6 +497,9 @@ bool CGame::Initialise(const char* datFile)
 	CdStreamAddImage("MODELS\\GTA3.IMG");
 
 	CFileLoader::LoadLevel("DATA\\DEFAULT.DAT");
+#ifdef PSP
+	pspTxdToVram(gameTxdSlot, "generic");
+#endif
 #ifdef PSP_LITE
 	pspMemMark("default.dat");
 #endif

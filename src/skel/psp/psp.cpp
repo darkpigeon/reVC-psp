@@ -1012,6 +1012,41 @@ psCameraBeginUpdate(RwCamera *camera)
 #include "Stats.h"
 
 
+// The textures the game keeps loaded the whole time (fonts, HUD, particles,
+// the generic ones) go into the free VRAM past the frame buffers (librw,
+// rasterToVram): their main memory goes back to streaming. What doesn't
+// fit stays in main memory.
+int pspFreeHeapKB(void);
+static RwTexture*
+pspVramTexCB(RwTexture *tex, void *data)
+{
+	int32 *acc = (int32*)data;
+	if(tex && tex->raster){
+		int32 n = rw::psp::rasterToVram(tex->raster);
+		if(n){ acc[0]++; acc[1] += n; }
+		else acc[2]++;
+	}
+	return tex;
+}
+
+void
+pspTxdToVram(int slot, const char *what)
+{
+	if(slot < 0)
+		return;
+	TxdDef *def = CTxdStore::GetSlot(slot);
+	if(def == nil || def->texDict == nil)
+		return;
+	int32 acc[3] = { 0, 0, 0 };
+	int freeBefore = pspFreeHeapKB();
+	RwTexDictionaryForAllTextures(def->texDict, pspVramTexCB, acc);
+	char b[220];
+	snprintf(b, sizeof(b), "VRAM: %s textures moved %d (%d KB), stayed in main memory %d; VRAM textures %u KB, %u KB of VRAM free; heap free %d -> %d KB\n",
+		what, (int)acc[0], (int)(acc[1]/1024), (int)acc[2], (unsigned)(rw::psp::vramTexUsed/1024), (unsigned)(rw::psp::vramTexFree/1024),
+		freeBefore, pspFreeHeapKB());
+	pspLog(b);
+}
+
 // draw distance in use now: cutscenes have their own (psptune.h)
 int pspFreeHeapKB(void);
 PspCutsceneDraw pspCutsceneDraw;

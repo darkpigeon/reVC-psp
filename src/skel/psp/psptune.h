@@ -108,6 +108,7 @@ struct PspPedDraws {
 extern PspPedDraws pspPedDraws;
 int pspStreamingBudget(void);	// bytes for streamed models
 void pspMemMark(const char *what);	// logs heap use
+void pspTxdToVram(int slot, const char *what);	// a loaded TXD's textures into the free VRAM (psp.cpp)
 void pspMeasureFixedData(int step);	// PSP-1000: measures the fixed game data while loading (psp.cpp)
 int pspSfxCacheUsedKB(void);
 extern int pspChaseSounds;	// chase_sounds in psp_settings.txt (psp.cpp)

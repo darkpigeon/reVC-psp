@@ -62,7 +62,7 @@ struct PspRaster
 	uint8 swizzled;
 	uint8 hasAlpha;
 	uint8 ownsData;
-	uint8 vram;		// data lives in VRAM (camera texture)
+	uint8 vram;		// data lives in VRAM (rasterToVram)
 	void *shared;		// SharedTexture holding data/palette (ownsData is 0 then), see psp.cpp
 #ifdef N3DS
 	void *c3dTex;		// C3D_Tex made from this raster (3ds/c3draster.cpp)
@@ -340,6 +340,13 @@ void geDeferFree(void *rwmem);	// free once the GE is done with the frames in fl
 void disableDiffuseLights(void);	// ambient only (models without normals, compact positions)
 void bakeInvalidate(void);	// a texture or vertex buffer address changed: recorded draws are out of date
 bool32 geFlushFreesNow(void);	// (low memory) wait for the GE and free them now
+uint8 *vramTexAlloc(uint32 size);	// VRAM for a texture's pixels (nil: doesn't fit)
+void vramTexDeferFree(void *p);	// given back once the GE is done with it
+bool32 isVramTex(const void *p);
+extern uint32 vramTexUsed, vramTexPeak, vramTexFree, vramTexDialogDamage;	// (log)
+void overlayInvalidate(void);	// the HUD's recorded commands are out of date
+int32 rasterToVram(Raster *raster);	// move its pixels into VRAM: the bytes moved, 0 if not (psp.cpp)
+extern uint32 vramTexMoved, vramTexSkipped;	// textures moved, ones that stayed (log)
 extern uint32 vertsDrawn;
 // a model whose GE copy found no memory is drawn later (psp.cpp makes room
 // at the end of the frame): starved = frames to retry quietly, failedBytes =

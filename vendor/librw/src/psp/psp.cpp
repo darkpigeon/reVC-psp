@@ -237,6 +237,48 @@ unshareRaster(PspRaster *natras)
 	bakeInvalidate();
 	return 1;
 }
+
+// The raster's pixels go into VRAM (pspdevice.cpp, vramTexAlloc), for the
+// textures the game keeps loaded the whole time: their main memory is
+// freed. A texture shared with other rasters stays (it's only one when
+// nothing else uses the same pixels). Returns the bytes moved.
+uint32 vramTexMoved, vramTexSkipped;
+int32
+rasterToVram(Raster *raster)
+{
+	if(raster == nil || raster->platform != PLATFORM_PSP)
+		return 0;
+	PspRaster *natras = GETPSPRASTEREXT(raster);
+	if(natras->vram || natras->data == nil || natras->dataSize == 0)
+		return 0;
+	if(natras->shared){
+		if(((SharedTexture*)natras->shared)->refs != 1){
+			vramTexSkipped++;
+			return 0;
+		}
+		unshareRaster(natras);	// (the only user: it takes the data over, nothing copied)
+	}
+	if(!natras->ownsData)
+		return 0;
+	uint32 size = natras->dataSize;
+	uint8 *v = vramTexAlloc(size);
+	if(v == nil){
+		vramTexSkipped++;
+		return 0;
+	}
+	// written through the uncached address (no stale cache lines of an
+	// earlier texture at the same place)
+	sceKernelDcacheWritebackInvalidateRange(v, (size + 63) & ~63u);
+	memcpy((void*)((uintptr)v | 0x40000000), natras->data, size);
+	geDeferFree(((void**)natras->data)[-1]);
+	natras->data = v;
+	natras->vram = 1;
+	evictRaster(raster);
+	bakeInvalidate();	// (recorded draws hold the old address)
+	overlayInvalidate();
+	vramTexMoved++;
+	return size;
+}
 #else
 static inline void shareRaster(PspRaster*) {}
 static inline void releaseShared(PspRaster*) {}
@@ -1330,12 +1372,16 @@ makeRasterTrueColour(Raster *raster)
 	if(natras->shared)
 		releaseShared(natras);
 	else if(natras->ownsData){
-		geDeferFree(((void**)natras->data)[-1]);
+		if(natras->vram)
+			vramTexDeferFree(natras->data);
+		else
+			geDeferFree(((void**)natras->data)[-1]);
 		geDeferFree(((void**)natras->palette)[-1]);
 	}
 	natras->data = (uint8*)out;
 	natras->palette = nil;
 	natras->ownsData = 1;
+	natras->vram = 0;
 	natras->psm = PSM_8888;
 	natras->swizzled = 0;
 	natras->levelBufWidth[0] = bw;
@@ -1385,7 +1431,8 @@ destroyNativeRaster(void *object, int32 offset, int32)
 		else if(natras->ownsData){
 #if defined(RW_PSP) && !defined(N3DS)
 			// the GE may still be drawing with it
-			if(natras->data) geDeferFree(((void**)natras->data)[-1]);
+			if(natras->data && natras->vram) vramTexDeferFree(natras->data);
+			else if(natras->data) geDeferFree(((void**)natras->data)[-1]);
 			if(natras->palette) geDeferFree(((void**)natras->palette)[-1]);
 #else
 			alignedFree(natras->data);

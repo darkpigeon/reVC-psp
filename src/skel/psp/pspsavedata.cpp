@@ -25,7 +25,8 @@
 #if __has_include("pspsave_art.h")
 #include "pspsave_art.h"	// the game's icon and background (res/psp-art, not in the source)
 #endif
-namespace rw { namespace psp { void utilityDialog(int (*step)(void)); } }
+namespace rw { namespace psp { void utilityDialog(int (*step)(void)); extern unsigned int vramTexDialogDamage; } }
+extern void pspLog(const char *str);
 
 extern void pspLog(const char *str);
 extern const char *pspUserPath(const char *name);	// (psp.cpp: next to EBOOT.PBP, or ms0:/reVC/ from an ISO)
@@ -367,7 +368,10 @@ runDialog(void)
 	dlgShutdown = false;
 	if(sceUtilitySavedataInitStart(&dlgParam) < 0)
 		return false;
+	unsigned int damage = rw::psp::vramTexDialogDamage;
 	rw::psp::utilityDialog(dialogStep);
+	if(rw::psp::vramTexDialogDamage != damage)
+		pspLog("VRAM: the save / load screen drew over the textures kept in VRAM (fonts, HUD, particles, generic): they may look wrong now\n");
 	return true;
 }
 
