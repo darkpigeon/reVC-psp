@@ -2684,7 +2684,8 @@ PspKnifeSwing(CEntity *attacker)
 // blow (that won its chance) leaves a pending cut, and every frame
 // (pspBladeFollowStep, psp.cpp) the blade (Weapon.cpp) is measured against
 // the victim's arms, legs and head still on. After 0.35 s the one it came
-// closest to goes, if the blade got within 15 cm of it; else nothing.
+// closest to goes, if the blade got within 15 cm of it (the machete, its
+// blade half as long, 25 cm); else nothing.
 extern bool PspBladeSegment(CPed *attacker, eWeaponType type, CVector &bladeStart, CVector &bladeEnd, RwSphere *modelOut);
 extern int PspNearestPart(CPed *victim, const CVector &a, const CVector &b, bool onlyCuttable, float &dist);
 extern void pspLog(const char *str);
@@ -2761,7 +2762,9 @@ pspBladeFollowStep(void)
 		if (CTimer::GetTimeInMilliseconds() - f->start < 350)
 			continue;
 		CPed *victim = f->victim;
-		bool cut = f->bestPiece >= 0 && f->bestDist < 0.15f && victim->DyingOrDead();	// (never on a living one)
+		// (the machete's blade is about half the katana's: it gets 25 cm)
+		float reach = f->weapon == WEAPONTYPE_MACHETE ? 0.25f : 0.15f;
+		bool cut = f->bestPiece >= 0 && f->bestDist < reach && victim->DyingOrDead();	// (never on a living one)
 		if (told < 20) {
 			told++;
 			static const char *names[] = { "torso", "stomach", "left arm", "right arm", "left leg", "right leg", "head" };
