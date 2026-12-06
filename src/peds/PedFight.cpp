@@ -2997,6 +2997,7 @@ CPed::InflictDamage(CEntity *damagedBy, eWeaponType method, float damage, ePedPi
 				// (this part of InflictDamage runs for every hit, not only a
 				// killing one: only when this hit kills, health and armour
 				// as further down, or the cut would come on a living one)
+				{
 				const char *pspBladeHit = nil;	// (the player's katana / machete hits, for the log)
 				if ((method == WEAPONTYPE_MACHETE || method == WEAPONTYPE_KATANA) && !IsPlayer() && damagedBy == FindPlayerPed())
 					pspBladeHit = bNoCriticalHits ? "no critical hits on this one" : !CGame::nastyGame ? "gore off" :
@@ -3014,6 +3015,7 @@ CPed::InflictDamage(CEntity *damagedBy, eWeaponType method, float damage, ePedPi
 				}
 				if (pspBladeHit)
 					PspLogBladeHit(this, method, pspBladeHit);
+				}
 				if (method == WEAPONTYPE_CHAINSAW &&
 				    !IsPlayer() && !bNoCriticalHits && pedPiece >= PEDPIECE_LEFTARM && pedPiece <= PEDPIECE_HEAD) {
 					int chance = damagedBy == FindPlayerPed() ? 1 : 10;
