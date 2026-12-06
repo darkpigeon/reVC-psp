@@ -2762,8 +2762,8 @@ pspBladeFollowStep(void)
 		CPed *victim = f->victim;
 		// what the swing reached: the head and each arm within reach all go
 		// (together if it got to both); a leg (the nearer) only if neither
-		// (the machete's blade is about half the katana's: it gets 25 cm)
-		float reach = f->weapon == WEAPONTYPE_MACHETE ? 0.25f : 0.15f;
+		// (reach: katana 20 cm, machete 17 cm)
+		float reach = f->weapon == WEAPONTYPE_MACHETE ? 0.17f : 0.20f;
 		float *dist = f->dist;
 		bool head = dist[PEDPIECE_HEAD - PEDPIECE_TORSO] < reach;
 		bool armL = dist[PEDPIECE_LEFTARM - PEDPIECE_TORSO] < reach;
