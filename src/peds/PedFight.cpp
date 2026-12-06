@@ -2683,11 +2683,11 @@ PspKnifeSwing(CEntity *attacker)
 // found by following the blade through the rest of the swing: a killing
 // blow (that won its chance) leaves a pending cut, and every frame
 // (pspBladeFollowStep, psp.cpp) the blade (Weapon.cpp) is measured against
-// the victim's arms, legs and head still on. After 0.35 s the one it came
-// closest to goes, if the blade got within 15 cm of it (the machete, its
-// blade half as long, 25 cm); else nothing.
+// the victim's arms (forearms and hands too), legs and head still on. After
+// 0.35 s the head and arms it got within 15 cm of go (the machete, its
+// blade half as long, 25 cm), all of them; a leg only if none of those.
 extern bool PspBladeSegment(CPed *attacker, eWeaponType type, CVector &bladeStart, CVector &bladeEnd, RwSphere *modelOut);
-extern int PspNearestPart(CPed *victim, const CVector &a, const CVector &b, bool onlyCuttable, float &dist);
+extern void PspPartDistances(CPed *victim, const CVector &a, const CVector &b, float *dist);
 extern void pspLog(const char *str);
 #define PSP_MAX_FOLLOWS 4
 struct PspBladeFollow
@@ -2696,8 +2696,7 @@ struct PspBladeFollow
 	eWeaponType weapon;
 	uint32 start;
 	int32 frames;
-	int32 bestPiece;
-	float bestDist;
+	float dist[PEDPIECE_HEAD - PEDPIECE_TORSO + 1];	// each part's closest, the whole swing
 	uint8 direction;
 };
 static PspBladeFollow pspFollows[PSP_MAX_FOLLOWS];
@@ -2716,8 +2715,8 @@ PspStartBladeFollow(CPed *victim, CPed *attacker, eWeaponType weapon, uint8 dire
 		f->weapon = weapon;
 		f->start = CTimer::GetTimeInMilliseconds();
 		f->frames = 0;
-		f->bestPiece = -1;
-		f->bestDist = 1.0e9f;
+		for (int k = 0; k <= PEDPIECE_HEAD - PEDPIECE_TORSO; k++)
+			f->dist[k] = 1.0e9f;
 		f->direction = direction;
 		return;
 	}
@@ -2750,48 +2749,50 @@ pspBladeFollowStep(void)
 			continue;
 		}
 		CVector a, b;
-		float d;
 		if (PspBladeSegment(f->attacker, f->weapon, a, b, nil)) {
-			int piece = PspNearestPart(f->victim, a, b, true, d);
-			if (piece >= 0 && d < f->bestDist) {
-				f->bestDist = d;
-				f->bestPiece = piece;
-			}
+			float d[PEDPIECE_HEAD - PEDPIECE_TORSO + 1];
+			PspPartDistances(f->victim, a, b, d);
+			for (int k = 0; k <= PEDPIECE_HEAD - PEDPIECE_TORSO; k++)
+				if (d[k] < f->dist[k])
+					f->dist[k] = d[k];
 			f->frames++;
 		}
 		if (CTimer::GetTimeInMilliseconds() - f->start < 350)
 			continue;
 		CPed *victim = f->victim;
+		// what the swing reached: the head and each arm within reach all go
+		// (together if it got to both); a leg (the nearer) only if neither
 		// (the machete's blade is about half the katana's: it gets 25 cm)
 		float reach = f->weapon == WEAPONTYPE_MACHETE ? 0.25f : 0.15f;
-		bool cut = f->bestPiece >= 0 && f->bestDist < reach && victim->DyingOrDead();	// (never on a living one)
+		float *dist = f->dist;
+		bool head = dist[PEDPIECE_HEAD - PEDPIECE_TORSO] < reach;
+		bool armL = dist[PEDPIECE_LEFTARM - PEDPIECE_TORSO] < reach;
+		bool armR = dist[PEDPIECE_RIGHTARM - PEDPIECE_TORSO] < reach;
+		float legLd = dist[PEDPIECE_LEFTLEG - PEDPIECE_TORSO], legRd = dist[PEDPIECE_RIGHTLEG - PEDPIECE_TORSO];
+		bool legL = !head && !armL && !armR && legLd < reach && legLd <= legRd;
+		bool legR = !head && !armL && !armR && legRd < reach && legRd < legLd;
+		if (!victim->DyingOrDead())
+			head = armL = armR = legL = legR = false;	// (never on a living one)
 		if (told < 20) {
 			told++;
-			static const char *names[] = { "torso", "stomach", "left arm", "right arm", "left leg", "right leg", "head" };
-			char buf[200];
-			snprintf(buf, sizeof(buf), "MELEE %s swing followed %d frames: closest %s, %d cm: %s%s\n",
+			char buf[240];
+			snprintf(buf, sizeof(buf), "MELEE %s swing followed %d frames (cm): head %d, left arm %d, right arm %d, left leg %d, right leg %d: %s%s%s%s%s%s%s\n",
 				f->weapon == WEAPONTYPE_KATANA ? "katana" : "machete", f->frames,
-				f->bestPiece >= PEDPIECE_TORSO && f->bestPiece <= PEDPIECE_HEAD ? names[f->bestPiece - PEDPIECE_TORSO] : "nothing",
-				f->bestDist < 1.0e8f ? (int)(f->bestDist * 100.0f) : -1, cut ? "cut off" : "not reached",
+				(int)Min(dist[PEDPIECE_HEAD - PEDPIECE_TORSO] * 100.0f, 999.0f), (int)Min(dist[PEDPIECE_LEFTARM - PEDPIECE_TORSO] * 100.0f, 999.0f),
+				(int)Min(dist[PEDPIECE_RIGHTARM - PEDPIECE_TORSO] * 100.0f, 999.0f), (int)Min(legLd * 100.0f, 999.0f), (int)Min(legRd * 100.0f, 999.0f),
+				head || armL || armR || legL || legR ? "cut" : "not reached",
+				head ? " head" : "", armL ? " left arm" : "", armR ? " right arm" : "", legL ? " left leg" : "", legR ? " right leg" : "",
 				told == 20 ? " (not logged again)" : "");
 			pspLog(buf);
 		}
-		if (cut) {
-			switch (f->bestPiece) {
-			case PEDPIECE_LEFTARM: if (!victim->m_losearmL) victim->RemoveBodyPart(PED_UPPERARML, f->direction); break;
-			case PEDPIECE_RIGHTARM: if (!victim->m_losearmR) victim->RemoveBodyPart(PED_UPPERARMR, f->direction); break;
-			case PEDPIECE_LEFTLEG: if (!victim->m_loselegL) victim->RemoveBodyPart(PED_UPPERLEGL, f->direction); break;
-			case PEDPIECE_RIGHTLEG: if (!victim->m_loselegR) victim->RemoveBodyPart(PED_UPPERLEGR, f->direction); break;
-			case PEDPIECE_HEAD:
-				if (!victim->m_losehead) {
-					pspHeadFlies = true;
-					victim->RemoveBodyPart(PED_HEAD, f->direction);
-					pspHeadFlies = false;
-				}
-				break;
-			default:
-				break;
-			}
+		if (armL) victim->RemoveBodyPart(PED_UPPERARML, f->direction);
+		if (armR) victim->RemoveBodyPart(PED_UPPERARMR, f->direction);
+		if (legL) victim->RemoveBodyPart(PED_UPPERLEGL, f->direction);
+		if (legR) victim->RemoveBodyPart(PED_UPPERLEGR, f->direction);
+		if (head) {
+			pspHeadFlies = true;
+			victim->RemoveBodyPart(PED_HEAD, f->direction);
+			pspHeadFlies = false;
 		}
 		PspEndBladeFollow(f);
 	}
@@ -2965,7 +2966,8 @@ CPed::InflictDamage(CEntity *damagedBy, eWeaponType method, float damage, ePedPi
 				// as further down, or the cut would come on a living one)
 				if ((method == WEAPONTYPE_MACHETE || method == WEAPONTYPE_KATANA) && !IsPlayer() && !bNoCriticalHits &&
 				    CGame::nastyGame && 1.0f + healthImpact > m_fArmour + m_fHealth && PspKnifeSwing(damagedBy)) {
-					int chance = damagedBy == FindPlayerPed() ? 3 : 10;
+					// (the player's katana 1 in 4, as its beheading in VC; machete 1 in 5)
+					int chance = damagedBy != FindPlayerPed() ? 10 : method == WEAPONTYPE_KATANA ? 4 : 5;
 					if (CGeneral::GetRandomNumber() % chance == 0)
 						PspStartBladeFollow(this, (CPed*)damagedBy, method, direction);
 				}

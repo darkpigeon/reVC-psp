@@ -38,6 +38,7 @@
 #include "SaveBuf.h"
 #ifdef PSP
 #include "PedModelInfo.h"
+#include "Bones.h"
 #include "RwHelper.h"
 extern void pspLog(const char *str);
 #endif
@@ -551,28 +552,49 @@ PspPartLost(CPed *victim, int piece)
 	       piece == PEDPIECE_HEAD && victim->m_losehead;
 }
 
-// The victim's part (of its 10 bone spheres, the ones bullets use: head,
-// chest, stomach, arms, lower legs, feet) the line a-b passes closest to,
-// dist how far past its edge; only parts that can still come off with
-// onlyCuttable (arms, legs, head not lost yet). -1 if none.
-int
-PspNearestPart(CPed *victim, const CVector &a, const CVector &b, bool onlyCuttable, float &dist)
+// How close the line a-b comes to each part of the victim that can still
+// come off, past its edge (dist[piece - PEDPIECE_TORSO]; 1e9 for the others
+// and lost ones): its bone spheres (the ones bullets use: head, upper arms,
+// lower legs, feet) and, for the arms, the forearms and hands as well (the
+// game's one sphere per arm is at the shoulder: a blade through a forearm
+// missed it). For the katana and machete cuts (PedFight.cpp).
+void
+PspPartDistances(CPed *victim, const CVector &a, const CVector &b, float *dist)
 {
-	dist = 1.0e9f;
+	for (int k = 0; k <= PEDPIECE_HEAD - PEDPIECE_TORSO; k++)
+		dist[k] = 1.0e9f;
 	if (victim == nil || !IsClumpSkinned(victim->GetClump()))
-		return -1;
+		return;
 	CColModel *col = ((CPedModelInfo*)CModelInfo::GetModelInfo(victim->GetModelIndex()))->AnimatePedColModelSkinnedWorld(victim->GetClump());
-	if (col == nil)
-		return -1;
-	int best = -1;
-	for (int i = 0; i < col->numSpheres; i++) {
-		CColSphere *s = &col->spheres[i];
-		if (onlyCuttable && (s->piece < PEDPIECE_LEFTARM || s->piece > PEDPIECE_HEAD || PspPartLost(victim, s->piece)))
-			continue;
-		float d = PspDistToSegment(s->center, a, b) - s->radius;
-		if (d < dist) { dist = d; best = s->piece; }
+	if (col) {
+		for (int i = 0; i < col->numSpheres; i++) {
+			CColSphere *s = &col->spheres[i];
+			if (s->piece < PEDPIECE_LEFTARM || s->piece > PEDPIECE_HEAD || PspPartLost(victim, s->piece))
+				continue;
+			float d = PspDistToSegment(s->center, a, b) - s->radius;
+			if (d < dist[s->piece - PEDPIECE_TORSO])
+				dist[s->piece - PEDPIECE_TORSO] = d;
+		}
 	}
-	return best;
+	RpHAnimHierarchy *hier = GetAnimHierarchyFromSkinClump(victim->GetClump());
+	if (hier == nil)
+		return;
+	RwMatrix *mats = RpHAnimHierarchyGetMatrixArray(hier);
+	static const struct { int32 bone; int32 piece; float radius; } extra[] = {
+		{ BONE_l_forearm, PEDPIECE_LEFTARM, 0.09f }, { BONE_l_hand, PEDPIECE_LEFTARM, 0.08f },
+		{ BONE_r_forearm, PEDPIECE_RIGHTARM, 0.09f }, { BONE_r_hand, PEDPIECE_RIGHTARM, 0.08f },
+	};
+	for (int i = 0; i < 4; i++) {
+		if (PspPartLost(victim, extra[i].piece))
+			continue;
+		int idx = RpHAnimIDGetIndex(hier, extra[i].bone);
+		if (idx < 0)
+			continue;
+		CVector p(mats[idx].pos.x, mats[idx].pos.y, mats[idx].pos.z);
+		float d = PspDistToSegment(p, a, b) - extra[i].radius;
+		if (d < dist[extra[i].piece - PEDPIECE_TORSO])
+			dist[extra[i].piece - PEDPIECE_TORSO] = d;
+	}
 }
 
 // Which part of the victim a blade (machete, katana, chainsaw) reached:
