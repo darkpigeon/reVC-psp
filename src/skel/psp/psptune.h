@@ -146,6 +146,16 @@ struct PspFxStats {
 	unsigned int skyUs, skySkipped;	// the sky background, frames it was skipped (Malibu)
 };
 extern PspFxStats pspFx;
+
+// what "world" in "PROF scene" is spent on, per 60 frames: "PROF world" in
+// reVC_log.txt (RenderEverythingBarRoads, Renderer.cpp)
+#define PSPWORLD_TOP 24
+struct PspWorldStats {
+	unsigned int us[4], n[4];	// buildings, objects/dummies, peds, vehicles: time, draws
+	struct { short mi; unsigned short n; unsigned int us; } top[PSPWORLD_TOP];	// models with the most time
+	int numTop;
+};
+extern PspWorldStats pspWorld;
 extern unsigned int pspProf[PSPPROF_SLOTS];
 unsigned int pspTimeUs(void);
 #define PSPPROF_DECL unsigned int pspT_ = pspTimeUs()

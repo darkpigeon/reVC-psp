@@ -3246,7 +3246,7 @@ psCameraShowRaster(RwCamera *camera)
 				fadedSecs = 0;
 		}
 		lastTime = now;
-		char line[400];
+		char line[640];
 		char *lp;
 #define MS(label, n) do { uint32 t_ = pspProf[n]/6000; lp += sprintf(lp, label " %u.%u", t_/10, t_%10); } while(0)
 		lp = line;
@@ -3271,6 +3271,30 @@ psCameraShowRaster(RwCamera *camera)
 				f.skyUs/60000, f.skyUs/6000%10, f.skySkipped);
 #undef FX10
 			memset(&pspFx, 0, sizeof(pspFx));
+		}
+		{
+			// what the world drawing is spent on: a frame's average
+			PspWorldStats &w = pspWorld;
+			char *wp = line;
+			static const char *kinds[4] = { "buildings", "objects", "characters", "vehicles" };
+			wp += sprintf(wp, "PROF world:");
+			for(int k = 0; k < 4; k++)
+				wp += sprintf(wp, " %s %u.%u ms (%u.%u)", kinds[k], w.us[k]/60000, w.us[k]/6000%10, w.n[k]/60, w.n[k]*10/60%10);
+			wp += sprintf(wp, " | most time:");
+			for(int r = 0; r < 6; r++){
+				int best = -1;
+				for(int i = 0; i < w.numTop; i++)
+					if(w.top[i].us && (best < 0 || w.top[i].us > w.top[best].us))
+						best = i;
+				if(best < 0 || w.top[best].us < 6000)
+					break;
+				CBaseModelInfo *mi = CModelInfo::GetModelInfo(w.top[best].mi);
+				wp += sprintf(wp, " %s %u.%u ms (%u.%u)", mi ? mi->GetModelName() : "?",
+					w.top[best].us/60000, w.top[best].us/6000%10, w.top[best].n/60, w.top[best].n*10/60%10);
+				w.top[best].us = 0;
+			}
+			debug("%s\n", line);
+			memset(&pspWorld, 0, sizeof(pspWorld));
 		}
 		int nMoving = 0;
 		for(CPtrNode *node = CWorld::GetMovingEntityList().first; node; node = node->next)

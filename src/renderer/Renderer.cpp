@@ -29,6 +29,7 @@
 #include "../skel/psp/psptune.h"
 namespace rw { namespace psp { extern int32 worldDepthBias; } }
 extern unsigned int pspSlowestEntityUs; extern int pspSlowestEntity;
+static void PspWorldDrawn(CEntity *e, unsigned int dt);
 #endif
 
 bool gbShowPedRoadGroups;
@@ -351,6 +352,7 @@ CRenderer::RenderEverythingBarRoads(void)
 			RenderOneNonRoad(e);
 			unsigned int dt = pspTimeUs() - t0;
 			if(dt > pspSlowestEntityUs){ pspSlowestEntityUs = dt; pspSlowestEntity = e->GetModelIndex(); }
+			PspWorldDrawn(e, dt);
 #else
 			RenderOneNonRoad(e);
 #endif
@@ -1019,6 +1021,36 @@ CRenderer::SetupBigBuildingVisibility(CEntity *ent)
 #ifdef PSP
 int pspVisibleEntities;	// profiling (reVC_log.txt)
 unsigned int pspSlowestEntityUs; int pspSlowestEntity;	// this frame (spike log)
+PspWorldStats pspWorld;	// (psptune.h)
+
+static void
+PspWorldDrawn(CEntity *e, unsigned int dt)
+{
+	int c = e->IsBuilding() ? 0 : e->IsPed() ? 2 : e->IsVehicle() ? 3 : 1;
+	pspWorld.us[c] += dt;
+	pspWorld.n[c]++;
+	// time by model: keep the ones with the most, a newcomer replaces the least
+	int mi = e->GetModelIndex();
+	int i, least = 0;
+	for(i = 0; i < pspWorld.numTop; i++){
+		if(pspWorld.top[i].mi == mi){
+			pspWorld.top[i].us += dt;
+			pspWorld.top[i].n++;
+			return;
+		}
+		if(pspWorld.top[i].us < pspWorld.top[least].us)
+			least = i;
+	}
+	if(pspWorld.numTop < PSPWORLD_TOP)
+		i = pspWorld.numTop++;
+	else if(dt > pspWorld.top[least].us)
+		i = least;
+	else
+		return;
+	pspWorld.top[i].mi = mi;
+	pspWorld.top[i].us = dt;
+	pspWorld.top[i].n = 1;
+}
 #endif
 void
 CRenderer::ConstructRenderList(void)
