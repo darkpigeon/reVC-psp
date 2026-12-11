@@ -135,7 +135,9 @@ extern void pspLog(const char *str);
 void
 pspLimitDeadBodies(void)
 {
-	if (pspDeadBodyLimit <= 0 || CGame::currArea != AREA_MAIN_MAP)
+	// (also called on the loading screens, before the game has made its
+	// pools: on the PS Vita reading the missing ped pool crashed at boot)
+	if (pspDeadBodyLimit <= 0 || CGame::currArea != AREA_MAIN_MAP || CPools::GetPedPool() == nil)
 		return;
 	CPed *player = FindPlayerPed();
 	int poolSize = CPools::GetPedPool()->GetSize();
