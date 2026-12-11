@@ -240,7 +240,19 @@ DoRWStuffStartOfFrame_Horizon(int16 TopRed, int16 TopGreen, int16 TopBlue, int16
 		return false;
 
 	TheCamera.m_viewMatrix.Update();
+#ifdef PSP
+	// inside the Malibu no sky shows: its background isn't drawn (the
+	// clouds and horizon neither, RenderScene)
+	if(CGame::currArea == AREA_MALIBU_CLUB){
+		pspFx.skySkipped++;
+		return true;
+	}
+	unsigned int pspT = pspTimeUs();
 	CClouds::RenderBackground(TopRed, TopGreen, TopBlue, BottomRed, BottomGreen, BottomBlue, Alpha);
+	pspFx.skyUs += pspTimeUs() - pspT;
+#else
+	CClouds::RenderBackground(TopRed, TopGreen, TopBlue, BottomRed, BottomGreen, BottomBlue, Alpha);
+#endif
 
 	return true;
 }
@@ -1409,8 +1421,17 @@ RenderScene(void)
 #else
 #define LAP(n)
 #endif
+#ifdef PSP
+	if(CGame::currArea != AREA_MALIBU_CLUB){
+		unsigned int pspT = pspTimeUs();
+		CClouds::Render();
+		DoRWRenderHorizon();
+		pspFx.skyUs += pspTimeUs() - pspT;
+	}
+#else
 	CClouds::Render();
 	DoRWRenderHorizon();
+#endif
 	CRenderer::RenderRoads();
 	CCoronas::RenderReflections();
 	LAP(8);

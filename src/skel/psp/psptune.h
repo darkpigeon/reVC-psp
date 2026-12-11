@@ -135,6 +135,17 @@ void pspRamCounterDraw(void);	// the on-screen memory counter (pspcheats.cpp)	//
 // 24 motion blur/colour filter 25 hud 26 radar 27 messages/other 2d 28 fonts
 // 29 alpha list insertion
 #define PSPPROF_SLOTS 32
+// 2dfx effects (lights in the .ide files) and the sky, per 60 frames:
+// "PROF 2dfx" in reVC_log.txt
+struct PspFxStats {
+	unsigned int lightModels, lights;	// models with 2dfx processed, light entries in them
+	unsigned int lightsUs;	// time in ProcessLightsForEntity (corona, point light, pool, fog setup)
+	unsigned int coronasReg, coronasDrawn, coronaLos;	// registered by 2dfx lights, drawn, sight tests
+	unsigned int poolsStored, poolsNew, poolsDrawn, poolBunches;	// floor light pools: stored, made anew (collision), drawn, polygon groups
+	unsigned int fogLights, fogTests;	// lights with fog, ground tests for it
+	unsigned int skyUs, skySkipped;	// the sky background, frames it was skipped (Malibu)
+};
+extern PspFxStats pspFx;
 extern unsigned int pspProf[PSPPROF_SLOTS];
 unsigned int pspTimeUs(void);
 #define PSPPROF_DECL unsigned int pspT_ = pspTimeUs()

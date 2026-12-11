@@ -1,4 +1,7 @@
 #include "common.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 #include "main.h"
 #include "CutsceneMgr.h"
@@ -141,6 +144,12 @@ CPointLights::RemoveLightsAffectingObject(void)
 // for pointlight fog
 #define FOG_AREA_RADIUS 9.0f
 
+#ifdef PSP
+#define PSP_FOGTEST() (pspFx.fogTests++, true) &&	// (counted: "PROF 2dfx")
+#else
+#define PSP_FOGTEST()
+#endif
+
 float FogSizes[8] = { 1.3f, 2.0f, 1.7f, 2.0f, 1.4f, 2.1f, 1.5f, 2.3f };
 
 void
@@ -172,6 +181,9 @@ CPointLights::RenderFogEffect(void)
 	for(i = 0; i < NumLights; i++){
 		if(aLights[i].fogType != FOG_NORMAL && aLights[i].fogType != FOG_ALWAYS)
 			continue;
+#ifdef PSP
+		pspFx.fogLights++;
+#endif
 
 		fogginess = aLights[i].fogType == FOG_NORMAL ? CWeather::Foggyness : 1.0f;
 		if(fogginess == 0.0f)
@@ -219,7 +231,7 @@ CPointLights::RenderFogEffect(void)
 					float linedistsq = distsq - sq(dot);
 					if(dot > 0.0f && dot < FOG_AREA_LENGTH && linedistsq < sq(FOG_AREA_WIDTH)){
 						CVector fogcoors(xi, yi, aLights[i].coors.z + 10.0f);
-						if(CWorld::ProcessVerticalLine(fogcoors, fogcoors.z - 20.0f,
+						if(PSP_FOGTEST() CWorld::ProcessVerticalLine(fogcoors, fogcoors.z - 20.0f,
 								point, entity, true, false, false, false, true, false, nil)){
 							// Now same check again in xyz
 							fogcoors.z = point.point.z + 1.3f;
@@ -319,7 +331,7 @@ CPointLights::ProcessVerticalLineUsingCache(CVector coors, float *groundZ)
 
 	CColPoint point;
 	CEntity *entity;
-	if(CWorld::ProcessVerticalLine(coors, coors.z - 20.0f, point, entity, true, false, false, false, true, false, nil)){
+	if(PSP_FOGTEST() CWorld::ProcessVerticalLine(coors, coors.z - 20.0f, point, entity, true, false, false, false, true, false, nil)){
 		aCachedMapReads[NextCachedValue] = coors;
 		aCachedMapReadResults[NextCachedValue] = point.point.z;
 		NextCachedValue = (NextCachedValue+1) % ARRAY_SIZE(aCachedMapReads);

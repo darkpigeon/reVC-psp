@@ -345,6 +345,9 @@ CShadows::StoreStaticShadow(uint32 nID, uint8 ShadowType, RwTexture *pTexture, C
 				aStaticShadows[nSlot].m_bTemp            = bTempShadow;
 				aStaticShadows[nSlot].m_nTimeCreated     = CTimer::GetTimeInMilliseconds();
 
+#ifdef PSP
+				pspFx.poolsNew++;
+#endif
 				GeneratePolysForStaticShadow(nSlot);
 				
 				return aStaticShadows[nSlot].m_pPolyBunch != nil;
@@ -376,6 +379,9 @@ CShadows::StoreStaticShadow(uint32 nID, uint8 ShadowType, RwTexture *pTexture, C
 				aStaticShadows[nSlot].m_bTemp            = bTempShadow;
 				aStaticShadows[nSlot].m_nTimeCreated     = CTimer::GetTimeInMilliseconds();
 
+#ifdef PSP
+				pspFx.poolsNew++;
+#endif
 				GeneratePolysForStaticShadow(nSlot);
 				
 				return aStaticShadows[nSlot].m_pPolyBunch != nil;
@@ -1306,10 +1312,16 @@ CShadows::RenderStaticShadows(void)
 						&& aStaticShadows[i].m_nType    == aStaticShadows[j].m_nType
 						&& aStaticShadows[i].m_pTexture == aStaticShadows[j].m_pTexture )
 				{
+#ifdef PSP
+					pspFx.poolsDrawn++;
+#endif
 					for ( CPolyBunch *bunch = aStaticShadows[j].m_pPolyBunch; bunch != nil; bunch = bunch->m_pNext )
 					{
 						RwImVertexIndex *pIndexes;
 						RwIm3DVertex *pVerts;
+#ifdef PSP
+						pspFx.poolBunches++;
+#endif
 
 						RenderBuffer::StartStoring(3 * (bunch->m_nNumVerts - 2), bunch->m_nNumVerts, &pIndexes, &pVerts);
 

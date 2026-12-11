@@ -1,4 +1,7 @@
 #include "common.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 #include "main.h"
 #include "General.h"
@@ -292,6 +295,9 @@ CCoronas::Render(void)
 			}else{
 				if(CTimer::GetTimeInMilliseconds() > aCoronas[i].lastLOScheck + 2000){
 					aCoronas[i].lastLOScheck = CTimer::GetTimeInMilliseconds();
+#ifdef PSP
+					pspFx.coronaLos++;
+#endif
 					aCoronas[i].sightClear = CWorld::GetIsLineOfSightClear(
 						aCoronas[i].coors, TheCamera.Cams[TheCamera.ActiveCam].Source,
 						true, true, false, false, false, true, false);
@@ -317,6 +323,9 @@ CCoronas::Render(void)
 
 
 			if(aCoronas[i].fadeAlpha && spriteCoors.z < aCoronas[i].drawDist){
+#ifdef PSP
+				pspFx.coronasDrawn++;
+#endif
 				float recipz = 1.0f/spriteCoors.z;
 				float fadeDistance = aCoronas[i].drawDist / 2.0f;
 				float distanceFade = spriteCoors.z < fadeDistance ? 1.0f : 1.0f - (spriteCoors.z - fadeDistance)/fadeDistance;
@@ -784,6 +793,9 @@ CEntity::ProcessLightsForEntity(void)
 		switch(effect->type){
 		case EFFECT_LIGHT:
 			pos = GetMatrix() * effect->pos;
+#ifdef PSP
+			pspFx.lights++;
+#endif
 
 			lightOn = false;
 			lightFlickering = false;
@@ -885,6 +897,10 @@ CEntity::ProcessLightsForEntity(void)
 			}
 
 			// Corona
+#ifdef PSP
+			if(lightOn || lightFlickering)
+				pspFx.coronasReg++;
+#endif
 			if(lightOn)
 				CCoronas::RegisterCorona((uintptr)this + i,
 					effect->col.r, effect->col.g, effect->col.b, 255,
@@ -941,6 +957,10 @@ CEntity::ProcessLightsForEntity(void)
 
 			// Light shadow
 			if(effect->light.shadowSize != 0.0f){
+#ifdef PSP
+				if(lightOn || lightFlickering)
+					pspFx.poolsStored++;
+#endif
 				if(lightOn){
 					CShadows::StoreStaticShadow((uintptr)this + i, SHADOWTYPE_ADDITIVE,
 						effect->light.shadow, &pos,

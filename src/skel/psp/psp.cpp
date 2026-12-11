@@ -3257,6 +3257,21 @@ psCameraShowRaster(RwCamera *camera)
 		MS("PROF scene: roads", 8); MS(" world", 9); MS(" water", 10); MS(" fading/boats", 11);
 		MS(" | effects: shadows", 12); MS(" coronas", 13); MS(" particles", 14); MS(" other", 15);
 		debug("%s\n", line);
+		{
+			// the 2dfx lights (.ide) and the sky: a frame's average
+			PspFxStats &f = pspFx;
+#define FX10(v) (v)/60, (v)*10/60%10
+			debug("PROF 2dfx: models with lights %u.%u, lights %u.%u, setup %u.%u ms | coronas registered %u.%u, drawn %u.%u, sight tests %u.%u"
+			      " | floor light pools stored %u.%u, made anew %u.%u, drawn %u.%u (%u.%u polygon groups) | fog lights %u.%u, ground tests %u.%u"
+			      " | sky %u.%u ms, skipped %u of 60 frames (Malibu)\n",
+				FX10(f.lightModels), FX10(f.lights), f.lightsUs/60000, f.lightsUs/6000%10,
+				FX10(f.coronasReg), FX10(f.coronasDrawn), FX10(f.coronaLos),
+				FX10(f.poolsStored), FX10(f.poolsNew), FX10(f.poolsDrawn), FX10(f.poolBunches),
+				FX10(f.fogLights), FX10(f.fogTests),
+				f.skyUs/60000, f.skyUs/6000%10, f.skySkipped);
+#undef FX10
+			memset(&pspFx, 0, sizeof(pspFx));
+		}
 		int nMoving = 0;
 		for(CPtrNode *node = CWorld::GetMovingEntityList().first; node; node = node->next)
 			nMoving++;
@@ -3607,6 +3622,7 @@ static float pspTurretX;
 int pspAimDpadX, pspAimDpadY;	// arrows while aiming (Cam.cpp)
 int pspFreeAimReq;	// R + down pressed this frame (PlayerPed.cpp)
 static eWeaponType pspTestHudGun = WEAPONTYPE_M4;	// testing aid "hud" ("pistol": a pistol)
+PspFxStats pspFx;	// (psptune.h)
 bool pspOrbitCam;	// L + stick on foot: the third person camera turned around Tommy (Cam.cpp)
 static int pspStickOverride;	// 1: the stick looks around in a vehicle, 2: it turns the camera on foot
 char pspTestDriveModelName[24];

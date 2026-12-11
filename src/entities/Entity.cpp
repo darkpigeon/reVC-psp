@@ -1,4 +1,7 @@
 #include "common.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 #include "VuVector.h"
 #include "General.h"
@@ -312,8 +315,16 @@ CEntity::HasPreRenderEffects(void)
 void
 CEntity::PreRender(void)
 {
-	if (CModelInfo::GetModelInfo(GetModelIndex())->GetNum2dEffects() != 0)
+	if (CModelInfo::GetModelInfo(GetModelIndex())->GetNum2dEffects() != 0) {
+#ifdef PSP
+		unsigned int pspT = pspTimeUs();
 		ProcessLightsForEntity();
+		pspFx.lightsUs += pspTimeUs() - pspT;
+		pspFx.lightModels++;
+#else
+		ProcessLightsForEntity();
+#endif
+	}
 
 	if(!bHasPreRenderEffects)
 		return;
