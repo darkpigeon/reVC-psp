@@ -3786,7 +3786,7 @@ void CapturePad(RwInt32 padID)
 				pspAimDpadX = pspAimDpadY = 0;
 				st.mappedButtons[15] = !!(b & PSP_CTRL_LEFT);	// L2: previous weapon / target
 				st.mappedButtons[16] = !!(b & PSP_CTRL_RIGHT);	// R2: next weapon / target
-				// R + down: free aim (VCS), first person with pistols and SMGs (PlayerPed.cpp)
+				// R + down: free aim over the shoulder (pistols, SMGs, shotguns, flamethrower, minigun: PlayerPed.cpp)
 				pspFreeAimReq = rHeld && (arrowsPressed & PSP_CTRL_DOWN);
 				if(!rHeld)
 					st.mappedButtons[GLFW_GAMEPAD_BUTTON_LEFT_THUMB] = !!(b & PSP_CTRL_DOWN);	// crouch

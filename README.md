@@ -185,7 +185,7 @@ with every button, and the game's help texts name the PSP buttons.
 | Circle | Attack / fire | Vehicle weapon, drive-by, helicopter guns |
 | Triangle | Enter vehicle | Exit vehicle |
 | R | Target / aim (hold) | Handbrake (helicopter: turn right) |
-| R + d-pad down | Free aim (pistols, SMGs) | - |
+| R + d-pad down | Free aim over the shoulder, the nub aims (pistols, SMGs, shotguns, flamethrower, minigun) | - |
 | L | Camera behind the player | Helicopter: turn left |
 | L + analog | Look around | Look left / right / behind |
 | L + R | Look behind | - |

@@ -44,6 +44,11 @@ extern bool pspOrbitCam;
 int nPreviousMode = -1;
 #endif
 
+#ifdef PSP
+extern bool pspShoulderAim;	// free aim over the shoulder (PlayerPed.cpp)
+static void PspShoulderCam(CCam &cam);
+#endif
+
 void
 CCam::Init(void)
 {
@@ -181,6 +186,12 @@ CCam::Process(void)
 		Process_BehindCar(CameraTarget, TargetOrientation, SpeedVar, TargetSpeedVar);
 		break;
 	case MODE_FOLLOWPED:
+#ifdef PSP
+		if(pspShoulderAim && CamTargetEntity == FindPlayerPed()){
+			PspShoulderCam(*this);
+			break;
+		}
+#endif
 #ifdef PC_PLAYER_CONTROLS
 		if(CCamera::m_bUseMouse3rdPerson)
 			Process_FollowPedWithMouse(CameraTarget, TargetOrientation, SpeedVar, TargetSpeedVar);
@@ -2250,6 +2261,65 @@ PspDpadAim(float fov, float &beta, float &alpha)
 	float step = CTimer::GetTimeStep();
 	beta -= pspAimDpadX * DEGTORAD(0.25f) * zoom * step;
 	alpha += pspAimDpadY * DEGTORAD(0.18f) * zoom * step;
+}
+#endif
+
+#ifdef PSP
+// The over-the-shoulder camera of the free aim (from UnknownGame000's
+// reVC-psp fork, "aim" branch): behind Tommy's right shoulder, the nub
+// turns it.
+#define PSP_SHOULDER_BACK  2.0f	// metres behind Tommy
+#define PSP_SHOULDER_SIDE  0.55f	// metres to his right
+#define PSP_SHOULDER_UP    0.65f	// metres above his centre
+#define PSP_SHOULDER_SPEED 0.045f	// turn speed
+
+static void
+PspShoulderCam(CCam &cam)
+{
+	static uint32 lastFrame;
+	static float blend;
+	static CVector startSource;
+	uint32 frame = CTimer::GetFrameCounter();
+	float step = CTimer::GetTimeStep();
+
+	if(frame - lastFrame > 2){
+		// start looking where the camera already looks
+		cam.Beta = Atan2(cam.Front.y, cam.Front.x);
+		cam.Alpha = 0.0f;
+		startSource = cam.Source;
+		blend = 0.0f;
+	}
+	lastFrame = frame;
+	cam.FOV = DefaultFOV;
+
+	float x = Clamp(-CPad::GetPad(0)->SniperModeLookLeftRight()/128.0f, -1.0f, 1.0f);
+	float y = Clamp(CPad::GetPad(0)->SniperModeLookUpDown()/128.0f, -1.0f, 1.0f);
+	cam.Beta += x*Abs(x) * PSP_SHOULDER_SPEED * step;
+	cam.Alpha += y*Abs(y) * PSP_SHOULDER_SPEED * 0.65f * step;
+	while(cam.Beta >= PI) cam.Beta -= 2*PI;
+	while(cam.Beta < -PI) cam.Beta += 2*PI;
+	cam.Alpha = Clamp(cam.Alpha, DEGTORAD(-55.0f), DEGTORAD(45.0f));
+
+	CVector front(Cos(cam.Alpha)*Cos(cam.Beta), Cos(cam.Alpha)*Sin(cam.Beta), Sin(cam.Alpha));
+	CVector right(Sin(cam.Beta), -Cos(cam.Beta), 0.0f);
+	CVector pivot = cam.CamTargetEntity->GetPosition();
+	pivot.z += PSP_SHOULDER_UP;
+	CVector source = pivot - front*PSP_SHOULDER_BACK + right*PSP_SHOULDER_SIDE;
+
+	// don't let walls come between Tommy and the camera
+	CColPoint colPoint;
+	CEntity *entity = nil;
+	if(CWorld::ProcessLineOfSight(pivot, source, colPoint, entity, true, true, false, true, false, true, true)){
+		source = pivot + (colPoint.point - pivot)*0.85f;
+		RwCameraSetNearClipPlane(Scene.camera, 0.2f);
+	}
+
+	// short slide into place
+	blend = Min(1.0f, blend + 0.12f*step);
+	cam.Source = startSource + (source - startSource)*blend;
+	cam.Front = front;
+	cam.m_cvecTargetCoorsForFudgeInter = cam.Source + front*3.0f;
+	cam.GetVectorsReadyForRW();
 }
 #endif
 
