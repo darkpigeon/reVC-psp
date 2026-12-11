@@ -47,6 +47,10 @@ CEmergencyPed::ProcessControl(void)
 	CPed::ProcessControl();
 	if (bWasPostponed)
 		return;
+#ifdef PSP
+	if (pspPedThinFrame)
+		return;	// (looping animation: its AI every third frame)
+#endif
 
 	if(!DyingOrDead()) {
 		GetWeapon()->Update(m_audioEntityId, nil);

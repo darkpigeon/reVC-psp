@@ -365,6 +365,10 @@ extern float gfTommyFatness;
 
 class CVehicle;
 
+#ifdef PSP
+extern bool pspPedThinFrame;	// CPed::ProcessControl() skipped the AI this frame (Ped.cpp)
+#endif
+
 class CPed : public CPhysical
 {
 public:
@@ -667,6 +671,9 @@ public:
 	void DeleteRwObject();
 	void SetModelIndex(uint32 mi);
 	void ProcessControl(void);
+#ifdef PSP
+	bool PspPedThin(void);
+#endif
 	void Teleport(CVector);
 	void PreRender(void);
 	void Render(void);

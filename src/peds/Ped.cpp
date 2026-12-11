@@ -1758,9 +1758,41 @@ CPed::ProcessBuoyancy(void)
 		bTouchingWater = false;
 }
 
+#ifdef PSP
+// Characters held in a looping animation by a script wait state (the
+// Malibu's dancers, the Riot mission's rioters, people sitting) run their
+// AI (objective, wait state, looking for threats, the state's own work)
+// every third frame, spread over the frames; their movement, heading and
+// speech every frame. Anything that ends the loop (hit, knocked over,
+// falling, bleeding, looking or aiming, the player) runs it every frame:
+// being hit is handled where the damage is done, as before.
+bool pspPedThinFrame;	// this ProcessControl() skipped the AI (the derived classes skip theirs)
+int pspPedThinned, pspPedThinFull;	// (log: frames thinned, full ones of such characters)
+
+bool
+CPed::PspPedThin(void)
+{
+	if (IsPlayer() || (m_nWaitState != WAITSTATE_STRIPPER && m_nWaitState != WAITSTATE_RIOT && m_nWaitState != WAITSTATE_SIT_IDLE))
+		return false;
+	if (!IsPedInControl() || !bIsStanding || bIsInTheAir || bIsLanding || m_pDamageEntity || m_fDamageImpulse > 0.0f ||
+	    bIsLooking || bIsRestoringLook || bIsAimingGun || bIsRestoringGun || bPedIsBleeding || m_bleedCounter != 0 ||
+	    bHeadStuckInCollision || bStartWanderPathOnFoot || m_delayedSoundID >= 0 || bIsInWater || m_pCurrentPhysSurface)
+		return false;
+	if ((CTimer::GetFrameCounter() + m_randomSeed) % 3 == 0) {
+		pspPedThinFull++;
+		return false;
+	}
+	pspPedThinned++;
+	return true;
+}
+#endif
+
 void
 CPed::ProcessControl(void)
 {
+#ifdef PSP
+	pspPedThinFrame = false;
+#endif
 	CColPoint foundCol;
 	CEntity *foundEnt = nil;
 
@@ -2567,7 +2599,23 @@ CPed::ProcessControl(void)
 			m_vecMoveFriction = CVector(0.0f, 0.0f, 0.0f);
 		}
 
+#ifdef PSP
+		pspPedThinFrame = PspPedThin();
+#endif
 		if (m_nPedState != PED_DIE || bIsPedDieAnimPlaying) {
+#ifdef PSP
+			if (pspPedThinFrame) {
+				// a looping animation (dancing, rioting, sitting): only its
+				// movement and heading this frame, the rest every third
+				if (m_nPedState != PED_DEAD) {
+					CalculateNewVelocity();
+					CalculateNewOrientation();
+				}
+				UpdatePosition();
+				ServiceTalking();
+				goto pspThinDone;
+			}
+#endif
 			RequestDelayedWeapon();
 			PlayFootSteps();
 			if (m_nPedState != PED_DEAD) {
@@ -2895,7 +2943,9 @@ CPed::ProcessControl(void)
 				&& m_pedStats->m_sexiness > 40 && !m_leader) {
 				SetLeader(FindPlayerPed());
 			}
-
+#ifdef PSP
+		pspThinDone:;
+#endif
 		} else {
 			if (bIsStanding && (!m_pCurrentPhysSurface || IsPlayer())
 				|| bIsInWater || !bUsesCollision) {

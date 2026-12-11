@@ -3287,14 +3287,17 @@ psCameraShowRaster(RwCamera *camera)
 			PspPedDraws &pd = pspPedDraws;
 			int nf = pd.animFrames > 0 ? pd.animFrames : 1;
 			uint32 geW = PSP_GEWAIT - pd.geWaitMark;
+			extern int pspPedThinned, pspPedThinFull;
 			debug("PROF characters: animated on screen %d.%d a frame, posed %d.%d, pose skipped %d.%d, crowd mode %d%% of frames"
 			      " | skeletons rebuilt %d.%d, kept %d.%d a frame, %u.%u ms"
-			      " | scene %u.%u ms, GE wait %u.%u ms a frame\n",
+			      " | scene %u.%u ms, GE wait %u.%u ms a frame | looping AI: full %d.%d, thinned %d.%d a frame\n",
 				pd.animated/nf, pd.animated*10/nf%10, pd.posed/nf, pd.posed*10/nf%10,
 				pd.skipped/nf, pd.skipped*10/nf%10, pd.crowdFrames*100/nf,
 				pd.skelRebuilt/nf, pd.skelRebuilt*10/nf%10, pd.skelKept/nf, pd.skelKept*10/nf%10,
 				pd.skelUs/nf/1000, pd.skelUs/nf/100%10,
-				pspProf[2]/60000, pspProf[2]/6000%10, geW/60000, geW/6000%10);
+				pspProf[2]/60000, pspProf[2]/6000%10, geW/60000, geW/6000%10,
+				pspPedThinFull/60, pspPedThinFull*10/60%10, pspPedThinned/60, pspPedThinned*10/60%10);
+			pspPedThinned = pspPedThinFull = 0;
 			pd.animated = pd.posed = pd.skipped = pd.crowdFrames = pd.animFrames = 0;
 			pd.skelRebuilt = pd.skelKept = 0;
 			pd.skelUs = 0;

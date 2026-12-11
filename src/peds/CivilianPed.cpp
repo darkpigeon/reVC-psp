@@ -233,6 +233,10 @@ CCivilianPed::ProcessControl(void)
 
 	if (bWasPostponed)
 		return;
+#ifdef PSP
+	if (pspPedThinFrame)
+		return;	// (looping animation: its AI every third frame)
+#endif
 
 	if (DyingOrDead())
 		return;
