@@ -52,6 +52,47 @@ static int32 nSpriteBufferIndex;
 static RwIm2DVertex SpriteBufferVerts[SPRITEBUFFERSIZE*6];
 static RwIm2DVertex verts[4];
 
+#ifdef PSP
+static RwIm2DVertex *spriteCapture;
+static bool spriteCaptured;
+
+void
+CSprite::PspCaptureNext(RwIm2DVertex *dst)
+{
+	spriteCapture = dst;
+	spriteCaptured = false;
+}
+
+bool
+CSprite::PspCaptured(void)
+{
+	bool c = spriteCaptured;
+	spriteCapture = nil;
+	spriteCaptured = false;
+	return c;
+}
+
+// the fan 0 1 2 3 as the triangles 0 1 2 and 0 2 3
+static void
+DrawSpriteFan(void)
+{
+	if(spriteCapture){
+		spriteCapture[0] = verts[0];
+		spriteCapture[1] = verts[1];
+		spriteCapture[2] = verts[2];
+		spriteCapture[3] = verts[0];
+		spriteCapture[4] = verts[2];
+		spriteCapture[5] = verts[3];
+		spriteCapture = nil;
+		spriteCaptured = true;
+		return;
+	}
+	RwIm2DRenderPrimitive(rwPRIMTYPETRIFAN, verts, 4);
+}
+#else
+#define DrawSpriteFan() RwIm2DRenderPrimitive(rwPRIMTYPETRIFAN, verts, 4)
+#endif
+
 void
 CSprite::InitSpriteBuffer(void)
 {
@@ -157,7 +198,7 @@ CSprite::RenderOneXLUSprite(float x, float y, float z, float w, float h, uint8 r
 		RwIm2DVertexSetU(&verts[i], us[i], recipz);
 		RwIm2DVertexSetV(&verts[i], vs[i], recipz);
 	}
-	RwIm2DRenderPrimitive(rwPRIMTYPETRIFAN, verts, 4);
+	DrawSpriteFan();
 }
 
 void
@@ -216,7 +257,7 @@ CSprite::RenderOneXLUSprite_Rotate_Aspect(float x, float y, float z, float w, fl
 		RwIm2DVertexSetU(&verts[i], us[i], recipz);
 		RwIm2DVertexSetV(&verts[i], vs[i], recipz);
 	}
-	RwIm2DRenderPrimitive(rwPRIMTYPETRIFAN, verts, 4);
+	DrawSpriteFan();
 }
 
 void

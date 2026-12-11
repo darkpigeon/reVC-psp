@@ -3261,11 +3261,11 @@ psCameraShowRaster(RwCamera *camera)
 			// the 2dfx lights (.ide) and the sky: a frame's average
 			PspFxStats &f = pspFx;
 #define FX10(v) (v)/60, (v)*10/60%10
-			debug("PROF 2dfx: models with lights %u.%u, lights %u.%u, setup %u.%u ms | coronas registered %u.%u, drawn %u.%u, sight tests %u.%u"
+			debug("PROF 2dfx: models with lights %u.%u, lights %u.%u, setup %u.%u ms | coronas registered %u.%u, drawn %u.%u in %u.%u draw calls, sight tests %u.%u"
 			      " | floor light pools stored %u.%u, made anew %u.%u, drawn %u.%u (%u.%u polygon groups) | fog lights %u.%u, ground tests %u.%u"
 			      " | sky %u.%u ms, skipped %u of 60 frames (Malibu)\n",
 				FX10(f.lightModels), FX10(f.lights), f.lightsUs/60000, f.lightsUs/6000%10,
-				FX10(f.coronasReg), FX10(f.coronasDrawn), FX10(f.coronaLos),
+				FX10(f.coronasReg), FX10(f.coronasDrawn), FX10(f.coronaBatches), FX10(f.coronaLos),
 				FX10(f.poolsStored), FX10(f.poolsNew), FX10(f.poolsDrawn), FX10(f.poolBunches),
 				FX10(f.fogLights), FX10(f.fogTests),
 				f.skyUs/60000, f.skyUs/6000%10, f.skySkipped);

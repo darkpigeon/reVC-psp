@@ -140,7 +140,7 @@ void pspRamCounterDraw(void);	// the on-screen memory counter (pspcheats.cpp)	//
 struct PspFxStats {
 	unsigned int lightModels, lights;	// models with 2dfx processed, light entries in them
 	unsigned int lightsUs;	// time in ProcessLightsForEntity (corona, point light, pool, fog setup)
-	unsigned int coronasReg, coronasDrawn, coronaLos;	// registered by 2dfx lights, drawn, sight tests
+	unsigned int coronasReg, coronasDrawn, coronaLos, coronaBatches;	// registered by 2dfx lights, drawn, sight tests, draw calls (batched)
 	unsigned int poolsStored, poolsNew, poolsDrawn, poolBunches;	// floor light pools: stored, made anew (collision), drawn, polygon groups
 	unsigned int fogLights, fogTests;	// lights with fog, ground tests for it
 	unsigned int skyUs, skySkipped;	// the sky background, frames it was skipped (Malibu)

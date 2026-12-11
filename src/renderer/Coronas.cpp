@@ -246,6 +246,70 @@ CCoronas::UpdateCoronaCoors(uint32 id, const CVector &coors, float drawDist, flo
 
 static RwIm2DVertex vertexbufferX[2];
 
+#ifdef PSP
+// Coronas add their light (blend ONE/ONE, no z writes), so the order they are
+// drawn in does not change the picture. Instead of one draw call per corona
+// and flare, their quads are collected and drawn grouped by texture and z test.
+#define PSP_CORONA_BATCH 128
+#define PSP_CORONA_CHUNK 64
+static RwIm2DVertex pspCoronaVerts[PSP_CORONA_BATCH*6];
+static RwIm2DVertex pspCoronaChunk[PSP_CORONA_CHUNK*6];
+static RwRaster *pspCoronaRaster[PSP_CORONA_BATCH];
+static bool pspCoronaZTest[PSP_CORONA_BATCH];
+static int pspCoronaN;
+
+static void
+PspCoronaFlush(void)
+{
+	static bool done[PSP_CORONA_BATCH];
+	int i, j, n;
+	for(i = 0; i < pspCoronaN; i++)
+		done[i] = false;
+	for(i = 0; i < pspCoronaN; i++){
+		if(done[i])
+			continue;
+		RwRaster *raster = pspCoronaRaster[i];
+		bool ztest = pspCoronaZTest[i];
+		RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)(ztest ? TRUE : FALSE));
+		RwRenderStateSet(rwRENDERSTATETEXTURERASTER, raster);
+		pspFx.coronaBatches++;
+		n = 0;
+		for(j = i; j < pspCoronaN; j++){
+			if(done[j] || pspCoronaRaster[j] != raster || pspCoronaZTest[j] != ztest)
+				continue;
+			done[j] = true;
+			memcpy(&pspCoronaChunk[n*6], &pspCoronaVerts[j*6], 6*sizeof(RwIm2DVertex));
+			if(++n == PSP_CORONA_CHUNK){
+				RwIm2DRenderPrimitive(rwPRIMTYPETRILIST, pspCoronaChunk, n*6);
+				n = 0;
+			}
+		}
+		if(n)
+			RwIm2DRenderPrimitive(rwPRIMTYPETRILIST, pspCoronaChunk, n*6);
+	}
+	pspCoronaN = 0;
+}
+
+// call before the sprite; PspCoronaAdd after it keeps the quad if it was not culled
+static void
+PspCoronaCapture(void)
+{
+	if(pspCoronaN == PSP_CORONA_BATCH)
+		PspCoronaFlush();
+	CSprite::PspCaptureNext(&pspCoronaVerts[pspCoronaN*6]);
+}
+
+static void
+PspCoronaAdd(RwRaster *raster, bool ztest)
+{
+	if(CSprite::PspCaptured()){
+		pspCoronaRaster[pspCoronaN] = raster;
+		pspCoronaZTest[pspCoronaN] = ztest;
+		pspCoronaN++;
+	}
+}
+#endif
+
 void
 CCoronas::Render(void)
 {
@@ -331,17 +395,25 @@ CCoronas::Render(void)
 				float distanceFade = spriteCoors.z < fadeDistance ? 1.0f : 1.0f - (spriteCoors.z - fadeDistance)/fadeDistance;
 				int totalFade = aCoronas[i].fadeAlpha * distanceFade;
 
+#ifdef PSP
+				bool pspZTest = !aCoronas[i].LOScheck;
+#else
 				if(aCoronas[i].LOScheck)
 					RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
 				else
 					RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)TRUE);
+#endif
 
 				// render corona itself
 				if(aCoronas[i].texture){
 					float fogscale = CWeather::Foggyness*Min(spriteCoors.z, 40.0f)/40.0f + 1.0f;
 					if(CCoronas::aCoronas[i].id == SUN_CORE)
 						spriteCoors.z = 0.95f * RwCameraGetFarClipPlane(Scene.camera);
+#ifdef PSP
+					PspCoronaCapture();
+#else
 					RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(aCoronas[i].texture));
+#endif
 					spriteCoors.z -= aCoronas[i].nearDist;
 
 					if(aCoronas[i].texture == gpCoronaTexture[8]){
@@ -373,6 +445,9 @@ CCoronas::Render(void)
 							20.0f * recipz,
 							255);
 					}
+#ifdef PSP
+					PspCoronaAdd(RwTextureGetRaster(aCoronas[i].texture), pspZTest);
+#endif
 				}
 
 				// render flares
@@ -386,7 +461,11 @@ CCoronas::Render(void)
 					}
 
 					for(; flare->texture; flare++){
+#ifdef PSP
+						PspCoronaCapture();
+#else
 						RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(gpCoronaTexture[flare->texture + 4]));
+#endif
 						CSprite::RenderOneXLUSprite(
 							(spriteCoors.x - (screenw/2)) * flare->position + (screenw/2),
 							(spriteCoors.y - (screenh/2)) * flare->position + (screenh/2),
@@ -398,11 +477,18 @@ CCoronas::Render(void)
 							(flare->blue * aCoronas[i].blue)>>8,
 							(totalFade * flare->alpha)>>8,
 							recipz, 255);
+#ifdef PSP
+						PspCoronaAdd(RwTextureGetRaster(gpCoronaTexture[flare->texture + 4]), pspZTest);
+#endif
 					}
 				}
 			}
 		}
 	}
+
+#ifdef PSP
+	PspCoronaFlush();
+#endif
 
 	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
 	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
