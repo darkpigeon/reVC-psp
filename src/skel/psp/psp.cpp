@@ -390,6 +390,8 @@ int pspChaseSoundLimit = 12;	// chase_sound_limit: most sounds at once at wanted
 static bool gotChaseSoundLimit;
 int pspDeadBodyLimit = 12;	// dead_body_limit: most dead characters lying around (Population.cpp; 0: no limit)
 static bool gotDeadBodyLimit;
+int pspDualAnalog;	// pseudo_dual_analog_control: on foot, R + face buttons are a right stick (the input code below)
+static bool gotDualAnalog;
 int pspCrowdMode = 1;	// crowd_mode: 1 = with more than 16 characters about, they're posed less often (World.cpp); 0 = never
 static bool gotCrowdMode;
 static int pspVectorUnit = 1;
@@ -622,6 +624,12 @@ static const char *tuneHelp =
 	"#   past it, random characters' bodies fade out (off screen first, then the oldest).\n"
 	"#   The scripts' characters (shop clerks, dancers) count but are left to the\n"
 	"#   scripts. 0 = no limit\n"
+	"# pseudo_dual_analog_control: 1 = on foot, holding R with a pistol, SMG, shotgun,\n"
+	"#   flamethrower or minigun locks on as usual; triangle / cross / square / circle\n"
+	"#   then aim freely over the shoulder (up / down / left / right) and L fires.\n"
+	"#   Without R the face buttons work as usual. L twice quickly = camera behind\n"
+	"#   Tommy, L + square = look behind, L + stick (without R) turns the camera.\n"
+	"#   R + down no longer starts free aim. Driving is unchanged. 0 = off (default)\n"
 	"# crowd_mode: 1 = with more than 16 characters about (the Malibu, riots), the others\n"
 	"#   get a new pose every 2nd frame within 10 m, every 4th up to 20 m and every 6th\n"
 	"#   past it (faster, their movement a little less smooth; default); 0 = off: every\n"
@@ -702,6 +710,7 @@ pspLoadTune(void)
 			else if(strcmp(key, "car_reflections_distance") == 0){ pspReflectionDistance = Clamp(val, 5.0f, 300.0f); gotReflectionDistance = true; found--; }
 			else if(strcmp(key, "chase_sounds") == 0){ pspChaseSounds = (int)val != 0; gotChaseSounds = true; found--; }
 			else if(strcmp(key, "dead_body_limit") == 0){ pspDeadBodyLimit = (int)val < 0 ? 0 : (int)val; gotDeadBodyLimit = true; found--; }
+			else if(strcmp(key, "pseudo_dual_analog_control") == 0){ pspDualAnalog = (int)val != 0; gotDualAnalog = true; found--; }
 			else if(strcmp(key, "crowd_mode") == 0){ pspCrowdMode = (int)val != 0; gotCrowdMode = true; found--; }
 			else if(strcmp(key, "chase_sound_limit") == 0){ pspChaseSoundLimit = (int)val <= 0 ? 0 : Clamp((int)val, 4, 27); gotChaseSoundLimit = true; found--; }
 			else if(strcmp(key, "crash_log") == 0) ;	// (read at the start: crashLogSetting)
@@ -822,7 +831,7 @@ pspLoadTune(void)
 #endif
 	// new file, or settings added by a newer version missing: (re)write it
 	// with the current values so every setting is listed
-	if(found < 29 || version < SETTINGS_VERSION || limited || oldName || !gotReflectionDistance || !gotChaseSounds || !gotChaseSoundLimit || !gotDeadBodyLimit || !gotCrowdMode){	// (a file from before car_reflections_distance: written again with it)	// (limited: the file shows what's used)
+	if(found < 29 || version < SETTINGS_VERSION || limited || oldName || !gotReflectionDistance || !gotChaseSounds || !gotChaseSoundLimit || !gotDeadBodyLimit || !gotCrowdMode || !gotDualAnalog){	// (a file from before car_reflections_distance: written again with it)	// (limited: the file shows what's used)
 		f = fopen(pspUserPath(SETTINGS_FILE), "w");
 		if(f){
 			fputs(tuneHelp, f);
@@ -848,6 +857,7 @@ pspLoadTune(void)
 			fprintf(f, "chase_sound_limit=%d\n", pspChaseSoundLimit);
 			fprintf(f, "dead_body_limit=%d\n", pspDeadBodyLimit);
 			fprintf(f, "crowd_mode=%d\n", pspCrowdMode);
+			fprintf(f, "pseudo_dual_analog_control=%d\n", pspDualAnalog);
 			fclose(f);
 		}
 	}
@@ -997,6 +1007,7 @@ psCameraBeginUpdate(RwCamera *camera)
 #include "World.h"
 #include "Camera.h"
 #include "PlayerPed.h"
+bool PspIsShoulderWeapon(eWeaponType weapon);	// (PlayerPed.cpp)
 #include "Vehicle.h"
 #include "Clock.h"
 #include "CutsceneObject.h"
@@ -3669,7 +3680,8 @@ RwV2d leftStickPos;
 RwV2d rightStickPos;
 static float pspTurretX;
 int pspAimDpadX, pspAimDpadY;	// arrows while aiming (Cam.cpp)
-int pspFreeAimReq;	// R + down pressed this frame (PlayerPed.cpp)
+int pspFreeAimReq;	// R + down pressed this frame (PlayerPed.cpp); with pseudo_dual_analog_control: R + a face button
+float pspFaceStickX, pspFaceStickY;	// pseudo_dual_analog_control: R + face buttons, -1..1, right / up + (Cam.cpp)
 static eWeaponType pspTestHudGun = WEAPONTYPE_M4;	// testing aid "hud" ("pistol": a pistol)
 PspFxStats pspFx;	// (psptune.h)
 bool pspOrbitCam;	// L + stick on foot: the third person camera turned around Tommy (Cam.cpp)
@@ -3852,11 +3864,83 @@ void CapturePad(RwInt32 padID)
 				st.mappedButtons[15] = !!(b & PSP_CTRL_LEFT);	// L2: previous weapon / target
 				st.mappedButtons[16] = !!(b & PSP_CTRL_RIGHT);	// R2: next weapon / target
 				// R + down: free aim over the shoulder (pistols, SMGs, shotguns, flamethrower, minigun: PlayerPed.cpp)
-				pspFreeAimReq = rHeld && (arrowsPressed & PSP_CTRL_DOWN);
+				if(!pspDualAnalog)
+					pspFreeAimReq = rHeld && (arrowsPressed & PSP_CTRL_DOWN);
 				if(!rHeld)
 					st.mappedButtons[GLFW_GAMEPAD_BUTTON_LEFT_THUMB] = !!(b & PSP_CTRL_DOWN);	// crouch
 			}
-			if(lHeld && rHeld){
+			if(pspDualAnalog){
+				// pseudo_dual_analog_control: holding R with a free aim gun
+				// (pistols, SMGs, shotguns, flamethrower, minigun), the face
+				// buttons are a right stick: triangle / cross / square /
+				// circle = up / down / left / right. R locks on as usual;
+				// the first face button switches to free aim over the
+				// shoulder (PlayerPed.cpp) and turns it (Cam.cpp,
+				// PspShoulderCam); L fires. The face buttons don't jump,
+				// run or attack then. Other weapons: R as usual.
+				const uint32 face = PSP_CTRL_TRIANGLE | PSP_CTRL_CROSS | PSP_CTRL_SQUARE | PSP_CTRL_CIRCLE;
+				bool faceAim = rHeld && !aiming && player && PspIsShoulderWeapon(player->GetWeapon()->m_eWeaponType);
+				static int faceFrames;
+				if(faceAim){
+					float fx = ((b & PSP_CTRL_CIRCLE) ? 1.0f : 0.0f) - ((b & PSP_CTRL_SQUARE) ? 1.0f : 0.0f);
+					float fy = ((b & PSP_CTRL_TRIANGLE) ? 1.0f : 0.0f) - ((b & PSP_CTRL_CROSS) ? 1.0f : 0.0f);
+					// buttons are on or off: start slow for small corrections,
+					// full speed after about half a second held
+					faceFrames = (fx != 0.0f || fy != 0.0f) ? faceFrames + 1 : 0;
+					float ramp = Min(1.0f, 0.3f + faceFrames*0.05f);
+					pspFaceStickX = fx*ramp;
+					pspFaceStickY = fy*ramp;
+					pspFreeAimReq = (b & face) != 0;
+					st.mappedButtons[GLFW_GAMEPAD_BUTTON_A] = 0;
+					st.mappedButtons[GLFW_GAMEPAD_BUTTON_X] = 0;
+					st.mappedButtons[GLFW_GAMEPAD_BUTTON_Y] = 0;
+					st.mappedButtons[GLFW_GAMEPAD_BUTTON_B] = lHeld;	// L fires
+					st.mappedButtons[GLFW_GAMEPAD_BUTTON_LEFT_BUMPER] = 0;
+				}else{
+					faceFrames = 0;
+					pspFaceStickX = pspFaceStickY = 0.0f;
+					pspFreeAimReq = 0;
+				}
+
+				// L: twice quickly = the game's L (camera behind Tommy, and
+				// the turned camera ends); L + square = look behind; L +
+				// stick turns the camera (not with R held). A single L does
+				// nothing.
+				static bool lDown, lUsed, lRecenter, lTapArmed;
+				static uint32 lTapMs;
+				uint32 nowMs = pspTimeUs()/1000;
+				bool stickMoved = Abs(sx) > 0.3f || Abs(sy) > 0.3f;
+				if(lHeld){
+					if(!lDown){
+						lDown = true;
+						lUsed = false;
+						lRecenter = lTapArmed && nowMs - lTapMs < 350 && !rHeld;
+						lTapArmed = false;
+					}
+					st.mappedButtons[GLFW_GAMEPAD_BUTTON_LEFT_BUMPER] = 0;
+					if(rHeld){
+						lUsed = true;	// (fires with a free aim gun; else nothing)
+					}else if(b & PSP_CTRL_SQUARE){
+						st.mappedButtons[GLFW_GAMEPAD_BUTTON_X] = 0;
+						st.mappedButtons[GLFW_GAMEPAD_BUTTON_RIGHT_THUMB] = 1;	// look behind
+						lUsed = true;
+					}else if(stickMoved && !lRecenter){
+						pspStickOverride = 2;
+						pspOrbitCam = true;
+						lUsed = true;
+					}else if(lRecenter){
+						st.mappedButtons[GLFW_GAMEPAD_BUTTON_LEFT_BUMPER] = 1;
+						pspOrbitCam = false;
+					}
+				}else if(lDown){
+					lDown = false;
+					if(!lUsed && !lRecenter){
+						lTapArmed = true;
+						lTapMs = nowMs;
+					}
+					lRecenter = false;
+				}
+			}else if(lHeld && rHeld){
 				// L + R: look behind
 				st.mappedButtons[GLFW_GAMEPAD_BUTTON_LEFT_BUMPER] = 0;
 				st.mappedButtons[GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER] = 0;
@@ -3872,7 +3956,9 @@ void CapturePad(RwInt32 padID)
 			// the turned camera stays (also walking) until L is pressed on
 			// its own: a press and release without the stick
 			static bool lDown, lUsedStick;
-			if(lHeld){
+			if(pspDualAnalog){
+				// (above)
+			}else if(lHeld){
 				if(!lDown){
 					lDown = true;
 					lUsedStick = false;

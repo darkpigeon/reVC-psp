@@ -42,7 +42,7 @@ bool CPlayerPed::bDebugPlayerInfo;
 // minigun. It replaces the first-person free aim (MODE_M16_1STPERSON).
 bool pspShoulderAim;
 
-static bool
+bool
 PspIsShoulderWeapon(eWeaponType weapon)
 {
 	return weapon == WEAPONTYPE_COLT45 || weapon == WEAPONTYPE_PYTHON || weapon == WEAPONTYPE_UZI ||

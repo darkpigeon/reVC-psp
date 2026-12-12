@@ -2294,6 +2294,13 @@ PspShoulderCam(CCam &cam)
 
 	float x = Clamp(-CPad::GetPad(0)->SniperModeLookLeftRight()/128.0f, -1.0f, 1.0f);
 	float y = Clamp(CPad::GetPad(0)->SniperModeLookUpDown()/128.0f, -1.0f, 1.0f);
+	extern int pspDualAnalog;
+	extern float pspFaceStickX, pspFaceStickY;
+	if(pspDualAnalog){
+		// pseudo_dual_analog_control: R + face buttons aim (psp.cpp)
+		x = -pspFaceStickX;
+		y = CPad::bInvertLook4Pad ? -pspFaceStickY : pspFaceStickY;
+	}
 	cam.Beta += x*Abs(x) * PSP_SHOULDER_SPEED * step;
 	cam.Alpha += y*Abs(y) * PSP_SHOULDER_SPEED * 0.65f * step;
 	while(cam.Beta >= PI) cam.Beta -= 2*PI;

@@ -113,6 +113,7 @@ void pspMeasureFixedData(int step);	// PSP-1000: measures the fixed game data wh
 int pspSfxCacheUsedKB(void);
 extern int pspChaseSounds;	// chase_sounds in psp_settings.txt (psp.cpp)
 extern int pspDeadBodyLimit;	// dead_body_limit in psp_settings.txt (psp.cpp)
+extern int pspDualAnalog;	// pseudo_dual_analog_control in psp_settings.txt (psp.cpp)
 extern int pspCrowdMode;	// crowd_mode in psp_settings.txt (psp.cpp): 0 = no crowd mode (World.cpp)
 void pspLimitDeadBodies(void);	// every frame (Population.cpp)
 extern int pspChaseSoundLimit;	// chase_sound_limit in psp_settings.txt (psp.cpp)
