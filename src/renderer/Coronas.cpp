@@ -357,6 +357,15 @@ CCoronas::Render(void)
 				aCoronas[i].offScreen = true;
 				aCoronas[i].sightClear = false;
 			}else{
+#ifdef PSP
+				// This sight test only feeds the streak behind moving lights;
+				// coronas without a streak (all 2dfx lights) skip it. It cost
+				// about 0.75 ms each in the Malibu. Whether a light is hidden
+				// is tested separately in CRegisteredCorona::Update.
+				if(!aCoronas[i].drawStreak)
+					aCoronas[i].sightClear = false;
+				else
+#endif
 				if(CTimer::GetTimeInMilliseconds() > aCoronas[i].lastLOScheck + 2000){
 					aCoronas[i].lastLOScheck = CTimer::GetTimeInMilliseconds();
 #ifdef PSP
