@@ -2273,6 +2273,44 @@ PspDpadAim(float fov, float &beta, float &alpha)
 #define PSP_SHOULDER_UP    0.65f	// metres above his centre
 #define PSP_SHOULDER_SPEED 0.045f	// turn speed
 
+// pseudo_dual_analog_control: free aim starts where Tommy aims: the
+// crosshair on the locked-on target, else straight ahead of him
+// (PlayerPed.cpp, PspUpdateShoulderAim). The crosshair isn't in the middle
+// of the screen (Find3rdPersonCamTargetVector) and the camera is beside
+// Tommy, so the camera angles are worked out from the crosshair's ray.
+static bool pspShoulderStartSet;
+static float pspShoulderStartBeta, pspShoulderStartAlpha;
+
+void
+PspShoulderCamStartAt(CPed *ped, const CVector *target)
+{
+	float ax = DEGTORAD((CCamera::m_f3rdPersonCHairMultX-0.5f) * 1.8f * 0.5f * DefaultFOV * CDraw::GetAspectRatio());
+	float ay = DEGTORAD((0.5f-CCamera::m_f3rdPersonCHairMultY) * 1.8f * 0.5f * DefaultFOV);
+	CVector pivot = ped->GetPosition();
+	pivot.z += PSP_SHOULDER_UP;
+	float beta, alpha;
+	if(target == nil){
+		beta = ped->m_fRotationCur + HALFPI + ax;	// (his forward is -sin, cos)
+		alpha = -ay;
+	}else{
+		beta = Atan2(target->y - pivot.y, target->x - pivot.x);
+		alpha = 0.0f;
+		for(int i = 0; i < 3; i++){
+			CVector front(Cos(alpha)*Cos(beta), Cos(alpha)*Sin(beta), Sin(alpha));
+			CVector right(Sin(beta), -Cos(beta), 0.0f);
+			CVector source = pivot - front*PSP_SHOULDER_BACK + right*PSP_SHOULDER_SIDE;
+			CVector d = *target - source;
+			beta = Atan2(d.y, d.x) + ax;
+			alpha = Atan2(d.z, d.Magnitude2D()) - ay;
+		}
+	}
+	while(beta >= PI) beta -= 2*PI;
+	while(beta < -PI) beta += 2*PI;
+	pspShoulderStartBeta = beta;
+	pspShoulderStartAlpha = Clamp(alpha, DEGTORAD(-55.0f), DEGTORAD(45.0f));
+	pspShoulderStartSet = true;
+}
+
 static void
 PspShoulderCam(CCam &cam)
 {
@@ -2282,10 +2320,16 @@ PspShoulderCam(CCam &cam)
 	uint32 frame = CTimer::GetFrameCounter();
 	float step = CTimer::GetTimeStep();
 
-	if(frame - lastFrame > 2){
-		// start looking where the camera already looks
-		cam.Beta = Atan2(cam.Front.y, cam.Front.x);
-		cam.Alpha = 0.0f;
+	if(frame - lastFrame > 2 || pspShoulderStartSet){
+		if(pspShoulderStartSet){
+			cam.Beta = pspShoulderStartBeta;
+			cam.Alpha = pspShoulderStartAlpha;
+			pspShoulderStartSet = false;
+		}else{
+			// start looking where the camera already looks
+			cam.Beta = Atan2(cam.Front.y, cam.Front.x);
+			cam.Alpha = 0.0f;
+		}
 		startSource = cam.Source;
 		blend = 0.0f;
 	}

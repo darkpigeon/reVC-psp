@@ -118,6 +118,23 @@ PspUpdateShoulderAim(CPlayerPed *ped, CPad *pad)
 
 	if (!pspShoulderAim) {
 		if (allowed && pspFreeAimReq) {
+			extern int pspDualAnalog;
+			if (pspDualAnalog) {
+				// keep aiming where Tommy aims: at the locked-on target,
+				// else straight ahead (Cam.cpp)
+				void PspShoulderCamStartAt(CPed *ped, const CVector *target);
+				CEntity *target = ped->m_pPointGunAt;
+				if (target) {
+					CVector pos = target->GetPosition();
+					if (target->IsPed()) {
+						RwV3d mid;
+						((CPed*)target)->m_pedIK.GetComponentPosition(mid, PED_MID);
+						pos = mid;
+					}
+					PspShoulderCamStartAt(ped, &pos);
+				} else
+					PspShoulderCamStartAt(ped, nil);
+			}
 			ped->ClearWeaponTarget();	// drop the lock-on
 			previousMouseCam = CCamera::m_bUseMouse3rdPerson;
 			CCamera::m_bUseMouse3rdPerson = true;	// shots and crosshair follow the screen
@@ -1955,10 +1972,28 @@ CPlayerPed::ProcessControl(void)
 
 #ifdef PSP
 				} else if (pspShoulderAim) {
-					// one nub: it aims, so Tommy stands still
-					m_fMoveSpeed = 0.0f;
-					SetMoveState(PEDMOVE_STILL);
-					SetRealMoveAnim();
+					extern int pspDualAnalog;
+					if (pspDualAnalog && padUsed) {
+						// pseudo_dual_analog_control: the face buttons aim, the
+						// nub walks him relative to the camera while he keeps
+						// facing the crosshair (CalculateNewVelocity, Ped.cpp:
+						// the PC's mouse aim movement); walking at most
+						float lr = padUsed->GetPedWalkLeftRight();
+						float ud = padUsed->GetPedWalkUpDown();
+						float move = CVector2D(lr, ud).Magnitude() / PAD_MOVE_TO_GAME_WORLD_MOVE;
+						if (move > 0.0f)
+							m_fMoveSpeed = Min(Min(move, 0.99f), 0.07f * CTimer::GetTimeStep() + m_fMoveSpeed);
+						else
+							m_fMoveSpeed = 0.0f;
+						if (m_nMoveState == PEDMOVE_RUN || m_nMoveState == PEDMOVE_SPRINT)
+							SetMoveState(PEDMOVE_WALK);
+						SetRealMoveAnim();
+					} else {
+						// one nub: it aims, so Tommy stands still
+						m_fMoveSpeed = 0.0f;
+						SetMoveState(PEDMOVE_STILL);
+						SetRealMoveAnim();
+					}
 #endif
 				} else if (TheCamera.Cams[0].Using3rdPersonMouseCam()
 #ifdef FREE_CAM

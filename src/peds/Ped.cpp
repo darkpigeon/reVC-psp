@@ -1482,7 +1482,18 @@ CPed::CalculateNewVelocity(void)
 	}
 
 	// Interestingly this part is responsible for diagonal walking.
-	if (localWalkAngle > -DEGTORAD(50.0f) && localWalkAngle < DEGTORAD(50.0f)) {
+	float strafeLimit = DEGTORAD(50.0f);
+#ifdef PSP
+	// pseudo_dual_analog_control, free aim over the shoulder: walking
+	// sideways moves him sideways too (else he walks ahead); the legs turn
+	// at most 50 degrees (below)
+	extern bool pspShoulderAim;
+	extern int pspDualAnalog;
+	bool pspStrafe = pspShoulderAim && pspDualAnalog;
+	if (pspStrafe)
+		strafeLimit = DEGTORAD(90.1f);
+#endif
+	if (localWalkAngle > -strafeLimit && localWalkAngle < strafeLimit) {
 		TheCamera.Cams[TheCamera.ActiveCam].m_fPlayerVelocity = pedSpeed;
 		m_moved = CVector2D(-Sin(walkAngle), Cos(walkAngle)) * pedSpeed;
 	}
@@ -1505,6 +1516,10 @@ CPed::CalculateNewVelocity(void)
 			newUpperLegs.yaw -= PI;
 		}
 
+#ifdef PSP
+		if (pspStrafe)
+			newUpperLegs.yaw = Clamp(newUpperLegs.yaw, -DEGTORAD(49.0f), DEGTORAD(49.0f));
+#endif
 		if (newUpperLegs.yaw > -DEGTORAD(50.0f) && newUpperLegs.yaw < DEGTORAD(50.0f)) {
 			newUpperLegs.pitch = 0.1f;
 			RwV3d Xaxis = { 1.0f, 0.0f, 0.0f };
