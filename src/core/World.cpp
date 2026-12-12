@@ -1957,7 +1957,8 @@ CWorld::Process(void)
 		// and every 4th past 60 m.
 		// The animation itself moves on every frame (skipped poses only keep
 		// last frame's skeleton), off-screen characters aren't posed at all.
-		bool pspCrowd = CPools::GetPedPool()->GetNoOfUsedSpaces() > 16;
+		// (crowd_mode=0 in psp_settings.txt: never)
+		bool pspCrowd = pspCrowdMode && CPools::GetPedPool()->GetNoOfUsedSpaces() > 16;
 		float pspNear2 = pspCrowd ? SQR(0.0f) : SQR(30.0f);
 		float pspFar2 = pspCrowd ? SQR(10.0f) : SQR(60.0f);
 		float pspFarthest2 = pspCrowd ? SQR(20.0f) : 1.0e30f;	// (crowd mode only)
