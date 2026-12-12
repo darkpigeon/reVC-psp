@@ -2196,15 +2196,38 @@ foldCompact(Matrix *out, const Matrix *m, InstanceDataHeader *header)
 	out->pos.z = m->pos.z + m->right.z*c.x + m->up.z*c.y + m->at.z*c.z;
 }
 
+SkinStats skinStats;
+
+bool32
+skinGeometryInfo(Geometry *geo, int32 *numBones, int32 *numMeshes, int32 *numBatches, int32 *numTris)
+{
+	Skin *skin = geo ? Skin::get(geo) : nil;
+	InstanceDataHeader *header = geo ? (InstanceDataHeader*)geo->instData : nil;
+	if(skin == nil || header == nil || header->batches == nil)
+		return 0;
+	*numBones = skin->numBones;
+	*numMeshes = header->numMeshes;
+	*numBatches = header->numBatches;
+	*numTris = header->totalNumIndex/3;
+	return 1;
+}
+
 void
 skinRenderCB(Atomic *atomic, InstanceDataHeader *header)
 {
 	Geometry *geo = atomic->geometry;
 	uint32 flags = geo->flags;
 	Skin *skin = Skin::get(geo);
+	uint32 tStart = sceKernelGetSystemTimeLow();
 	int32 lit = setupLights(atomic);
+	uint32 tLights = sceKernelGetSystemTimeLow();
+	skinStats.lightsUs += tLights - tStart;
+	skinStats.atomics++;
 	beginCompactUV(header);
-	if(computeSkinMatrices(atomic, skin)){
+	bool32 camSpace = computeSkinMatrices(atomic, skin);
+	uint32 tBones = sceKernelGetSystemTimeLow();
+	skinStats.bonesUs += tBones - tLights;
+	if(camSpace){
 		static Matrix ident;
 		static bool identInit;
 		if(!identInit){ ident.setIdentity(); identInit = true; }
@@ -2227,6 +2250,7 @@ skinRenderCB(Atomic *atomic, InstanceDataHeader *header)
 		setTexture(m->texture);
 		rw::SetRenderState(VERTEXALPHA, inst->vertexAlpha || m->color.alpha != 0xFF);
 		prepareGeometryDraw();
+		skinStats.meshes++;
 
 		for(uint32 bi = 0; bi < inst->numBatches; bi++){
 			SkinBatch *b = &header->batches[inst->firstBatch + bi];
@@ -2241,13 +2265,16 @@ skinRenderCB(Atomic *atomic, InstanceDataHeader *header)
 				}else
 					setBoneMatrix(s, &skinMatrices[bone]);
 				slotBone[s] = bone;
+				skinStats.boneSends++;
 			}
 			drawArray(b->primType, b->vertexType, b->numVertices,
 				(uint8*)header->indexBuffer + b->indexOffset, header->vertexBuffer + b->vertexOffset);
 			drawCalls++;
+			skinStats.batches++;
 		}
 	}
 	endCompactUV(header);
+	skinStats.drawUs += sceKernelGetSystemTimeLow() - tBones;
 }
 
 ObjPipeline*

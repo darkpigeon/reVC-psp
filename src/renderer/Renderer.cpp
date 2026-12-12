@@ -4,6 +4,7 @@
 #include "main.h"
 #include "Lights.h"
 #include "ModelInfo.h"
+#include "RwHelper.h"
 #include "Treadable.h"
 #include "Ped.h"
 #include "Vehicle.h"
@@ -1029,6 +1030,22 @@ PspWorldDrawn(CEntity *e, unsigned int dt)
 	int c = e->IsBuilding() ? 0 : e->IsPed() ? 2 : e->IsVehicle() ? 3 : 1;
 	pspWorld.us[c] += dt;
 	pspWorld.n[c]++;
+#ifndef N3DS
+	// each character model once: what it was split into for the GE
+	static uint8 skinLogged[MODELINFOSIZE/8];
+	int lmi = e->GetModelIndex();
+	if(c == 2 && lmi >= 0 && lmi < MODELINFOSIZE && !(skinLogged[lmi>>3] & (1<<(lmi&7)))){
+		CBaseModelInfo *bmi = CModelInfo::GetModelInfo(lmi);
+		RpClump *clump = bmi ? (RpClump*)bmi->GetRwObject() : nil;
+		RpAtomic *atm = clump && RwObjectGetType((RwObject*)clump) == rpCLUMP ? GetFirstAtomic(clump) : nil;
+		int32 bones, meshes, batches, tris;
+		if(atm && rw::psp::skinGeometryInfo(atm->geometry, &bones, &meshes, &batches, &tris)){
+			skinLogged[lmi>>3] |= 1<<(lmi&7);
+			debug("SKIN %s: %d bones, %d materials, %d pieces (draws), %d triangles\n",
+				bmi->GetModelName(), bones, meshes, batches, tris);
+		}
+	}
+#endif
 	// time by model: keep the ones with the most, a newcomer replaces the least
 	int mi = e->GetModelIndex();
 	int i, least = 0;

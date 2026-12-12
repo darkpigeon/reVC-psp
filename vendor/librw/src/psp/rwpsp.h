@@ -321,6 +321,15 @@ void setWorldMatrixCameraSpace(const Matrix *mat);
 extern V3d camWorldPos;	// camera relative rendering, see pspdevice.cpp
 void getClipCamera(float32 *view16, float32 *projX, float32 *projY, float32 *nearZ);
 extern uint32 camSerial;	// changes with every camera update
+// skinned (character) drawing, counted up; the game logs and clears it
+// ("PROF skin" in reVC_log.txt)
+struct SkinStats {
+	uint32 atomics, meshes, batches, boneSends;	// drawn: models, materials, pieces (draw calls), bone matrices sent
+	uint32 lightsUs, bonesUs, drawUs;	// time: light setup, skeleton matrices, the rest (materials, bones sent, draws)
+};
+extern SkinStats skinStats;
+// what a skinned geometry was split into for the GE; false if not instanced yet
+bool32 skinGeometryInfo(Geometry *geo, int32 *numBones, int32 *numMeshes, int32 *numBatches, int32 *numTris);
 extern uint32 clipStats[10];	// atomics checked, atomics clipped, triangles clipped, triangles dropped, vertices transformed, areas checked, areas partly in
 extern int32 clipEnabled;	// CPU clipping of triangles the GE would drop (holes)
 extern int32 compactVertices;	// 16 bit positions/UVs for world models (psppipe.cpp)

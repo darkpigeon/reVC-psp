@@ -3337,6 +3337,23 @@ psCameraShowRaster(RwCamera *camera)
 				pspProf[2]/60000, pspProf[2]/6000%10, geW/60000, geW/6000%10,
 				pspPedThinFull/60, pspPedThinFull*10/60%10, pspPedThinned/60, pspPedThinned*10/60%10);
 			pspPedThinned = pspPedThinFull = 0;
+#ifndef N3DS
+			{
+				// the characters' drawing, a frame's average: pieces = GE draws
+				// (at most 8 bones each), bone matrices sent to the GE
+				rw::psp::SkinStats &ss = rw::psp::skinStats;
+				uint32 na = ss.atomics ? ss.atomics : 1;
+				debug("PROF skin: drawn %u.%u a frame, materials %u.%u, pieces %u.%u (%u.%u a character), bones sent %u.%u (%u.%u a character)"
+				      " | ms: lights %u.%u, skeleton %u.%u, materials+bones+draws %u.%u (%u us a character)\n",
+					ss.atomics/60, ss.atomics*10/60%10, ss.meshes/60, ss.meshes*10/60%10,
+					ss.batches/60, ss.batches*10/60%10, ss.batches/na, ss.batches*10/na%10,
+					ss.boneSends/60, ss.boneSends*10/60%10, ss.boneSends/na, ss.boneSends*10/na%10,
+					ss.lightsUs/60000, ss.lightsUs/6000%10, ss.bonesUs/60000, ss.bonesUs/6000%10,
+					ss.drawUs/60000, ss.drawUs/6000%10,
+					(ss.lightsUs + ss.bonesUs + ss.drawUs)/na);
+				memset(&ss, 0, sizeof(ss));
+			}
+#endif
 			pd.animated = pd.posed = pd.skipped = pd.crowdFrames = pd.animFrames = 0;
 			pd.skelRebuilt = pd.skelKept = 0;
 			pd.skelUs = 0;
