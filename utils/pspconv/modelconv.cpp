@@ -463,8 +463,86 @@ makeNativeSkinned(Geometry *geo, PcSkin &sk, Bytes &payload, Bytes &skinChunk, u
 		});
 	}
 
+	// A second order, by pieces of 8 bones (as skinOrderTris in psppipe.cpp
+	// for models converted on the PSP): a piece takes every triangle its
+	// bones cover, then the bone that completes the most triangles; the next
+	// piece starts with the triangle sharing the most bones with the last.
+	// Sorting by bone list alone left the Malibu's dancers (24 bones) in
+	// 16-19 pieces, and every piece is a draw and bones sent on the PSP.
+	std::vector<std::vector<Tri>> meshTrisGrouped(mh->numMeshes);
+	bool grouped = true;
+	for(uint32 mi = 0; mi < mh->numMeshes && grouped; mi++){
+		const std::vector<Tri> &in = meshTris[mi];
+		size_t n = in.size();
+		std::vector<uint64_t> masks(n);
+		for(size_t t = 0; t < n; t++){
+			uint64_t m = 0;
+			for(int32 j = 0; j < in[t].ntb; j++){
+				if(in[t].tb[j] >= 64){ grouped = false; break; }
+				m |= (uint64_t)1 << in[t].tb[j];
+			}
+			masks[t] = m;
+		}
+		if(!grouped) break;
+		std::vector<uint8_t> done(n, 0);
+		std::vector<Tri> &out = meshTrisGrouped[mi];
+		auto take = [&](size_t t){ done[t] = 1; out.push_back(in[t]); };
+		uint64_t prev = 0;
+		while(out.size() < n){
+			size_t seed = 0;
+			int32 seedShared = -1;
+			for(size_t t = 0; t < n; t++){
+				if(done[t]) continue;
+				int32 sh = __builtin_popcountll(masks[t] & prev);
+				if(sh > seedShared){ seed = t; seedShared = sh; }
+			}
+			uint64_t S = masks[seed];
+			take(seed);
+			for(;;){
+				for(size_t t = 0; t < n; t++)
+					if(!done[t] && (masks[t] & ~S) == 0)
+						take(t);
+				int32 used = __builtin_popcountll(S);
+				if(used >= 8)
+					break;
+				uint32 count[64] = {};
+				bool any = false;
+				for(size_t t = 0; t < n; t++){
+					if(done[t]) continue;
+					uint64_t miss = masks[t] & ~S;
+					if((miss & (miss-1)) == 0){
+						count[__builtin_ctzll(miss)]++;
+						any = true;
+					}
+				}
+				if(any){
+					int32 best = -1;
+					for(int32 b = 0; b < 64; b++){
+						if(count[b] == 0) continue;
+						if(best < 0 || count[b] > count[best] ||
+						   (count[b] == count[best] && (prev>>b & 1) && !(prev>>best & 1)))
+							best = b;
+					}
+					S |= (uint64_t)1 << best;
+					continue;
+				}
+				int32 bt = -1, bc = 9;
+				for(size_t t = 0; t < n; t++){
+					if(done[t]) continue;
+					int32 c = __builtin_popcountll(masks[t] & ~S);
+					if(used + c <= 8 && c < bc){ bt = (int32)t; bc = c; }
+				}
+				if(bt < 0)
+					break;
+				S |= masks[bt];
+				take(bt);
+			}
+			prev = S;
+		}
+	}
+
 	std::vector<int32> remap(nv, -1);
-	auto build = [&](int32 maxBones, std::vector<SkinBatchOut> &batches, std::vector<psp::NativeSkinMesh> &outMeshes) {
+	auto build = [&](const std::vector<std::vector<Tri>> &order, int32 maxBones, std::vector<SkinBatchOut> &batches, std::vector<psp::NativeSkinMesh> &outMeshes) {
 		batches.clear();
 		outMeshes = meshes;
 		uint8 prevBones[8];
@@ -474,7 +552,7 @@ makeNativeSkinned(Geometry *geo, PcSkin &sk, Bytes &payload, Bytes &skinChunk, u
 			m.firstBatch = batches.size();
 			m.numBatches = 0;
 			int32 b = -1, batchUsed = 0, lim = 0;
-			for(const Tri &t : meshTris[mi]){
+			for(const Tri &t : order[mi]){
 				bool fits = false;
 				if(b >= 0){
 					SkinBatchOut &B = batches[b];
@@ -545,27 +623,40 @@ makeNativeSkinned(Geometry *geo, PcSkin &sk, Bytes &payload, Bytes &skinChunk, u
 				memcpy(prevBones, batches[b].bones, 8);
 		}
 	};
+	// The bytes, plus what drawing costs the PSP's CPU, in bytes: a piece
+	// (a draw) 2048 and a bone matrix sent 512. (A draw was counted as 128
+	// bytes, which made the smallest file win: 3-bone pieces with small
+	// vertices, 16-19 draws a character. The Malibu's log: 200 us a
+	// character for 13 pieces and 36 bones sent.)
 	auto cost = [&](const std::vector<SkinBatchOut> &batches) {
 		uint32 c = 0;
+		int32 slot[8];
+		for(int32 q = 0; q < 8; q++) slot[q] = -1;
 		for(const SkinBatchOut &B : batches){
 			psp::VertLayout l = base;
 			psp::buildLayout(&l, geo, B.numBones ? B.numBones : 1);
-			c += B.verts.size()*l.stride + B.idx.size() + sizeof(psp::NativeSkinBatch) + 128;
+			c += B.verts.size()*l.stride + B.idx.size() + sizeof(psp::NativeSkinBatch) + 2048;
+			for(uint32 q = 0; q < B.numBones && q < 8; q++)
+				if(B.bones[q] != 0xFF && slot[q] != B.bones[q]){
+					slot[q] = B.bones[q];
+					c += 512;
+				}
 		}
 		return c;
 	};
 	std::vector<SkinBatchOut> batches, tryBatches;
 	std::vector<psp::NativeSkinMesh> tryMeshes;
 	uint32 best = ~0u;
-	for(int32 maxBones = 1; maxBones <= 8; maxBones++){
-		build(maxBones, tryBatches, tryMeshes);
-		uint32 c = cost(tryBatches);
-		if(c < best){
-			best = c;
-			batches.swap(tryBatches);
-			meshes.swap(tryMeshes);
+	for(int32 g = 0; g < (grouped ? 2 : 1); g++)
+		for(int32 maxBones = 1; maxBones <= 8; maxBones++){
+			build(g ? meshTrisGrouped : meshTris, maxBones, tryBatches, tryMeshes);
+			uint32 c = cost(tryBatches);
+			if(c < best){
+				best = c;
+				batches.swap(tryBatches);
+				meshes.swap(tryMeshes);
+			}
 		}
-	}
 	if(batches.empty()) return "no triangles";
 
 	// the buffers
