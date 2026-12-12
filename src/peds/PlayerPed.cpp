@@ -51,10 +51,59 @@ PspIsShoulderWeapon(eWeaponType weapon)
 		weapon == WEAPONTYPE_FLAMETHROWER || weapon == WEAPONTYPE_MINIGUN;
 }
 
+// pseudo_dual_analog_control: d-pad left / right in free aim locks on
+// again: the nearest target on that side of the crosshair, else the one
+// nearest to it (as FindNextWeaponLockOnTarget / FindWeaponLockOnTarget,
+// measured from where the camera looks)
+static bool
+PspLockOnFromFreeAim(CPlayerPed *ped, bool toLeft)
+{
+	float range = CWeaponInfo::GetWeaponInfo(ped->GetWeapon()->m_eWeaponType)->m_fRange;
+	const CVector &front = TheCamera.Cams[TheCamera.ActiveCam].Front;
+	float refBeta = CGeneral::GetATanOfXY(front.x, front.y);
+	CEntity *next = nil;
+	for (int pass = 0; pass < 2 && next == nil; pass++) {
+		float closeness = -10000.0f;
+		for (int h = CPools::GetPedPool()->GetSize() - 1; h >= 0; h--) {
+			CPed *p = CPools::GetPedPool()->GetSlot(h);
+			if (p == nil || p == ped || p->DyingOrDead() || p->m_leader == ped || p->bNeverEverTargetThisPed)
+				continue;
+#ifndef AIMING_VEHICLE_OCCUPANTS
+			if (p->bInVehicle && !(p->m_pMyVehicle && p->m_pMyVehicle->IsBike()))
+				continue;
+#endif
+			if (!ped->OurPedCanSeeThisOne(p, true) || !ped->CanIKReachThisTarget(p->GetPosition(), ped->GetWeapon(), true))
+				continue;
+			if (pass == 0)
+				ped->EvaluateNeighbouringTarget(p, &next, &closeness, range, refBeta, toLeft, ped->IsThisPedAnAimingPriority(p));
+			else
+				ped->EvaluateTarget(p, &next, &closeness, range, refBeta, ped->IsThisPedAnAimingPriority(p));
+		}
+		for (int i = 0; i < ARRAY_SIZE(ped->m_nTargettableObjects); i++) {
+			CObject *obj = CPools::GetObjectPool()->GetAt(ped->m_nTargettableObjects[i]);
+			if (obj == nil || obj->bHasBeenDamaged || !ped->CanIKReachThisTarget(obj->GetPosition(), ped->GetWeapon(), true))
+				continue;
+			if (pass == 0)
+				ped->EvaluateNeighbouringTarget(obj, &next, &closeness, range, refBeta, toLeft, true);
+			else
+				ped->EvaluateTarget(obj, &next, &closeness, range, refBeta, true);
+		}
+	}
+	if (next == nil)
+		return false;
+	ped->ClearAimFlag();
+	ped->SetWeaponLockOnTarget(next);
+	CPlayerPed::bDontAllowWeaponChange = true;
+	ped->SetPointGunAt(next);
+	ped->Say(SOUND_PED_AIMING);
+	return true;
+}
+
 static void
 PspUpdateShoulderAim(CPlayerPed *ped, CPad *pad)
 {
 	extern int pspFreeAimReq;
+	extern int pspLockOnReq;
 	extern bool pspOrbitCam;
 	static bool previousMouseCam;
 
@@ -74,6 +123,14 @@ PspUpdateShoulderAim(CPlayerPed *ped, CPad *pad)
 			CCamera::m_bUseMouse3rdPerson = true;	// shots and crosshair follow the screen
 			pspOrbitCam = false;
 			pspShoulderAim = true;
+		}
+	} else if (allowed && pspLockOnReq) {
+		// back to the lock-on camera if there's something to lock on to;
+		// a face button goes to free aim again (psp.cpp)
+		if (PspLockOnFromFreeAim(ped, pspLockOnReq < 0)) {
+			pspShoulderAim = false;
+			CCamera::m_bUseMouse3rdPerson = previousMouseCam;
+			ped->m_bFreeAimActive = false;
 		}
 	} else if (!allowed) {
 		pspShoulderAim = false;

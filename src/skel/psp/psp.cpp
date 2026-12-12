@@ -626,7 +626,8 @@ static const char *tuneHelp =
 	"#   scripts. 0 = no limit\n"
 	"# pseudo_dual_analog_control: 1 = on foot, holding R with a pistol, SMG, shotgun,\n"
 	"#   flamethrower or minigun locks on as usual; triangle / cross / square / circle\n"
-	"#   then aim freely over the shoulder (up / down / left / right) and L fires.\n"
+	"#   then aim freely over the shoulder (up / down / left / right) and L fires;\n"
+	"#   in free aim d-pad left / right lock on again (a face button: free aim again).\n"
 	"#   Without R the face buttons work as usual. L twice quickly = camera behind\n"
 	"#   Tommy, L + square = look behind, L + stick (without R) turns the camera.\n"
 	"#   R + down no longer starts free aim. Driving is unchanged. 0 = off (default)\n"
@@ -3681,6 +3682,7 @@ RwV2d rightStickPos;
 static float pspTurretX;
 int pspAimDpadX, pspAimDpadY;	// arrows while aiming (Cam.cpp)
 int pspFreeAimReq;	// R + down pressed this frame (PlayerPed.cpp); with pseudo_dual_analog_control: R + a face button
+int pspLockOnReq;	// pseudo_dual_analog_control: d-pad left (-1) / right (1) pressed in free aim: lock on again (PlayerPed.cpp)
 float pspFaceStickX, pspFaceStickY;	// pseudo_dual_analog_control: R + face buttons, -1..1, right / up + (Cam.cpp)
 static eWeaponType pspTestHudGun = WEAPONTYPE_M4;	// testing aid "hud" ("pistol": a pistol)
 PspFxStats pspFx;	// (psptune.h)
@@ -3891,6 +3893,22 @@ void CapturePad(RwInt32 padID)
 					pspFaceStickX = fx*ramp;
 					pspFaceStickY = fy*ramp;
 					pspFreeAimReq = (b & face) != 0;
+					// in free aim, d-pad left / right lock on again: the
+					// nearest target on that side (PlayerPed.cpp). The press
+					// doesn't also change weapon or the new target.
+					extern bool pspShoulderAim;
+					static uint32 lockArrows;
+					pspLockOnReq = 0;
+					if(pspShoulderAim && !pspFreeAimReq){
+						if(arrowsPressed & PSP_CTRL_LEFT) pspLockOnReq = -1;
+						else if(arrowsPressed & PSP_CTRL_RIGHT) pspLockOnReq = 1;
+						lockArrows |= arrowsPressed & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT);
+					}
+					lockArrows &= b;
+					if(pspShoulderAim || lockArrows){
+						st.mappedButtons[15] = 0;
+						st.mappedButtons[16] = 0;
+					}
 					st.mappedButtons[GLFW_GAMEPAD_BUTTON_A] = 0;
 					st.mappedButtons[GLFW_GAMEPAD_BUTTON_X] = 0;
 					st.mappedButtons[GLFW_GAMEPAD_BUTTON_Y] = 0;
@@ -3900,6 +3918,7 @@ void CapturePad(RwInt32 padID)
 					faceFrames = 0;
 					pspFaceStickX = pspFaceStickY = 0.0f;
 					pspFreeAimReq = 0;
+					pspLockOnReq = 0;
 				}
 
 				// L: twice quickly = the game's L (camera behind Tommy, and
