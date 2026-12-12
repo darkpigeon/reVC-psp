@@ -1883,7 +1883,158 @@ struct SkinOut
 	SkinBatch *batches;
 	uint32 *batchIndexStart, *batchIndexCount;
 	uint32 numVerts, numIdx, numBatches;
+	// the triangles grouped by the bones they need (skinOrderTris), per
+	// mesh: 3 indices each; nil: straight from the meshes in file order
+	uint16 *tris;
+	uint32 *meshTriStart, *meshTriCount;
 };
+
+// Which triangles go into a piece (batch). The triangles came in the
+// file's order and a piece ended at the first one whose bones didn't fit:
+// a character with 24 bones became 5 to 19 pieces depending on how its
+// triangles happened to be ordered (18 for most of the Malibu's dancers).
+// Here each piece takes every triangle its bones already cover, then
+// the bone that completes the most triangles, until 8 bones; a new piece
+// starts with the triangle sharing the most bones with the last one, so
+// fewer bone matrices are sent again. The same triangles and weights, only
+// grouped differently. Needs at most 64 bones (a mask); returns false
+// (file order) otherwise or if there's no memory for it (plain rwMalloc:
+// not getting it isn't a reason to put the model off).
+static bool
+skinTriBones(Skin *skin, const uint16 *tri, uint64 *mask)
+{
+	uint64 m = 0;
+	for(int32 k = 0; k < 3; k++)
+		for(int32 q = 0; q < 4; q++)
+			if(skin->weights[tri[k]*4+q] > 0.0f){
+				uint8 b = skin->indices[tri[k]*4+q];
+				if(b >= 64) return false;
+				m |= (uint64)1 << b;
+			}
+	*mask = m;
+	return true;
+}
+
+static bool
+skinOrderTris(Geometry *geo, Skin *skin, SkinOut *o)
+{
+	MeshHeader *meshh = geo->meshHeader;
+	bool strip = meshh->flags == MeshHeader::TRISTRIP;
+	Mesh *mesh = meshh->getMeshes();
+	uint32 total = 0;
+	for(uint32 mi = 0; mi < meshh->numMeshes; mi++)
+		total += mesh[mi].numIndices;	// (at most this many triangles)
+	if(total == 0)
+		return false;
+	uint16 *tris = (uint16*)rwMalloc(total*3*sizeof(uint16), MEMDUR_EVENT | ID_GEOMETRY);
+	uint16 *sorted = tris ? (uint16*)rwMalloc(total*3*sizeof(uint16), MEMDUR_EVENT | ID_GEOMETRY) : nil;
+	uint64 *masks = sorted ? (uint64*)rwMalloc(total*sizeof(uint64), MEMDUR_EVENT | ID_GEOMETRY) : nil;
+	uint8 *done = masks ? (uint8*)rwMalloc(total, MEMDUR_EVENT | ID_GEOMETRY) : nil;
+	uint32 *starts = done ? (uint32*)rwMalloc(meshh->numMeshes*2*sizeof(uint32), MEMDUR_EVENT | ID_GEOMETRY) : nil;
+	bool ok = starts != nil;
+	uint32 n = 0;
+	for(uint32 mi = 0; ok && mi < meshh->numMeshes; mi++){
+		Mesh *ms = &mesh[mi];
+		uint32 first = n;
+		for(uint32 i = 0; i+2 < ms->numIndices; i += strip ? 1 : 3){
+			uint16 ia = ms->indices[i], ib = ms->indices[i+1], ic = ms->indices[i+2];
+			uint16 *t = &tris[n*3];
+			if(strip){
+				if(ia == ib || ib == ic || ia == ic)
+					continue;
+				if(i & 1){ t[0] = ib; t[1] = ia; t[2] = ic; }
+				else{ t[0] = ia; t[1] = ib; t[2] = ic; }
+			}else{
+				t[0] = ia; t[1] = ib; t[2] = ic;
+			}
+			if(!skinTriBones(skin, t, &masks[n])){ ok = false; break; }
+			n++;
+		}
+		uint32 cnt = n - first;
+		starts[mi] = first;
+		starts[meshh->numMeshes + mi] = cnt;
+		if(!ok) break;
+
+		// group this mesh's triangles
+		memset(done + first, 0, cnt);
+		uint32 out = first;
+		uint64 prev = 0;
+#define TAKE(t) do{ done[t] = 1; memcpy(&sorted[out*3], &tris[(t)*3], 6); out++; }while(0)
+		while(out < first + cnt){
+			// seed: the most bones shared with the last piece
+			int32 seed = -1, seedShared = -1;
+			for(uint32 t = first; t < first + cnt; t++){
+				if(done[t]) continue;
+				int32 sh = __builtin_popcountll(masks[t] & prev);
+				if(sh > seedShared){ seed = t; seedShared = sh; }
+			}
+			uint64 S = masks[seed];
+			TAKE(seed);
+			if(__builtin_popcountll(S) > 8){	// (pathological: a piece of its own)
+				prev = S;
+				continue;
+			}
+			for(;;){
+				// every triangle these bones cover
+				for(uint32 t = first; t < first + cnt; t++)
+					if(!done[t] && (masks[t] & ~S) == 0)
+						TAKE(t);
+				int32 used = __builtin_popcountll(S);
+				if(used >= 8)
+					break;
+				// the bone that completes the most triangles
+				uint16 count[64];
+				memset(count, 0, sizeof(count));
+				bool any = false;
+				for(uint32 t = first; t < first + cnt; t++){
+					if(done[t]) continue;
+					uint64 miss = masks[t] & ~S;
+					if((miss & (miss-1)) == 0){	// one bone missing
+						count[__builtin_ctzll(miss)]++;
+						any = true;
+					}
+				}
+				if(any){
+					int32 best = -1;
+					for(int32 b = 0; b < 64; b++){
+						if(count[b] == 0) continue;
+						if(best < 0 || count[b] > count[best] ||
+						   (count[b] == count[best] && (prev>>b & 1) && !(prev>>best & 1)))
+							best = b;
+					}
+					S |= (uint64)1 << best;
+					continue;
+				}
+				// else the triangle needing the fewest new bones that fit
+				int32 bt = -1, bc = 9;
+				for(uint32 t = first; t < first + cnt; t++){
+					if(done[t]) continue;
+					int32 c = __builtin_popcountll(masks[t] & ~S);
+					if(used + c <= 8 && c < bc){ bt = t; bc = c; }
+				}
+				if(bt < 0)
+					break;
+				S |= masks[bt];
+				TAKE(bt);
+			}
+			prev = S;
+		}
+#undef TAKE
+	}
+	if(ok){
+		o->tris = sorted;
+		o->meshTriStart = starts;
+		o->meshTriCount = starts + meshh->numMeshes;
+		sorted = nil;
+		starts = nil;
+	}
+	if(tris) rwFree(tris);
+	if(sorted) rwFree(sorted);
+	if(masks) rwFree(masks);
+	if(done) rwFree(done);
+	if(starts) rwFree(starts);
+	return ok;
+}
 
 static void
 skinBuild(Geometry *geo, InstanceDataHeader *header, Skin *skin, VertLayout *lp, int32 *remap, SkinOut *o)
@@ -1908,9 +2059,16 @@ skinBuild(Geometry *geo, InstanceDataHeader *header, Skin *skin, VertLayout *lp,
 		SkinBatch *b = nil;
 		uint32 batchFirstVert = 0;
 		int32 batchUsed = 0;
-		// the triangles, read straight from the mesh (no list)
-		for(uint32 i = 0; i+2 < ms->numIndices; i += strip ? 1 : 3){
+		// the triangles grouped by bones (skinOrderTris), else straight
+		// from the mesh
+		uint32 numTri = o->tris ? o->meshTriCount[mi] : ms->numIndices;
+		uint32 step = o->tris || strip ? 1 : 3;
+		for(uint32 i = 0; o->tris ? i < numTri : i+2 < numTri; i += step){
 			uint16 tri[3];
+			if(o->tris){
+				const uint16 *t = &o->tris[(o->meshTriStart[mi] + i)*3];
+				tri[0] = t[0]; tri[1] = t[1]; tri[2] = t[2];
+			}else{
 			uint16 ia = ms->indices[i], ib = ms->indices[i+1], ic = ms->indices[i+2];
 			if(strip){
 				if(ia == ib || ib == ic || ia == ic)
@@ -1919,6 +2077,7 @@ skinBuild(Geometry *geo, InstanceDataHeader *header, Skin *skin, VertLayout *lp,
 				else{ tri[0] = ia; tri[1] = ib; tri[2] = ic; }
 			}else{
 				tri[0] = ia; tri[1] = ib; tri[2] = ic;
+			}
 			}
 			// bones this triangle needs
 			uint8 tb[12];
@@ -2079,6 +2238,7 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 	}
 	SkinOut o;
 	memset(&o, 0, sizeof(o));
+	skinOrderTris(geo, skin, &o);	// (else file order)
 	skinBuild(geo, header, skin, &l, remap, &o);	// count
 	uint32 numVerts = o.numVerts, numIdx = o.numIdx, numBatches = o.numBatches;
 	uint32 nb = numBatches ? numBatches : 1;
@@ -2096,6 +2256,8 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 		free16(o.verts);
 		if(o.batches) rwFree(o.batches);
 		if(o.batchIndexStart) rwFree(o.batchIndexStart);
+		if(o.tris) rwFree(o.tris);
+		if(o.meshTriStart) rwFree(o.meshTriStart);
 		rwFree(remap);
 		header->vertexBuffer = nil;	// (instance() gives up on it)
 		return;
@@ -2132,6 +2294,8 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 	rwFree(remap);
 	rwFree(o.batchIndexStart);
 	rwFree(o.batchIndexCount);
+	if(o.tris) rwFree(o.tris);
+	if(o.meshTriStart) rwFree(o.meshTriStart);
 }
 
 static Matrix skinMatrices[256];
