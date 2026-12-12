@@ -469,6 +469,9 @@ makeNativeSkinned(Geometry *geo, PcSkin &sk, Bytes &payload, Bytes &skinChunk, u
 	// piece starts with the triangle sharing the most bones with the last.
 	// Sorting by bone list alone left the Malibu's dancers (24 bones) in
 	// 16-19 pieces, and every piece is a draw and bones sent on the PSP.
+	// (portable: the Windows build's compiler has no __builtin_popcountll)
+	auto bitCount = [](uint64_t m){ int32 n = 0; for(; m; m &= m-1) n++; return n; };
+	auto lowBit = [](uint64_t m){ int32 n = 0; while(!(m & 1)){ m >>= 1; n++; } return n; };
 	std::vector<std::vector<Tri>> meshTrisGrouped(mh->numMeshes);
 	bool grouped = true;
 	for(uint32 mi = 0; mi < mh->numMeshes && grouped; mi++){
@@ -493,7 +496,7 @@ makeNativeSkinned(Geometry *geo, PcSkin &sk, Bytes &payload, Bytes &skinChunk, u
 			int32 seedShared = -1;
 			for(size_t t = 0; t < n; t++){
 				if(done[t]) continue;
-				int32 sh = __builtin_popcountll(masks[t] & prev);
+				int32 sh = bitCount(masks[t] & prev);
 				if(sh > seedShared){ seed = t; seedShared = sh; }
 			}
 			uint64_t S = masks[seed];
@@ -502,7 +505,7 @@ makeNativeSkinned(Geometry *geo, PcSkin &sk, Bytes &payload, Bytes &skinChunk, u
 				for(size_t t = 0; t < n; t++)
 					if(!done[t] && (masks[t] & ~S) == 0)
 						take(t);
-				int32 used = __builtin_popcountll(S);
+				int32 used = bitCount(S);
 				if(used >= 8)
 					break;
 				uint32 count[64] = {};
@@ -511,7 +514,7 @@ makeNativeSkinned(Geometry *geo, PcSkin &sk, Bytes &payload, Bytes &skinChunk, u
 					if(done[t]) continue;
 					uint64_t miss = masks[t] & ~S;
 					if((miss & (miss-1)) == 0){
-						count[__builtin_ctzll(miss)]++;
+						count[lowBit(miss)]++;
 						any = true;
 					}
 				}
@@ -529,7 +532,7 @@ makeNativeSkinned(Geometry *geo, PcSkin &sk, Bytes &payload, Bytes &skinChunk, u
 				int32 bt = -1, bc = 9;
 				for(size_t t = 0; t < n; t++){
 					if(done[t]) continue;
-					int32 c = __builtin_popcountll(masks[t] & ~S);
+					int32 c = bitCount(masks[t] & ~S);
 					if(used + c <= 8 && c < bc){ bt = (int32)t; bc = c; }
 				}
 				if(bt < 0)
