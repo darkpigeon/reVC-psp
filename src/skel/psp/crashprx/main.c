@@ -49,7 +49,7 @@ report(PspDebugRegBlock *regs)
 		n = append(n, "%08x %08x %08x %08x\n", regs->r[i], regs->r[i+1], regs->r[i+2], regs->r[i+3]);
 	// return addresses on the stack (the code addresses among them)
 	unsigned sp = regs->r[29];
-	if(sp >= 0x08800000 && sp < 0x0A000000 - 1024){
+	if(sp >= 0x08800000 && sp < 0x0C000000 - 1024){	// (64 MB: PSP-2000 and later, Vita)
 		n = append(n, "stack:\n", 0, 0, 0, 0);
 		unsigned *s = (unsigned*)sp;
 		for(int i = 0; i < 256; i += 4)
