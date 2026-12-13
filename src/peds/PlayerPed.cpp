@@ -1998,6 +1998,7 @@ CPlayerPed::ProcessControl(void)
 						if (m_nMoveState == PEDMOVE_SPRINT)
 							SetMoveState(PEDMOVE_RUN);
 						SetRealMoveAnim();
+#ifdef PSP_FREEAIM_WALK_TWOHANDED	// (off for now: the other guns stand still in free aim)
 					} else if (pspDualAnalog && padUsed) {
 						// pseudo_dual_analog_control: the face buttons aim, the
 						// nub walks him relative to the camera while he keeps
@@ -2013,8 +2014,9 @@ CPlayerPed::ProcessControl(void)
 						if (m_nMoveState == PEDMOVE_RUN || m_nMoveState == PEDMOVE_SPRINT)
 							SetMoveState(PEDMOVE_WALK);
 						SetRealMoveAnim();
+#endif
 					} else {
-						// one nub: it aims, so Tommy stands still
+						// one nub, or a gun not aimed with one arm: Tommy stands still
 						m_fMoveSpeed = 0.0f;
 						SetMoveState(PEDMOVE_STILL);
 						SetRealMoveAnim();
