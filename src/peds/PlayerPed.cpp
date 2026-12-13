@@ -168,9 +168,17 @@ PspShoulderAimPed(CPlayerPed *ped)
 		return;	// (the camera hasn't switched over yet on the first frame)
 
 	float heading = CGeneral::LimitRadianAngle(Atan2(-cam.Front.x, cam.Front.y));
-	ped->m_fRotationCur = heading;
-	ped->m_fRotationDest = heading;
-	ped->SetHeading(heading);
+	extern int pspDualAnalog;
+	if (pspDualAnalog && CWeaponInfo::GetWeaponInfo(ped->GetWeapon()->m_eWeaponType)->IsFlagSet(WEAPONFLAG_CANAIM_WITHARM)) {
+		// pseudo_dual_analog_control, guns aimed with one arm (pistol,
+		// Tec-9, Uzi...): he turns to where he runs and the arm aims
+		// (below); standing, he turns back to the crosshair
+		ped->m_fRotationDest = heading;
+	} else {
+		ped->m_fRotationCur = heading;
+		ped->m_fRotationDest = heading;
+		ped->SetHeading(heading);
+	}
 
 	ped->m_cachedCamSource = cam.Source;
 	ped->m_cachedCamFront = cam.Front;
@@ -1973,7 +1981,24 @@ CPlayerPed::ProcessControl(void)
 #ifdef PSP
 				} else if (pspShoulderAim) {
 					extern int pspDualAnalog;
-					if (pspDualAnalog && padUsed) {
+					if (pspDualAnalog && padUsed && GetWeapon()->GetInfo()->IsFlagSet(WEAPONFLAG_CANAIM_WITHARM)) {
+						// pseudo_dual_analog_control, guns aimed with one arm:
+						// as with the game's lock-on, he turns and runs where
+						// the stick points (relative to the camera) while the
+						// arm keeps aiming at the crosshair; no sprinting
+						float lr = padUsed->GetPedWalkLeftRight();
+						float ud = padUsed->GetPedWalkUpDown();
+						float move = CVector2D(lr, ud).Magnitude() / PAD_MOVE_TO_GAME_WORLD_MOVE;
+						if (move > 0.0f) {
+							float padHeading = CGeneral::GetRadianAngleBetweenPoints(0.0f, 0.0f, -lr, ud);
+							m_fRotationDest = CGeneral::LimitRadianAngle(padHeading - TheCamera.Orientation);
+							m_fMoveSpeed = Min(move, 0.07f * CTimer::GetTimeStep() + m_fMoveSpeed);
+						} else
+							m_fMoveSpeed = 0.0f;
+						if (m_nMoveState == PEDMOVE_SPRINT)
+							SetMoveState(PEDMOVE_RUN);
+						SetRealMoveAnim();
+					} else if (pspDualAnalog && padUsed) {
 						// pseudo_dual_analog_control: the face buttons aim, the
 						// nub walks him relative to the camera while he keeps
 						// facing the crosshair (CalculateNewVelocity, Ped.cpp:

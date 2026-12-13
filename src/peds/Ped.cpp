@@ -1490,6 +1490,12 @@ CPed::CalculateNewVelocity(void)
 	extern bool pspShoulderAim;
 	extern int pspDualAnalog;
 	bool pspStrafe = pspShoulderAim && pspDualAnalog;
+	if (pspStrafe && CWeaponInfo::GetWeaponInfo(GetWeapon()->m_eWeaponType)->IsFlagSet(WEAPONFLAG_CANAIM_WITHARM)) {
+		// guns aimed with one arm: he runs where he faces, as in the game's
+		// lock-on (PlayerPed.cpp)
+		FindPlayerPed()->m_fWalkAngle = 0.0f;
+		return;
+	}
 	if (pspStrafe)
 		strafeLimit = DEGTORAD(90.1f);
 #endif
