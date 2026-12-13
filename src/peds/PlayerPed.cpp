@@ -172,8 +172,12 @@ PspShoulderAimPed(CPlayerPed *ped)
 	if (pspDualAnalog && CWeaponInfo::GetWeaponInfo(ped->GetWeapon()->m_eWeaponType)->IsFlagSet(WEAPONFLAG_CANAIM_WITHARM)) {
 		// pseudo_dual_analog_control, guns aimed with one arm (pistol,
 		// Tec-9, Uzi...): he turns to where he runs and the arm aims
-		// (below); standing, he turns back to the crosshair
-		ped->m_fRotationDest = heading;
+		// (below); standing, he turns back to the crosshair. (This runs
+		// after the movement in ProcessControl, so it must leave the
+		// direction he runs in alone while the stick is pushed.)
+		CPad *pad = CPad::GetPad(0);
+		if (pad->GetPedWalkLeftRight() == 0 && pad->GetPedWalkUpDown() == 0)
+			ped->m_fRotationDest = heading;
 	} else {
 		ped->m_fRotationCur = heading;
 		ped->m_fRotationDest = heading;
