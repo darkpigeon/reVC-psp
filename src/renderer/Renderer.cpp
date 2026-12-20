@@ -28,6 +28,47 @@
 #include "Frontend.h"
 #ifdef PSP
 #include "../skel/psp/psptune.h"
+#include "CutsceneMgr.h"
+#include "PlayerInfo.h"
+
+// car_occupants in psp_settings.txt (after the SA port's, from RESA-3DS's
+// occupant budget): the people inside a closed car past car_occupants m
+// (times the camera's LOD multiplier, which a scope's zoom raises) aren't
+// drawn, fading out over the last 6 m. Through the windows they're a few
+// pixels, and each is a skinned model drawn in several pieces. Not in an
+// open-top car (IsOpenTopCar), on a bike or boat, in the player's vehicle,
+// or in a cutscene.
+static float
+PspOccupantOpacity(CVehicle *veh)
+{
+	if(pspCarOccupants <= 0 || CCutsceneMgr::IsRunning() || veh == FindPlayerVehicle() ||
+	   veh->m_vehType != VEHICLE_TYPE_CAR || veh->IsOpenTopCar())
+		return 1.0f;
+	float range = pspCarOccupants * TheCamera.LODDistMultiplier;
+	float dist = (veh->GetPosition() - TheCamera.GetPosition()).Magnitude();
+	if(dist <= range - 6.0f)
+		return 1.0f;
+	return dist >= range ? 0.0f : (range - dist) / 6.0f;
+}
+
+static void
+PspRenderOccupant(CPed *ped, float opacity)
+{
+	if(opacity >= 1.0f || ped->m_rwObject == nil || RwObjectGetType(ped->m_rwObject) != rpCLUMP){
+		ped->Render();
+		return;
+	}
+	if(opacity <= 0.0f){
+		pspWorld.occupantsHidden++;
+		return;
+	}
+	pspWorld.occupantsFaded++;
+	RpClump *clump = (RpClump*)ped->m_rwObject;
+	int alpha = CVisibilityPlugins::GetClumpAlpha(clump);
+	CVisibilityPlugins::SetClumpAlpha(clump, (int)(alpha * opacity));
+	ped->Render();
+	CVisibilityPlugins::SetClumpAlpha(clump, alpha);
+}
 namespace rw { namespace psp { extern int32 worldDepthBias; } }
 extern unsigned int pspSlowestEntityUs; extern int pspSlowestEntity;
 static void PspWorldDrawn(CEntity *e, unsigned int dt);
@@ -213,11 +254,20 @@ CRenderer::RenderOneNonRoad(CEntity *e)
 	// Render Peds in vehicle before vehicle itself
 	if(e->IsVehicle()){
 		veh = (CVehicle*)e;
+#ifdef PSP
+		float occOpacity = PspOccupantOpacity(veh);
+		if(veh->pDriver && veh->pDriver->m_nPedState == PED_DRIVING)
+			PspRenderOccupant(veh->pDriver, occOpacity);
+		for(i = 0; i < 8; i++)
+			if(veh->pPassengers[i] && veh->pPassengers[i]->m_nPedState == PED_DRIVING)
+				PspRenderOccupant(veh->pPassengers[i], occOpacity);
+#else
 		if(veh->pDriver && veh->pDriver->m_nPedState == PED_DRIVING)
 			veh->pDriver->Render();
 		for(i = 0; i < 8; i++)
 			if(veh->pPassengers[i] && veh->pPassengers[i]->m_nPedState == PED_DRIVING)
 				veh->pPassengers[i]->Render();
+#endif
 		SetCullMode(rwCULLMODECULLNONE);
 	}
 #if defined(PSP) && !defined(N3DS)

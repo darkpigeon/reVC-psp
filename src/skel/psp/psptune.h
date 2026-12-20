@@ -113,7 +113,8 @@ void pspMeasureFixedData(int step);	// PSP-1000: measures the fixed game data wh
 int pspSfxCacheUsedKB(void);
 extern int pspChaseSounds;	// chase_sounds in psp_settings.txt (psp.cpp)
 extern int pspDeadBodyLimit;	// dead_body_limit in psp_settings.txt (psp.cpp)
-extern int pspCrowdMode;	// crowd_mode in psp_settings.txt (psp.cpp): 0 = no crowd mode (World.cpp)
+extern int pspCrowdMode;
+extern int pspCarOccupants;	// car_occupants in psp_settings.txt (psp.cpp): m, 0 = always drawn (Renderer.cpp)	// crowd_mode in psp_settings.txt (psp.cpp): 0 = no crowd mode (World.cpp)
 void pspLimitDeadBodies(void);	// every frame (Population.cpp)
 extern int pspChaseSoundLimit;	// chase_sound_limit in psp_settings.txt (psp.cpp)
 extern int pspSoundLimitNow;	// that, while wanted 2+ (AudioLogic.cpp)
@@ -155,6 +156,7 @@ struct PspWorldStats {
 	unsigned int us[4], n[4];	// buildings, objects/dummies, peds, vehicles: time, draws
 	struct { short mi; unsigned short n; unsigned int us; } top[PSPWORLD_TOP];	// models with the most time
 	int numTop;
+	unsigned int occupantsHidden, occupantsFaded;	// car_occupants: people in cars not drawn / drawn fading (Renderer.cpp)
 };
 extern PspWorldStats pspWorld;
 extern unsigned int pspProf[PSPPROF_SLOTS];
