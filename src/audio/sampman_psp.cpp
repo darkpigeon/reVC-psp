@@ -1485,6 +1485,13 @@ cSampleManager::Initialise(void)
 	// MP3 decoding on the Media Engine
 	if(pspTune.music){
 		int r = sceUtilityLoadModule(PSP_MODULE_AV_AVCODEC);
+		if(r < 0 && r != (int)0x80111102 && pspSfxInVolatile){
+			// (in case loading it wants the volatile memory too: nothing's
+			// in it yet)
+			pspVolatileLend("loading the MP3 decoder");
+			r = sceUtilityLoadModule(PSP_MODULE_AV_AVCODEC);
+			pspVolatileTakeBack("loading the MP3 decoder");
+		}
 		codecModuleLoaded = r >= 0 || r == (int)0x80111102;	// already loaded
 		if(!codecModuleLoaded)
 			logf("audio: can't load avcodec module (%08x), no music\n", r);
