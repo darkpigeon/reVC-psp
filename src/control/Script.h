@@ -323,6 +323,9 @@ public:
 	void StoreParameters(uint32*, int16);
 
 	int8 ProcessOneCommand();
+#ifdef PSP
+	int8 PspFastCommand();
+#endif
 	void DoDeatharrestCheck();
 	void UpdateCompareFlag(bool);
 	int16 GetPadState(uint16, uint16);

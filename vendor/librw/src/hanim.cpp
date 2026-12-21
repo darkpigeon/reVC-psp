@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
+#include <math.h>
 
 #include "rwbase.h"
 #include "rwerror.h"
@@ -149,6 +150,120 @@ HAnimHierarchy::find(Frame *f)
 	return HAnimHierarchy::find(f->child);
 }
 
+static void hanimApplyCB(void *result, void *frame);
+
+#if defined(RW_PSP) && !defined(N3DS)
+// A bone's matrix in one go on the PSP's vector unit, as reVC-psp-DX does it:
+// the rotation from the keyframe's quaternion, times the parent's matrix,
+// with the keyframe's translation. Before, hanimApplyCB built the rotation
+// into a temporary matrix (through a function pointer), copied it, and
+// Matrix::mult multiplied it out: about a third of a character's skeleton
+// time went to that shuffling. Checked against the FPU version at start
+// (hanimVfpuSelfTest) and only used when it gives the same result;
+// fast_bones=0 in psp_settings.txt turns it off.
+bool32 hanimFastBones = 1;
+static bool32 hanimVfpuOk = 0;
+
+static void
+boneMatrixVfpu(Matrix *dst, const HAnimInterpFrame *f, const Matrix *parent)
+{
+	__asm__ volatile(
+		// the parent: C100 right, C110 up, C120 at, C130 pos
+		"lv.s S100,  0(%2)\n" "lv.s S101,  4(%2)\n" "lv.s S102,  8(%2)\n"
+		"lv.s S110, 16(%2)\n" "lv.s S111, 20(%2)\n" "lv.s S112, 24(%2)\n"
+		"lv.s S120, 32(%2)\n" "lv.s S121, 36(%2)\n" "lv.s S122, 40(%2)\n"
+		"lv.s S130, 48(%2)\n" "lv.s S131, 52(%2)\n" "lv.s S132, 56(%2)\n"
+		// the quaternion x y z w (S000-S003), the translation (S010-S012)
+		"lv.s S000, 0(%1)\n" "lv.s S001, 4(%1)\n" "lv.s S002, 8(%1)\n" "lv.s S003, 12(%1)\n"
+		"lv.s S010, 16(%1)\n" "lv.s S011, 20(%1)\n" "lv.s S012, 24(%1)\n"
+		// products: xx yy zz xy (S020-S023), yz zx wx wy (S030-S033), wz (S013)
+		"vmul.s S020, S000, S000\n" "vmul.s S021, S001, S001\n" "vmul.s S022, S002, S002\n"
+		"vmul.s S023, S000, S001\n" "vmul.s S030, S001, S002\n" "vmul.s S031, S002, S000\n"
+		"vmul.s S032, S003, S000\n" "vmul.s S033, S003, S001\n" "vmul.s S013, S003, S002\n"
+		"vone.s S303\n"	// 1.0
+		// the rotation's rows: S310-S312 right, S320-S322 up, S330-S332 at
+		// (only matrices 0-3, as in multVfpu; C300 is scratch)
+		"vadd.s S310, S021, S022\n" "vadd.s S310, S310, S310\n" "vsub.s S310, S303, S310\n"	// 1-2(yy+zz)
+		"vadd.s S311, S023, S013\n" "vadd.s S311, S311, S311\n"	// 2(xy+wz)
+		"vsub.s S312, S031, S033\n" "vadd.s S312, S312, S312\n"	// 2(zx-wy)
+		"vsub.s S320, S023, S013\n" "vadd.s S320, S320, S320\n"	// 2(xy-wz)
+		"vadd.s S321, S020, S022\n" "vadd.s S321, S321, S321\n" "vsub.s S321, S303, S321\n"	// 1-2(xx+zz)
+		"vadd.s S322, S030, S032\n" "vadd.s S322, S322, S322\n"	// 2(yz+wx)
+		"vadd.s S330, S031, S033\n" "vadd.s S330, S330, S330\n"	// 2(zx+wy)
+		"vsub.s S331, S030, S032\n" "vadd.s S331, S331, S331\n"	// 2(yz-wx)
+		"vadd.s S332, S020, S021\n" "vadd.s S332, S332, S332\n" "vsub.s S332, S303, S332\n"	// 1-2(xx+yy)
+		// rows times the parent
+		"vscl.t C200, C100, S310\n" "vscl.t C300, C110, S311\n" "vadd.t C200, C200, C300\n"
+		"vscl.t C300, C120, S312\n" "vadd.t C200, C200, C300\n"
+		"vscl.t C210, C100, S320\n" "vscl.t C300, C110, S321\n" "vadd.t C210, C210, C300\n"
+		"vscl.t C300, C120, S322\n" "vadd.t C210, C210, C300\n"
+		"vscl.t C220, C100, S330\n" "vscl.t C300, C110, S331\n" "vadd.t C220, C220, C300\n"
+		"vscl.t C300, C120, S332\n" "vadd.t C220, C220, C300\n"
+		"vscl.t C230, C100, S010\n" "vscl.t C300, C110, S011\n" "vadd.t C230, C230, C300\n"
+		"vscl.t C300, C120, S012\n" "vadd.t C230, C230, C300\n" "vadd.t C230, C230, C130\n"
+		"sv.s S200,  0(%0)\n" "sv.s S201,  4(%0)\n" "sv.s S202,  8(%0)\n"
+		"sv.s S210, 16(%0)\n" "sv.s S211, 20(%0)\n" "sv.s S212, 24(%0)\n"
+		"sv.s S220, 32(%0)\n" "sv.s S221, 36(%0)\n" "sv.s S222, 40(%0)\n"
+		"sv.s S230, 48(%0)\n" "sv.s S231, 52(%0)\n" "sv.s S232, 56(%0)\n"
+		: : "r"(dst), "r"(&f->q), "r"(parent) : "memory");
+	// as Matrix::mult leaves them: a copy of the rotation for an identity
+	// parent, else the flags both have in common
+	if(parent->flags & Matrix::IDENTITY)
+		dst->flags = Matrix::TYPEORTHONORMAL;
+	else
+		dst->flags = Matrix::TYPEORTHONORMAL & parent->flags;
+}
+
+// the same on the FPU (what updateMatrices did before, step by step)
+static void
+boneMatrixFpu(Matrix *dst, HAnimInterpFrame *f, const Matrix *parent)
+{
+	Matrix animMat;
+	hanimApplyCB(&animMat, f);
+	Matrix::mult(dst, &animMat, parent);
+}
+
+// returns the number of mismatches (0 = the vector unit version is used)
+int32
+hanimVfpuSelfTest(void)
+{
+	uint32 seed = 54321;
+	int32 bad = 0;
+	for(int32 n = 0; n < 64 && !bad; n++){
+		HAnimInterpFrame f;
+		Matrix parent, r1, r2;
+		float32 v[7];
+		for(int32 i = 0; i < 7; i++){
+			seed = seed*1103515245 + 12345;
+			v[i] = ((int32)(seed >> 8 & 0xFFFF) - 32768) / 16384.0f;
+		}
+		float32 len = sqrtf(v[0]*v[0] + v[1]*v[1] + v[2]*v[2] + v[3]*v[3]);
+		if(len < 0.01f) continue;
+		f.q.x = v[0]/len; f.q.y = v[1]/len; f.q.z = v[2]/len; f.q.w = v[3]/len;
+		f.t.x = v[4]; f.t.y = v[5]; f.t.z = v[6];
+		float32 *fp = (float32*)&parent;
+		for(int32 i = 0; i < 16; i++){
+			seed = seed*1103515245 + 12345;
+			fp[i] = ((int32)(seed >> 8 & 0xFFFF) - 32768) / 4096.0f;
+		}
+		parent.flags = n & 1 ? Matrix::TYPEORTHONORMAL : 0;
+		if(n == 0) parent.setIdentity();
+		memset(&r1, 0, sizeof(r1)); memset(&r2, 0, sizeof(r2));
+		boneMatrixFpu(&r1, &f, &parent);
+		boneMatrixVfpu(&r2, &f, &parent);
+		float32 *x = (float32*)&r1, *y = (float32*)&r2;
+		for(int32 i = 0; i < 16; i++){
+			if((i & 3) == 3) continue;	// flags / padding
+			float32 m = fabsf(x[i]) > 1.0f ? fabsf(x[i]) : 1.0f;
+			if(fabsf(x[i] - y[i]) > m*1.0e-4f){ bad++; break; }
+		}
+		if(r1.flags != r2.flags) bad++;
+	}
+	hanimVfpuOk = bad == 0;
+	return bad;
+}
+#endif
+
 void
 HAnimHierarchy::updateMatrices(void)
 {
@@ -172,12 +287,22 @@ HAnimHierarchy::updateMatrices(void)
 	parentMat = &rootMat;
 	*sp++ = parentMat;
 	HAnimNodeInfo *node = this->nodeInfo;
+#if defined(RW_PSP) && !defined(N3DS)
+	bool32 fast = hanimFastBones && hanimVfpuOk && anim->applyCB == hanimApplyCB;
+#endif
 	for(i = 0; i < this->numNodes; i++){
+#if defined(RW_PSP) && !defined(N3DS)
+		if(fast)
+			boneMatrixVfpu(curMat, (HAnimInterpFrame*)anim->getInterpFrame(i), parentMat);
+		else
+#endif
+		{
 		anim->applyCB(&animMat, anim->getInterpFrame(i));
 
 		// TODO: here we could update local matrices
 
 		Matrix::mult(curMat, &animMat, parentMat);
+		}
 
 		// TODO: here we could update LTM
 

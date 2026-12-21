@@ -399,6 +399,10 @@ int pspCrowdMode = 1;	// crowd_mode: 1 = with more than 16 characters about, the
 static bool gotCrowdMode;
 int pspVolatileMemory = 1;	// volatile_memory: the sound effects cache in the PSP's 4 MB of volatile memory (below)
 static bool gotVolatileMemory;
+extern int pspScriptFast;	// script_fast: the commonest script commands on a short path (Script.cpp)
+static bool gotScriptFast;
+static bool gotFastBones;	// fast_bones: rw::hanimFastBones (librw hanim.cpp)
+extern uint32 pspScriptCommands, pspScriptFastCommands;
 static int pspVectorUnit = 1;
 static int autoLoadSlot;
 int pspRadioStep;	// d-pad radio: +1 next, -1 previous station (read by the music manager)
@@ -641,6 +645,11 @@ static const char *tuneHelp =
 	"#   cache takes all 4 MB, and the game gets that much more for models). While the\n"
 	"#   PSP sleeps or saves, the system has it: the effects are read again after.\n"
 	"#   0 = off (the cache takes sfx_cache_kb from the game's memory). Default 1\n"
+	"# script_fast: 1 = the commonest mission script commands (waits, jumps, sums and\n"
+	"#   number compares) run on a short path of their own (default); 0 = all through the\n"
+	"#   game's full command handling, as before\n"
+	"# fast_bones: 1 = a character's bones are worked out in one go on the vector unit\n"
+	"#   (default; checked against the old way at start); 0 = the old way\n"
 	"# crash_log: 1 = write reVC_log.txt, and reVC_crash.txt when the game crashes on a PSP,\n"
 	"#   to send in with a crash report (a little slower); 2 = also every line at once; 0 = off\n";
 
@@ -720,6 +729,8 @@ pspLoadTune(void)
 			else if(strcmp(key, "car_occupants") == 0){ pspCarOccupants = (int)val < 0 ? 0 : (int)val; gotCarOccupants = true; found--; }
 			else if(strcmp(key, "crowd_mode") == 0){ pspCrowdMode = (int)val != 0; gotCrowdMode = true; found--; }
 			else if(strcmp(key, "volatile_memory") == 0){ pspVolatileMemory = (int)val != 0; gotVolatileMemory = true; found--; }
+			else if(strcmp(key, "script_fast") == 0){ pspScriptFast = (int)val != 0; gotScriptFast = true; found--; }
+			else if(strcmp(key, "fast_bones") == 0){ rw::hanimFastBones = (int)val != 0; gotFastBones = true; found--; }
 			else if(strcmp(key, "chase_sound_limit") == 0){ pspChaseSoundLimit = (int)val <= 0 ? 0 : Clamp((int)val, 4, 27); gotChaseSoundLimit = true; found--; }
 			else if(strcmp(key, "crash_log") == 0) ;	// (read at the start: crashLogSetting)
 			else if(strcmp(key, "audio") == 0) pspTune.audio = (int)val;
@@ -839,7 +850,7 @@ pspLoadTune(void)
 #endif
 	// new file, or settings added by a newer version missing: (re)write it
 	// with the current values so every setting is listed
-	if(found < 29 || version < SETTINGS_VERSION || limited || oldName || !gotReflectionDistance || !gotChaseSounds || !gotChaseSoundLimit || !gotDeadBodyLimit || !gotCrowdMode || !gotCarOccupants || !gotVolatileMemory){	// (a file from before car_reflections_distance: written again with it)	// (limited: the file shows what's used)
+	if(found < 29 || version < SETTINGS_VERSION || limited || oldName || !gotReflectionDistance || !gotChaseSounds || !gotChaseSoundLimit || !gotDeadBodyLimit || !gotCrowdMode || !gotCarOccupants || !gotVolatileMemory || !gotScriptFast || !gotFastBones){	// (a file from before car_reflections_distance: written again with it)	// (limited: the file shows what's used)
 		f = fopen(pspUserPath(SETTINGS_FILE), "w");
 		if(f){
 			fputs(tuneHelp, f);
@@ -867,6 +878,8 @@ pspLoadTune(void)
 			fprintf(f, "crowd_mode=%d\n", pspCrowdMode);
 			fprintf(f, "car_occupants=%d\n", pspCarOccupants);
 			fprintf(f, "volatile_memory=%d\n", pspVolatileMemory);
+			fprintf(f, "script_fast=%d\n", pspScriptFast);
+			fprintf(f, "fast_bones=%d\n", rw::hanimFastBones ? 1 : 0);
 			fclose(f);
 		}
 	}
@@ -889,6 +902,12 @@ pspLoadTune(void)
 		char b2[96];
 		snprintf(b2, sizeof(b2), "matrix multiply: %s\n", bad == 0 ? "vector unit" : "FPU (vector unit test failed)");
 		pspLog(b2);
+		if(rw::hanimFastBones){
+			bad = rw::hanimVfpuSelfTest();
+			snprintf(b2, sizeof(b2), "bones: %s\n", bad == 0 ? "vector unit, in one go" : "the old way (vector unit test failed)");
+			pspLog(b2);
+		}else
+			pspLog("bones: the old way (fast_bones=0)\n");
 	}else
 		pspLog("matrix multiply: FPU (vector_unit=0)\n");
 	rw::psp::tessMaxEdge = pspTune.groundFix;
@@ -3500,6 +3519,10 @@ psCameraShowRaster(RwCamera *camera)
 			CPools::GetPedPool() ? CPools::GetPedPool()->GetNoOfUsedSpaces() : 0,
 			CPools::GetVehiclePool() ? CPools::GetVehiclePool()->GetNoOfUsedSpaces() : 0);
 		MS(" camera/rest", 20);
+		// script commands a frame, and the share that took the short path (script_fast)
+		lp += sprintf(lp, " | script commands %u a frame, %u%% short path", pspScriptCommands/60,
+			pspScriptCommands ? (uint32)((uint64)pspScriptFastCommands*100/pspScriptCommands) : 0);
+		pspScriptCommands = pspScriptFastCommands = 0;
 		debug("%s\n", line);
 		{
 			// the chase's costs: route searches of chasing cars (and the ones a

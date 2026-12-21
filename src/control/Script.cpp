@@ -979,6 +979,11 @@ bool CTheScripts::IsPlayerOnAMission()
 #if defined(PSP) && !defined(N3DS)
 extern "C" unsigned int sceKernelGetSystemTimeLow(void);
 #endif
+#ifdef PSP
+extern int pspScriptFast;	// (the fast path, below ProcessOneCommand)
+extern uint32 pspScriptCommands, pspScriptFastCommands;
+#endif
+
 void CRunningScript::Process()
 {
 #ifdef USE_ADVANCED_SCRIPT_DEBUG_OUTPUT
@@ -998,29 +1003,50 @@ void CRunningScript::Process()
 		while (!ProcessOneCommand())
 			;
 #else
-		// Timed: a script that holds the frame up (over 30 ms) is logged with
-		// its slowest command. A chase log had one taking 270-330 ms every
-		// 2 s near (500, 1188), each time with 11 REMOVE_SOUNDs.
-		uint32 t0 = sceKernelGetSystemTimeLow(), slowest = 0, slowestIp = 0, startIp = m_nIp, n = 0;
+		// The commands most of a script's time goes to (waits, jumps, setting
+		// and comparing numbers, IS_PLAYER_PLAYING) run on a fast path, as
+		// reVC-psp-DX does them (PspFastCommand); the rest as before.
+		// Timed per script: one that holds the frame up (over 30 ms) is
+		// logged, and its next run is timed per command, which logs its
+		// slowest command (a chase log had one taking 270-330 ms every 2 s
+		// near (500, 1188), each time with 11 REMOVE_SOUNDs). Before, every
+		// command was timed, two system calls each.
+		static CRunningScript *slowScript;
+		uint32 t0 = sceKernelGetSystemTimeLow(), slowest = 0, slowestIp = 0, startIp = m_nIp, n = 0, fast = 0;
+		bool perCommand = slowScript == this;
 		for (;;) {
-			uint32 ip = m_nIp, c0 = sceKernelGetSystemTimeLow();
-			int8 done = ProcessOneCommand();
-			uint32 d = sceKernelGetSystemTimeLow() - c0;
+			uint32 ip = m_nIp, c0 = perCommand ? sceKernelGetSystemTimeLow() : 0;
+			int8 done = pspScriptFast ? PspFastCommand() : -1;
+			if (done < 0)
+				done = ProcessOneCommand();
+			else
+				fast++;
 			n++;
-			if (d > slowest) {
-				slowest = d;
-				slowestIp = ip;
+			if (perCommand) {
+				uint32 d = sceKernelGetSystemTimeLow() - c0;
+				if (d > slowest) {
+					slowest = d;
+					slowestIp = ip;
+				}
 			}
 			if (done)
 				break;
 		}
+		pspScriptCommands += n;
+		pspScriptFastCommands += fast;
 		uint32 total = sceKernelGetSystemTimeLow() - t0;
 		if (total > 30000) {
-			uint32 ip = slowestIp;
-			int32 cmd = (uint16)CTheScripts::Read2BytesFromScript(&ip) & 0x7FFF;
-			debug("SCRIPT slow: %.8s %u ms, %u commands from ip %u; slowest command %04x (%u) at ip %u, %u ms\n",
-				m_abScriptName, total / 1000, n, startIp, cmd, cmd, slowestIp, slowest / 1000);
-		}
+			if (perCommand) {
+				uint32 ip = slowestIp;
+				int32 cmd = (uint16)CTheScripts::Read2BytesFromScript(&ip) & 0x7FFF;
+				debug("SCRIPT slow: %.8s %u ms, %u commands from ip %u; slowest command %04x (%u) at ip %u, %u ms\n",
+					m_abScriptName, total / 1000, n, startIp, cmd, cmd, slowestIp, slowest / 1000);
+			} else
+				debug("SCRIPT slow: %.8s %u ms, %u commands from ip %u (its next run is timed per command)\n",
+					m_abScriptName, total / 1000, n, startIp);
+			slowScript = this;
+		} else if (perCommand)
+			slowScript = nil;
 #endif
 		pspScriptInMission = false;
 #else
@@ -1045,6 +1071,224 @@ void CRunningScript::Process()
 #ifdef PSP
 int pspScriptTrace;	// >0: log the next commands of all scripts (stuck fade diagnostics)
 #endif
+#ifdef PSP
+// Scripts, the way reVC-psp-DX runs them: the commands that make up most of
+// what the ~100 running scripts do every frame (WAIT, GOTO, GOTO_IF_FALSE,
+// GOSUB, RETURN, ANDOR, setting, adding to and comparing variables,
+// IS_PLAYER_PLAYING) are run here straight from the script, without the
+// dispatch through ProcessCommandsXToY and the parameter readers. What they
+// do is the same as there. Anything else, an unusual parameter type or a
+// full stack, returns -1 with nothing read or changed: ProcessOneCommand
+// does it then. script_fast=0 in psp_settings.txt turns it off.
+int pspScriptFast = 1;
+uint32 pspScriptCommands, pspScriptFastCommands;	// (PROF process line)
+
+static inline int32
+PspScriptRead2(const uint8 *s, uint32 ip)
+{
+	return (int16)(s[ip] | s[ip+1] << 8);
+}
+
+// a number parameter (a constant or a variable's value); false: one this
+// path doesn't know
+static inline bool
+PspScriptParam(const uint8 *s, uint32 &ip, const int32 *locals, int32 &v)
+{
+	switch (s[ip]) {
+	case ARGUMENT_INT32:
+	case ARGUMENT_FLOAT:
+		v = s[ip+1] | s[ip+2] << 8 | s[ip+3] << 16 | s[ip+4] << 24;
+		ip += 5;
+		return true;
+	case ARGUMENT_GLOBALVAR:
+		v = *(const int32*)&s[(uint16)PspScriptRead2(s, ip+1)];
+		ip += 3;
+		return true;
+	case ARGUMENT_LOCALVAR:
+		v = locals[(uint16)PspScriptRead2(s, ip+1)];
+		ip += 3;
+		return true;
+	case ARGUMENT_INT8:
+		v = (int8)s[ip+1];
+		ip += 2;
+		return true;
+	case ARGUMENT_INT16:
+		v = PspScriptRead2(s, ip+1);
+		ip += 3;
+		return true;
+	}
+	return false;
+}
+
+// a variable to write (global or local, as GetPointerToScriptVariable)
+static inline int32*
+PspScriptVar(uint8 *s, uint32 &ip, int32 *locals)
+{
+	switch (s[ip]) {
+	case ARGUMENT_GLOBALVAR:
+		ip += 3;
+		return (int32*)&s[(uint16)PspScriptRead2(s, ip-2)];
+	case ARGUMENT_LOCALVAR:
+		ip += 3;
+		return &locals[(uint16)PspScriptRead2(s, ip-2)];
+	}
+	return nil;
+}
+
+int8
+CRunningScript::PspFastCommand()
+{
+	uint8 *s = CTheScripts::ScriptSpace;
+	if (pspScriptTrace > 0)
+		return -1;	// (ProcessOneCommand logs them)
+	uint32 ip = m_nIp;
+	int32 raw = (uint16)PspScriptRead2(s, ip);
+	int32 command = raw & 0x7FFF;
+	ip += 2;
+	int32 *var, v;
+	switch (command) {
+	case COMMAND_NOP:
+		break;
+	case COMMAND_WAIT:
+		if (!PspScriptParam(s, ip, m_anLocalVariables, v))
+			return -1;
+		ScriptParams[0] = v;
+		++CTheScripts::CommandsExecuted;
+		m_bNotFlag = raw & 0x8000;
+		m_nIp = ip;
+		m_nWakeTime = CTimer::GetTimeInMilliseconds() + v;
+		m_bSkipWakeTime = false;
+		return 1;
+	case COMMAND_GOTO:
+	case COMMAND_GOTO_IF_FALSE:
+	case COMMAND_GOSUB:
+		if (!PspScriptParam(s, ip, m_anLocalVariables, v))
+			return -1;
+		if (command == COMMAND_GOSUB && m_nStackPointer >= MAX_STACK_DEPTH)
+			return -1;
+		ScriptParams[0] = v;
+		if (command == COMMAND_GOSUB)
+			m_anStack[m_nStackPointer++] = ip;
+		if (command != COMMAND_GOTO_IF_FALSE || !m_bCondResult)
+			ip = v >= 0 ? v : SIZE_MAIN_SCRIPT - v;
+		break;
+	case COMMAND_RETURN:
+		if (m_nStackPointer == 0)
+			return -1;
+		ip = m_anStack[--m_nStackPointer];
+		break;
+	case COMMAND_ANDOR:
+		if (!PspScriptParam(s, ip, m_anLocalVariables, v))
+			return -1;
+		ScriptParams[0] = v;
+		if (v == ANDOR_NONE)
+			m_bCondResult = false;
+		else if (v >= ANDS_1 && v <= ANDS_8) {
+			m_bCondResult = true;
+			v++;
+		} else if (v >= ORS_1 && v <= ORS_8) {
+			m_bCondResult = false;
+			v++;
+		} else
+			return -1;
+		m_nAndOrState = v;
+		break;
+	case COMMAND_SET_VAR_INT:
+	case COMMAND_SET_VAR_FLOAT:
+	case COMMAND_SET_LVAR_INT:
+	case COMMAND_SET_LVAR_FLOAT:
+	case COMMAND_ADD_VAL_TO_INT_VAR:
+	case COMMAND_ADD_VAL_TO_FLOAT_VAR:
+	case COMMAND_ADD_VAL_TO_INT_LVAR:
+	case COMMAND_ADD_VAL_TO_FLOAT_LVAR:
+	case COMMAND_SUB_VAL_FROM_INT_VAR:
+	case COMMAND_SUB_VAL_FROM_FLOAT_VAR:
+	case COMMAND_SUB_VAL_FROM_INT_LVAR:
+	case COMMAND_SUB_VAL_FROM_FLOAT_LVAR:
+	{
+		var = PspScriptVar(s, ip, m_anLocalVariables);
+		if (var == nil || !PspScriptParam(s, ip, m_anLocalVariables, v))
+			return -1;
+		ScriptParams[0] = v;
+		float f = *(float*)&v;
+		switch (command) {
+		case COMMAND_SET_VAR_INT: case COMMAND_SET_LVAR_INT:
+		case COMMAND_SET_VAR_FLOAT: case COMMAND_SET_LVAR_FLOAT:
+			*var = v; break;
+		case COMMAND_ADD_VAL_TO_INT_VAR: case COMMAND_ADD_VAL_TO_INT_LVAR:
+			*var += v; break;
+		case COMMAND_SUB_VAL_FROM_INT_VAR: case COMMAND_SUB_VAL_FROM_INT_LVAR:
+			*var -= v; break;
+		case COMMAND_ADD_VAL_TO_FLOAT_VAR: case COMMAND_ADD_VAL_TO_FLOAT_LVAR:
+			*(float*)var += f; break;
+		default:	// (SUB_VAL_FROM_FLOAT_(L)VAR)
+			*(float*)var -= f; break;
+		}
+		break;
+	}
+	case COMMAND_IS_INT_VAR_GREATER_THAN_NUMBER:
+	case COMMAND_IS_INT_LVAR_GREATER_THAN_NUMBER:
+	case COMMAND_IS_INT_VAR_GREATER_OR_EQUAL_TO_NUMBER:
+	case COMMAND_IS_INT_LVAR_GREATER_OR_EQUAL_TO_NUMBER:
+	case COMMAND_IS_INT_VAR_EQUAL_TO_NUMBER:
+	case COMMAND_IS_INT_LVAR_EQUAL_TO_NUMBER:
+	{
+		// the variable first, then the number
+		var = PspScriptVar(s, ip, m_anLocalVariables);
+		if (var == nil || !PspScriptParam(s, ip, m_anLocalVariables, v))
+			return -1;
+		ScriptParams[0] = v;
+		++CTheScripts::CommandsExecuted;
+		m_bNotFlag = raw & 0x8000;
+		m_nIp = ip;
+		if (command == COMMAND_IS_INT_VAR_EQUAL_TO_NUMBER || command == COMMAND_IS_INT_LVAR_EQUAL_TO_NUMBER)
+			UpdateCompareFlag(*var == v);
+		else if (command == COMMAND_IS_INT_VAR_GREATER_THAN_NUMBER || command == COMMAND_IS_INT_LVAR_GREATER_THAN_NUMBER)
+			UpdateCompareFlag(*var > v);
+		else
+			UpdateCompareFlag(*var >= v);
+		return 0;
+	}
+	case COMMAND_IS_NUMBER_GREATER_THAN_INT_VAR:
+	case COMMAND_IS_NUMBER_GREATER_THAN_INT_LVAR:
+	case COMMAND_IS_NUMBER_GREATER_OR_EQUAL_TO_INT_VAR:
+	case COMMAND_IS_NUMBER_GREATER_OR_EQUAL_TO_INT_LVAR:
+	{
+		// the number first, then the variable
+		if (!PspScriptParam(s, ip, m_anLocalVariables, v))
+			return -1;
+		var = PspScriptVar(s, ip, m_anLocalVariables);
+		if (var == nil)
+			return -1;
+		ScriptParams[0] = v;
+		++CTheScripts::CommandsExecuted;
+		m_bNotFlag = raw & 0x8000;
+		m_nIp = ip;
+		if (command == COMMAND_IS_NUMBER_GREATER_THAN_INT_VAR || command == COMMAND_IS_NUMBER_GREATER_THAN_INT_LVAR)
+			UpdateCompareFlag(v > *var);
+		else
+			UpdateCompareFlag(v >= *var);
+		return 0;
+	}
+	case COMMAND_IS_PLAYER_PLAYING:
+		if (!PspScriptParam(s, ip, m_anLocalVariables, v) || v < 0 || v >= NUMPLAYERS)
+			return -1;
+		ScriptParams[0] = v;
+		++CTheScripts::CommandsExecuted;
+		m_bNotFlag = raw & 0x8000;
+		m_nIp = ip;
+		UpdateCompareFlag(CWorld::Players[v].m_WBState == WBSTATE_PLAYING);
+		return 0;
+	default:
+		return -1;
+	}
+	++CTheScripts::CommandsExecuted;
+	m_bNotFlag = raw & 0x8000;
+	m_nIp = ip;
+	return 0;
+}
+#endif
+
 int8 CRunningScript::ProcessOneCommand()
 {
 	int8 retval = -1;

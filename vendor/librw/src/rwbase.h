@@ -237,6 +237,8 @@ struct V2d
 #ifdef RW_PSP
 extern bool32 matrixMultVfpuOk;
 int32 matrixVfpuSelfTest(void);	// returns mismatches, enables the VFPU multiply if 0
+extern bool32 hanimFastBones;	// (hanim.cpp) bone matrices in one go on the vector unit
+int32 hanimVfpuSelfTest(void);	// returns mismatches, enables that if 0
 #endif
 
 inline V2d makeV2d(float32 x, float32 y) { V2d v; v.x = x; v.y = y; return v; }
