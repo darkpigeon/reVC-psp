@@ -416,13 +416,52 @@ CPhysical::GetSpeed(const CVector &r)
 	return m_vecMoveSpeed + m_vecMoveFriction + CrossProduct(m_vecTurnFriction + m_vecTurnSpeed, r);
 }
 
+#ifdef PSP
+// As reVC-psp-DX does: a speed that isn't a number, or is absurd (32768 a
+// step and more), stops the entity instead of moving it into nowhere. The
+// FPU's traps are off (psp.cpp), so one NaN would spread to the position,
+// and from there to the collision and the world's sectors. The floats are
+// tested as bits: with -ffast-math the compiler may drop a NaN compare.
+extern void pspLog(const char *str);
+bool
+PspFiniteBelow(const CVector &v, float limit)
+{
+	uint32 lim, b[3];
+	memcpy(&lim, &limit, 4);
+	memcpy(&b[0], &v.x, 4);
+	memcpy(&b[1], &v.y, 4);
+	memcpy(&b[2], &v.z, 4);
+	return (b[0] & 0x7FFFFFFF) < lim && (b[1] & 0x7FFFFFFF) < lim && (b[2] & 0x7FFFFFFF) < lim;
+}
+
+static void
+PspStopBadSpeed(CPhysical *e, const char *what, CVector &speed)
+{
+	static int logged;
+	if(logged < 20){
+		logged++;
+		char b[200];
+		snprintf(b, sizeof(b), "nowhere: %s speed of model %d (type %d, status %d) was %g %g %g, so stopped, frame %u\n",
+			what, e->GetModelIndex(), e->GetType(), e->GetStatus(), speed.x, speed.y, speed.z,
+			(unsigned)CTimer::GetFrameCounter());
+		pspLog(b);
+	}
+	speed = CVector(0.0f, 0.0f, 0.0f);
+}
+#endif
+
 void
 CPhysical::ApplyMoveSpeed(void)
 {
 	if(bIsFrozen)
 		m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
-	else
+	else{
+#ifdef PSP
+		if(!PspFiniteBelow(m_vecMoveSpeed, 32768.0f))
+			PspStopBadSpeed(this, "move", m_vecMoveSpeed);
+#endif
 		GetMatrix().Translate(m_vecMoveSpeed * CTimer::GetTimeStep());
+	}
 }
 
 void
@@ -431,6 +470,10 @@ CPhysical::ApplyTurnSpeed(void)
 	if(bIsFrozen){
 		m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
 	}else{
+#ifdef PSP
+		if(!PspFiniteBelow(m_vecTurnSpeed, 32768.0f))
+			PspStopBadSpeed(this, "turn", m_vecTurnSpeed);
+#endif
 		// Move the coordinate axes by their speed
 		// Note that this denormalizes the matrix
 		CVector turnvec = m_vecTurnSpeed*CTimer::GetTimeStep();

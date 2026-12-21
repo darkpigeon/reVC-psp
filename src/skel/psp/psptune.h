@@ -38,9 +38,23 @@ struct PspTune
 };
 
 extern PspTune pspTune;
-// memory the sound effects cache takes: sfx_cache_kb is what it holds as
-// plain 16-bit samples, ADPCM takes 68 bytes for every 128 samples (256 bytes)
-static inline int pspSfxCacheMemKB(void) { return pspTune.sfxAdpcm ? pspTune.sfxCacheKB * 68 / 256 : pspTune.sfxCacheKB; }
+// The PSP's 4 MB of volatile memory (sceKernelVolatileMemLock, psp.cpp), as
+// reVC-psp-DX uses it: held from the start, it keeps the sound effects
+// cache (sampman_psp.cpp) off the heap. The system takes it back while the
+// PSP sleeps and while the saved data utility runs (both wait until it's
+// given back): what's in it is dropped then, and read again afterwards.
+extern int pspVolatileMemory;	// volatile_memory in psp_settings.txt: 1 = used
+extern bool pspSfxInVolatile;	// the effects cache's memory is the volatile memory, not the heap
+void pspVolatileInit(void);	// at the start, after the settings (psp.cpp)
+void pspVolatileLend(const char *why);	// to the system: sleep, the saved data utility
+void pspVolatileTakeBack(const char *why);	// when that's over
+void pspVolatilePoll(void);	// game thread, every frame: takes it back when that failed before
+void pspSfxVolatileDrop(void);	// the effects in it are dropped (sampman_psp.cpp)
+void pspSfxVolatileRegain(void *base, unsigned int size);	// it's there again (or for the first time)
+// memory the sound effects cache takes from the heap: sfx_cache_kb is what it
+// holds as plain 16-bit samples, ADPCM takes 68 bytes for every 128 samples
+// (256 bytes); none when it lives in the volatile memory
+static inline int pspSfxCacheMemKB(void) { return pspSfxInVolatile ? 0 : pspTune.sfxAdpcm ? pspTune.sfxCacheKB * 68 / 256 : pspTune.sfxCacheKB; }
 extern float pspDynDrawDistance;	// draw distance in use (auto quality)
 // Draw distance for cutscenes, apart from draw_distance (fixed, no setting):
 // in use from the script's START_CUTSCENE to its CLEAR_CUTSCENE (or the

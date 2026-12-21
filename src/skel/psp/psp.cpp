@@ -11,6 +11,9 @@
 #include <pspdisplay.h>
 #include <pspfpu.h>
 #ifndef N3DS
+#include <pspsuspend.h>
+#endif
+#ifndef N3DS
 #include <pspintrman.h>
 #endif
 
@@ -394,6 +397,8 @@ int pspCarOccupants = 20;	// car_occupants: people in closed cars past this many
 static bool gotCarOccupants;
 int pspCrowdMode = 1;	// crowd_mode: 1 = with more than 16 characters about, they're posed less often (World.cpp); 0 = never
 static bool gotCrowdMode;
+int pspVolatileMemory = 1;	// volatile_memory: the sound effects cache in the PSP's 4 MB of volatile memory (below)
+static bool gotVolatileMemory;
 static int pspVectorUnit = 1;
 static int autoLoadSlot;
 int pspRadioStep;	// d-pad radio: +1 next, -1 previous station (read by the music manager)
@@ -631,6 +636,11 @@ static const char *tuneHelp =
 	"#   get a new pose every 2nd frame within 10 m, every 4th up to 20 m and every 6th\n"
 	"#   past it (faster, their movement a little less smooth; default); 0 = off: every\n"
 	"#   2nd frame only past 30 m and every 4th past 60 m, as with fewer characters\n"
+	"# volatile_memory: 1 = the sound effects cache lives in the PSP's 4 MB of volatile\n"
+	"#   memory instead of the game's memory (sfx_cache_kb then doesn't count: the\n"
+	"#   cache takes all 4 MB, and the game gets that much more for models). While the\n"
+	"#   PSP sleeps or saves, the system has it: the effects are read again after.\n"
+	"#   0 = off (the cache takes sfx_cache_kb from the game's memory). Default 1\n"
 	"# crash_log: 1 = write reVC_log.txt, and reVC_crash.txt when the game crashes on a PSP,\n"
 	"#   to send in with a crash report (a little slower); 2 = also every line at once; 0 = off\n";
 
@@ -709,6 +719,7 @@ pspLoadTune(void)
 			else if(strcmp(key, "dead_body_limit") == 0){ pspDeadBodyLimit = (int)val < 0 ? 0 : (int)val; gotDeadBodyLimit = true; found--; }
 			else if(strcmp(key, "car_occupants") == 0){ pspCarOccupants = (int)val < 0 ? 0 : (int)val; gotCarOccupants = true; found--; }
 			else if(strcmp(key, "crowd_mode") == 0){ pspCrowdMode = (int)val != 0; gotCrowdMode = true; found--; }
+			else if(strcmp(key, "volatile_memory") == 0){ pspVolatileMemory = (int)val != 0; gotVolatileMemory = true; found--; }
 			else if(strcmp(key, "chase_sound_limit") == 0){ pspChaseSoundLimit = (int)val <= 0 ? 0 : Clamp((int)val, 4, 27); gotChaseSoundLimit = true; found--; }
 			else if(strcmp(key, "crash_log") == 0) ;	// (read at the start: crashLogSetting)
 			else if(strcmp(key, "audio") == 0) pspTune.audio = (int)val;
@@ -828,7 +839,7 @@ pspLoadTune(void)
 #endif
 	// new file, or settings added by a newer version missing: (re)write it
 	// with the current values so every setting is listed
-	if(found < 29 || version < SETTINGS_VERSION || limited || oldName || !gotReflectionDistance || !gotChaseSounds || !gotChaseSoundLimit || !gotDeadBodyLimit || !gotCrowdMode || !gotCarOccupants){	// (a file from before car_reflections_distance: written again with it)	// (limited: the file shows what's used)
+	if(found < 29 || version < SETTINGS_VERSION || limited || oldName || !gotReflectionDistance || !gotChaseSounds || !gotChaseSoundLimit || !gotDeadBodyLimit || !gotCrowdMode || !gotCarOccupants || !gotVolatileMemory){	// (a file from before car_reflections_distance: written again with it)	// (limited: the file shows what's used)
 		f = fopen(pspUserPath(SETTINGS_FILE), "w");
 		if(f){
 			fputs(tuneHelp, f);
@@ -855,6 +866,7 @@ pspLoadTune(void)
 			fprintf(f, "dead_body_limit=%d\n", pspDeadBodyLimit);
 			fprintf(f, "crowd_mode=%d\n", pspCrowdMode);
 			fprintf(f, "car_occupants=%d\n", pspCarOccupants);
+			fprintf(f, "volatile_memory=%d\n", pspVolatileMemory);
 			fclose(f);
 		}
 	}
@@ -938,6 +950,159 @@ pspStackUsedKB(void)
 /*
  *****************************************************************************
  */
+// The PSP's 4 MB of volatile memory (the partition at 0x08400000 that
+// sceKernelVolatileMemTryLock lends a game), used the way reVC-psp-DX does:
+// held from the start, the sound effects cache lives in it instead of on the
+// heap (sampman_psp.cpp). The system wants it back while the PSP sleeps and
+// while the saved data utility runs (both wait until it's unlocked): it's
+// lent then (pspVolatileLend, the effects in it are dropped) and taken back
+// afterwards (pspVolatileTakeBack, they're read again as they're asked for).
+// If taking it back fails, the game thread tries again every half second.
+bool pspSfxInVolatile;
+#ifndef N3DS
+static void *volBase;	// held now (nil: lent, or never had)
+static int volSize;
+static SceUID volSema = -1;
+static int volLent;	// reasons it's lent now (sleep, the saved data utility)
+static bool volRetry;	// taking it back failed: the game thread tries again
+static uint32 volRetryAt;
+static int volRetries;
+static volatile int powerCallbackSet;	// 1 registered, -1 couldn't be (0: not yet)
+
+static bool
+volTryTake(const char *why)
+{
+	void *p = nil;
+	int size = 0;
+	int r = sceKernelVolatileMemTryLock(0, &p, &size);
+	char b[160];
+	if(r < 0 || p == nil){
+		if(volRetries++ % 20 == 0){
+			snprintf(b, sizeof(b), "volatile memory: not free after %s (%08x), trying again\n", why, (unsigned)r);
+			pspLog(b);
+		}
+		return false;
+	}
+	volBase = p;
+	volSize = size;
+	volRetries = 0;
+	pspSfxVolatileRegain(p, (unsigned)size);
+	snprintf(b, sizeof(b), "volatile memory: taken back after %s, %d KB at %p\n", why, size/1024, p);
+	pspLog(b);
+	return true;
+}
+#endif
+
+void
+pspVolatileInit(void)
+{
+#ifndef N3DS
+	char b[200];
+	if(!pspVolatileMemory || !pspTune.audio){
+		pspLog(pspVolatileMemory ? "volatile memory: not used (no audio)\n" : "volatile memory: not used (volatile_memory=0)\n");
+		return;
+	}
+	for(int i = 0; i < 100 && powerCallbackSet == 0; i++)
+		sceKernelDelayThread(1000);	// (the callback thread starts it)
+	if(powerCallbackSet <= 0){
+		pspLog("volatile memory: not used (no power callback: sleep mode would wait for it)\n");
+		return;
+	}
+	void *p = nil;
+	int size = 0;
+	int r = sceKernelVolatileMemTryLock(0, &p, &size);
+	if(r < 0 || p == nil || size < 1024*1024){
+		if(r >= 0)
+			sceKernelVolatileMemUnlock(0);
+		snprintf(b, sizeof(b), "volatile memory: not free (%08x, %d KB): the sound effects cache stays in the game's memory (%d KB)\n",
+			(unsigned)r, size/1024, pspSfxCacheMemKB());
+		pspLog(b);
+		return;
+	}
+	volSema = sceKernelCreateSema("volatile", 0, 1, 1, nil);
+	volBase = p;
+	volSize = size;
+	pspSfxInVolatile = true;
+	pspSfxVolatileRegain(p, (unsigned)size);
+	snprintf(b, sizeof(b), "volatile memory: %d KB at %p for the sound effects cache, %d KB of the game's memory saved\n",
+		size/1024, p, pspTune.sfxAdpcm ? pspTune.sfxCacheKB * 68 / 256 : pspTune.sfxCacheKB);
+	pspLog(b);
+#endif
+}
+
+void
+pspVolatileLend(const char *why)
+{
+#ifndef N3DS
+	if(!pspSfxInVolatile)
+		return;
+	sceKernelWaitSema(volSema, 1, nil);
+	if(volLent++ == 0){
+		volRetry = false;
+		if(volBase){
+			pspSfxVolatileDrop();
+			volBase = nil;
+			int r = sceKernelVolatileMemUnlock(0);
+			char b[128];
+			snprintf(b, sizeof(b), "volatile memory: lent to the system for %s (%08x)\n", why, (unsigned)r);
+			pspLog(b);
+		}
+	}
+	sceKernelSignalSema(volSema, 1);
+#endif
+}
+
+void
+pspVolatileTakeBack(const char *why)
+{
+#ifndef N3DS
+	if(!pspSfxInVolatile)
+		return;
+	sceKernelWaitSema(volSema, 1, nil);
+	if(volLent > 0 && --volLent == 0 && volBase == nil){
+		volRetry = !volTryTake(why);
+		volRetryAt = sceKernelGetSystemTimeLow();
+	}
+	sceKernelSignalSema(volSema, 1);
+#endif
+}
+
+void
+pspVolatilePoll(void)
+{
+#ifndef N3DS
+	if(!volRetry || sceKernelGetSystemTimeLow() - volRetryAt < 500000)
+		return;
+	sceKernelWaitSema(volSema, 1, nil);
+	if(volRetry && volLent == 0 && volBase == nil){
+		volRetry = !volTryTake("a wait");
+		volRetryAt = sceKernelGetSystemTimeLow();
+	}else
+		volRetry = false;
+	sceKernelSignalSema(volSema, 1);
+#endif
+}
+
+#ifndef N3DS
+// sleep mode: the volatile memory is given back before (the PSP waits for
+// it), and taken back once the PSP is awake again
+static int
+powerCallback(int unknown, int flags, void *common)
+{
+	static bool asleep;
+	if((flags & (PSP_POWER_CB_SUSPENDING | PSP_POWER_CB_STANDBY)) && !asleep){
+		asleep = true;
+		pspLog("power: going to sleep\n");
+		pspVolatileLend("sleep");
+	}else if((flags & PSP_POWER_CB_RESUME_COMPLETE) && asleep){
+		asleep = false;
+		pspLog("power: awake\n");
+		pspVolatileTakeBack("sleep");
+	}
+	return 0;
+}
+#endif
+
 static int
 exitCallback(int arg1, int arg2, void *common)
 {
@@ -954,6 +1119,17 @@ callbackThread(SceSize args, void *argp)
 	pspFpuSetEnable(0);
 	int cbid = sceKernelCreateCallback("Exit Callback", exitCallback, nil);
 	sceKernelRegisterExitCallback(cbid);
+#ifndef N3DS
+	// (without it the volatile memory isn't used: sleep mode would wait for it)
+	int pcb = sceKernelCreateCallback("Power Callback", powerCallback, nil);
+	int r = pcb;
+	if(pcb >= 0){
+		r = scePowerRegisterCallback(-1, pcb);
+		for(int slot = 15; r < 0 && slot >= 0; slot--)
+			r = scePowerRegisterCallback(slot, pcb);
+	}
+	powerCallbackSet = r >= 0 ? 1 : -1;
+#endif
 	sceKernelSleepThreadCB();
 	return 0;
 }
@@ -3987,6 +4163,7 @@ void CapturePad(RwInt32 padID)
 		if(!menu) pspTourTick();
 		extern void pspAutosaveTick(void);
 		if(!menu) pspAutosaveTick();
+		pspVolatilePoll();
 	}
 	{
 		// testing aid: autostart.txt "mission N" starts mission N (the
@@ -4372,6 +4549,7 @@ showErrorAndExit(const char *msg)
 	pspLog(msg);
 	pspLog("\n");
 	pspLogFlush();
+	pspVolatileLend("an error message");	// (the system's dialogs may want it)
 	sceGuInit();
 	sceGuStart(GU_DIRECT, errList);
 	sceGuDrawBuffer(GU_PSM_5650, (void*)0, 512);
@@ -4698,6 +4876,8 @@ main(int argc, char *argv[])
 		extern void pspSavedataSync(void);
 		pspSavedataSync();
 	}
+	// (after the saved data utility's first run: it would want it back)
+	pspVolatileInit();
 	int clockRes;
 	if(pspTestCpuMhz >= 20 && pspTestCpuMhz < 333)
 		clockRes = scePowerSetClockFrequency(pspTestCpuMhz, pspTestCpuMhz, pspTestCpuMhz/2);

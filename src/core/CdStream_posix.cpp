@@ -9,6 +9,9 @@
 #ifdef PSP
 #include <pspthreadman.h>
 #include <pspfpu.h>
+#ifndef N3DS
+#include <psppower.h>
+#endif
 #endif
 #ifndef SEM_FAILED
 #define SEM_FAILED ((sem_t*)0)
@@ -116,6 +119,9 @@ struct CdReadInfo
 	pthread_mutex_t pDoneSemaphore; // used for CdStreamSync
 #endif
 	int32 hFile;
+#ifdef PSP
+	int32 nImage;	// which image (gImgFiles, gImgNames): opened again on a failed read
+#endif
 };
 
 char gCdImageNames[MAX_CDIMAGES+1][64];
@@ -370,6 +376,9 @@ CdStreamRead(int32 channel, void *buffer, uint32 offset, uint32 size)
 	}
 
 	pChannel->hFile = hImage - 1;
+#ifdef PSP
+	pChannel->nImage = _GET_INDEX(offset);
+#endif
 	pChannel->nStatus = STREAM_NONE;
 	pChannel->nSectorOffset = _GET_OFFSET(offset);
 	pChannel->nSectorsToRead = size;
@@ -518,6 +527,82 @@ RemoveFirstInQueue(Queue *queue)
 	queue->head = (queue->head + 1) % queue->size;
 }
 
+#ifdef PSP
+// A read, the way reVC-psp-DX does it: one that fails is tried again for up
+// to 5 seconds (40 tries, 125 ms apart), the image opened again before each
+// try: after sleep mode the PSP's open files are dead, and a Memory Stick
+// can fail a read now and then. Before, a read that failed once more after
+// opening the image again was given up (the model never came, or the game
+// read half a file). The PSP doesn't go to sleep in the middle of a read
+// (scePowerLock). Reads that take 250 ms or more are logged.
+extern void pspLog(const char *str);
+static ssize_t
+pspReadOnce(CdReadInfo *pChannel, ssize_t want, bool reopen)
+{
+#ifndef N3DS
+	scePowerLock(0);
+#endif
+	if (reopen && pChannel->nImage >= 0 && pChannel->nImage < MAX_CDIMAGES && gImgNames[pChannel->nImage]) {
+		int32 i = pChannel->nImage;
+		if (gImgFiles[i] - 1 == pChannel->hFile) {
+			// (another channel may have opened it again already)
+			if (pChannel->hFile >= 0)
+				close(pChannel->hFile);
+			int fd = open(gImgNames[i], _gdwCdStreamFlags);
+			gImgFiles[i] = fd + 1;
+		}
+		pChannel->hFile = gImgFiles[i] - 1;
+	}
+	ssize_t got = -1;
+	if (pChannel->hFile >= 0) {
+		lseek(pChannel->hFile, (size_t)pChannel->nSectorOffset * (size_t)CDSTREAM_SECTOR_SIZE, SEEK_SET);
+		got = read(pChannel->hFile, pChannel->pBuffer, want);
+	}
+#ifndef N3DS
+	scePowerUnlock(0);
+#endif
+	return got;
+}
+
+static ssize_t
+pspReadSectors(CdReadInfo *pChannel, ssize_t want)
+{
+	uint32 t0 = sceKernelGetSystemTimeLow();
+	ssize_t got = pspReadOnce(pChannel, want, false);
+	char b[160];
+	int tries = 1;
+	if (got != want) {
+		snprintf(b, sizeof(b), "read: image %d at sector %u failed (%d of %d bytes), trying again\n",
+			(int)pChannel->nImage, (unsigned)pChannel->nSectorOffset, (int)got, (int)want);
+		pspLog(b);
+		while (got != want && tries < 40) {
+			sceKernelDelayThread(125000);
+			got = pspReadOnce(pChannel, want, true);
+			tries++;
+		}
+		if (got == want)
+			snprintf(b, sizeof(b), "read: image %d at sector %u worked at try %d\n",
+				(int)pChannel->nImage, (unsigned)pChannel->nSectorOffset, tries);
+		else
+			snprintf(b, sizeof(b), "read: image %d at sector %u failed (%d of %d bytes), given up after %d tries\n",
+				(int)pChannel->nImage, (unsigned)pChannel->nSectorOffset, (int)got, (int)want, tries);
+		pspLog(b);
+	}
+	uint32 ms = (sceKernelGetSystemTimeLow() - t0) / 1000;
+	if (ms >= 250 && tries == 1) {
+		static uint32 lastLog;
+		uint32 now = sceKernelGetSystemTimeLow();
+		if (now - lastLog > 2000000) {	// (at most every 2 s)
+			lastLog = now;
+			snprintf(b, sizeof(b), "read: image %d at sector %u, %d KB, took %u ms\n",
+				(int)pChannel->nImage, (unsigned)pChannel->nSectorOffset, (int)(want/1024), (unsigned)ms);
+			pspLog(b);
+		}
+	}
+	return got;
+}
+#endif
+
 void *CdStreamThread(void *param)
 {
 	debug("Created cdstream thread\n");
@@ -575,27 +660,14 @@ void *CdStreamThread(void *param)
 			ASSERT(pChannel->hFile >= 0);
 			ASSERT(pChannel->pBuffer != nil );
 
-			lseek(pChannel->hFile, (size_t)pChannel->nSectorOffset * (size_t)CDSTREAM_SECTOR_SIZE, SEEK_SET);
 #ifdef PSP
 			ssize_t want = pChannel->nSectorsToRead * CDSTREAM_SECTOR_SIZE;
-			ssize_t got = read(pChannel->hFile, pChannel->pBuffer, want);
-			if (got != want && want > 0) {
-				// after sleep mode the PSP's open files are dead: open the image again
-				for (int i = 0; i < gNumImages; i++)
-					if (gImgFiles[i] - 1 == pChannel->hFile) {
-						close(pChannel->hFile);
-						int fd = open(gImgNames[i], _gdwCdStreamFlags);
-						gImgFiles[i] = fd + 1;
-						pChannel->hFile = fd;
-						if (fd >= 0) {
-							lseek(fd, (size_t)pChannel->nSectorOffset * (size_t)CDSTREAM_SECTOR_SIZE, SEEK_SET);
-							got = read(fd, pChannel->pBuffer, want);
-						}
-						break;
-					}
-			}
+			ssize_t got = want > 0 ? pspReadSectors(pChannel, want) : 0;
+			if (got != want)
+				got = -1;
 			if (got < 0) {
 #else
+			lseek(pChannel->hFile, (size_t)pChannel->nSectorOffset * (size_t)CDSTREAM_SECTOR_SIZE, SEEK_SET);
 			if (read(pChannel->hFile, pChannel->pBuffer, pChannel->nSectorsToRead * CDSTREAM_SECTOR_SIZE) == -1) {
 #endif
 				// pChannel->nSectorsToRead == 0 at this point means we wanted to flush channel

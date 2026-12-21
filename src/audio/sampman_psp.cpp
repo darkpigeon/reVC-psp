@@ -106,10 +106,95 @@ struct CachedSample
 };
 static CachedSample *sampleCache;	// TOTAL_AUDIO_SAMPLES entries
 static uint32 cacheUsed, cacheBudget;
-// sound effects in the cache now, in KB (the PSP-1000's streaming budget
-// leaves the whole cache aside, so the measured game data mustn't count it)
-int pspSfxCacheUsedKB(void) { return (int)(cacheUsed/1024); }
+// sound effects in the cache now, in KB of heap (the PSP-1000's streaming
+// budget leaves the whole cache aside, so the measured game data mustn't
+// count it); none when the cache lives in the volatile memory
+int pspSfxCacheUsedKB(void) { return pspSfxInVolatile ? 0 : (int)(cacheUsed/1024); }
 static uint32 cacheClock;
+
+// The cache in the PSP's volatile memory (pspSfxInVolatile, psp.cpp): the
+// 4 MB block is shared out by a plain first-fit allocator, each piece with
+// a 16 byte header in front (the samples stay 16 byte aligned). While the
+// system has the memory (sleep, the saved data utility) the arena is nil:
+// no effects are loaded then, and every one that was in it was dropped.
+struct VolHeader
+{
+	uint32 size;	// with the header
+	uint32 used;
+	uint32 pad[2];
+};
+static uint8 *volArena;
+static uint32 volArenaSize;
+static volatile uint32 volGen;	// changes when the arena's samples are dropped
+static uint32 volDrops, volDropped;	// (log)
+
+static void
+volReset(uint8 *base, uint32 size)
+{
+	base = (uint8*)(((uintptr)base + 15) & ~(uintptr)15);
+	volArena = size > 64*1024 ? base : nil;
+	volArenaSize = volArena ? (size - 16) & ~15u : 0;
+	if(volArena){
+		VolHeader *h = (VolHeader*)volArena;
+		h->size = volArenaSize;
+		h->used = 0;
+	}
+}
+
+static void*
+volAlloc(uint32 size)
+{
+	if(volArena == nil)
+		return nil;
+	uint32 need = ((size + 15) & ~15u) + sizeof(VolHeader);
+	uint8 *p = volArena, *end = volArena + volArenaSize;
+	while(p < end){
+		VolHeader *h = (VolHeader*)p;
+		if(!h->used){
+			// (free neighbours join up here)
+			while(p + h->size < end && !((VolHeader*)(p + h->size))->used)
+				h->size += ((VolHeader*)(p + h->size))->size;
+			if(h->size >= need){
+				if(h->size - need >= 256){
+					VolHeader *rest = (VolHeader*)(p + need);
+					rest->size = h->size - need;
+					rest->used = 0;
+					h->size = need;
+				}
+				h->used = 1;
+				return p + sizeof(VolHeader);
+			}
+		}
+		p += h->size;
+	}
+	return nil;
+}
+
+static inline bool
+inVolArena(const void *p)
+{
+	return volArena && (const uint8*)p >= volArena && (const uint8*)p < volArena + volArenaSize;
+}
+
+// a cached sample's memory goes back to where it came from
+static void
+sfxFree(void *p)
+{
+	if(p == nil)
+		return;
+	if(inVolArena(p))
+		((VolHeader*)((uint8*)p - sizeof(VolHeader)))->used = 0;
+	else
+		free(p);
+}
+
+// what the cache may hold in the volatile memory (a little left for the
+// headers and the gaps between the samples)
+static uint32
+volBudget(void)
+{
+	return volArena ? volArenaSize - volArenaSize/32 : 0;
+}
 
 static uint8 *pedSlotData;		// MAX_PEDSFX * pedSlotBytes
 static uint32 pedSlotBytes;		// PED_BLOCKSIZE as kept (sfx_adpcm: a quarter)
@@ -1351,7 +1436,7 @@ cSampleManager::Initialise(void)
 	gSamples = m_aSamples;
 	sampleCache = (CachedSample*)calloc(TOTAL_AUDIO_SAMPLES, sizeof(CachedSample));
 	sfxAdpcm = pspTune.sfxAdpcm != 0;
-	cacheBudget = pspSfxCacheMemKB() * 1024;
+	cacheBudget = pspSfxInVolatile ? volBudget() : pspSfxCacheMemKB() * 1024;
 	cacheUsed = 0;
 	pedSlotBytes = (storedSize(PED_BLOCKSIZE) + 63) & ~63;
 	pedSlotData = (uint8*)memalign(64, pedSlotBytes * MAX_PEDSFX);
@@ -1676,6 +1761,8 @@ getSample(cSampleManager *sm, tSample *samples, uint32 nSfx)
 	uint32 size = storedSize(samples[nSfx].nSize);
 	if(size == 0 || size > cacheBudget)
 		return nil;
+	if(pspSfxInVolatile && volArena == nil)
+		return nil;	// (the system has the volatile memory now)
 	if(!cs->loading){
 		cs->loading = 1;
 		if(!ioPut(IOQ_SFX, nSfx, 0))
@@ -1694,37 +1781,65 @@ loadSampleIo(tSample *samples, uint32 nSfx)
 	unlockCache();
 }
 
+// makes room in the cache: drops the least recently used sample nothing
+// plays and the game hasn't asked for in the last 2 seconds (or, when every
+// one was, the oldest that isn't playing). False when there's none.
+static bool
+evictOneSample(tSample *samples, uint32 now)
+{
+	int32 oldest = -1;
+	uint32 oldestUse = 0xFFFFFFFF;
+	for(int32 i = 0; i < SAMPLEBANK_MAX; i++)
+		if(sampleCache[i].data && sampleCache[i].lastUse < oldestUse && now - sampleCache[i].lastUseMs > 2000 &&
+		   !cachedSampleInUse(i)){
+			oldest = i;
+			oldestUse = sampleCache[i].lastUse;
+		}
+	if(oldest < 0){
+		// Everything in the cache was asked for in the last 2 seconds
+		// (driving through traffic): the oldest one that isn't playing
+		// goes anyway. Before, the new sample was then never loaded: the
+		// engine of a fast car or a flying helicopter went silent until
+		// the throttle was let go (another sample).
+		for(int32 i = 0; i < SAMPLEBANK_MAX; i++)
+			if(sampleCache[i].data && sampleCache[i].lastUse < oldestUse && now - sampleCache[i].lastUseMs > 200 &&
+			   !cachedSampleInUse(i)){
+				oldest = i;
+				oldestUse = sampleCache[i].lastUse;
+			}
+	}
+	if(oldest < 0)
+		return false;
+	lockMix();
+	// channels that were set up with it but aren't playing forget it
+	for(int i = 0; i < NUM_CHANNELS; i++)
+		if(channels[i].data == sampleCache[oldest].data){
+			channels[i].playing = false;
+			channels[i].data = nil;
+		}
+	int16 *old = sampleCache[oldest].data;
+	sampleCache[oldest].data = nil;
+	unlockMix();
+	profEvicted++;
+	sfxFree(old);
+	cacheUsed -= storedSize(samples[oldest].nSize);
+	return true;
+}
+
 static void
 loadSampleIoLocked(tSample *samples, uint32 nSfx)
 {
 	CachedSample *cs = &sampleCache[nSfx];
 	uint32 size = storedSize(samples[nSfx].nSize);
 	uint32 now = CTimer::GetTimeInMillisecondsPauseMode();
-	// make room: drop the least recently used samples nothing plays and
-	// the game hasn't asked for in the last 2 seconds
+	if(pspSfxInVolatile && volArena == nil){
+		// the system has the volatile memory now (sleep, saving)
+		cs->loading = 0;
+		return;
+	}
+	// make room within the budget
 	while(cacheUsed + size > cacheBudget){
-		int32 oldest = -1;
-		uint32 oldestUse = 0xFFFFFFFF;
-		for(int32 i = 0; i < SAMPLEBANK_MAX; i++)
-			if(sampleCache[i].data && sampleCache[i].lastUse < oldestUse && now - sampleCache[i].lastUseMs > 2000 &&
-			   !cachedSampleInUse(i)){
-				oldest = i;
-				oldestUse = sampleCache[i].lastUse;
-			}
-		if(oldest < 0){
-			// Everything in the cache was asked for in the last 2 seconds
-			// (driving through traffic): the oldest one that isn't playing
-			// goes anyway. Before, the new sample was then never loaded: the
-			// engine of a fast car or a flying helicopter went silent until
-			// the throttle was let go (another sample).
-			for(int32 i = 0; i < SAMPLEBANK_MAX; i++)
-				if(sampleCache[i].data && sampleCache[i].lastUse < oldestUse && now - sampleCache[i].lastUseMs > 200 &&
-				   !cachedSampleInUse(i)){
-					oldest = i;
-					oldestUse = sampleCache[i].lastUse;
-				}
-		}
-		if(oldest < 0){
+		if(!evictOneSample(samples, now)){
 			static uint32 lastLog;
 			if(now - lastLog > 5000){
 				lastLog = now;
@@ -1733,22 +1848,17 @@ loadSampleIoLocked(tSample *samples, uint32 nSfx)
 			cs->loading = 0;
 			return;
 		}
-		lockMix();
-		// channels that were set up with it but aren't playing forget it
-		for(int i = 0; i < NUM_CHANNELS; i++)
-			if(channels[i].data == sampleCache[oldest].data){
-				channels[i].playing = false;
-				channels[i].data = nil;
-			}
-		int16 *old = sampleCache[oldest].data;
-		sampleCache[oldest].data = nil;
-		unlockMix();
-		profEvicted++;
-		free(old);
-		cacheUsed -= storedSize(samples[oldest].nSize);
 	}
-	// (no room: skip it, see pspTryMalloc; it's asked for again next time)
-	int16 *data = (int16*)pspTryMalloc(size);
+	int16 *data;
+	if(pspSfxInVolatile){
+		// within the budget, but the free memory can be in pieces that are
+		// too small: more samples go until one is big enough
+		data = (int16*)volAlloc(size);
+		while(data == nil && evictOneSample(samples, now))
+			data = (int16*)volAlloc(size);
+	}else
+		// (no room: skip it, see pspTryMalloc; it's asked for again next time)
+		data = (int16*)pspTryMalloc(size);
 	if(data == nil){
 		static uint32 lastNoMem;
 		if(now - lastNoMem > 5000){
@@ -1759,7 +1869,7 @@ loadSampleIoLocked(tSample *samples, uint32 nSfx)
 		return;
 	}
 	if(!loadSfxData(samples, nSfx, data)){
-		free(data);
+		sfxFree(data);
 		cs->loading = 0;
 		return;
 	}
@@ -1767,6 +1877,53 @@ loadSampleIoLocked(tSample *samples, uint32 nSfx)
 	__sync_synchronize();
 	cs->data = data;
 	cs->loading = 0;
+}
+
+// The volatile memory goes back to the system (any thread: the power
+// callback before sleep, the game thread before the saved data utility):
+// every effect in it is dropped, and the channels playing one stop.
+void
+pspSfxVolatileDrop(void)
+{
+	if(sampleCache == nil || gSamples == nil){
+		volReset(nil, 0);
+		return;
+	}
+	lockCache();	// (a sample being read into it finishes first)
+	lockMix();
+	volGen++;
+	int stopped = 0, dropped = 0;
+	for(int c = 0; c < NUM_CHANNELS; c++)
+		if(channels[c].data && inVolArena(channels[c].data)){
+			if(channels[c].playing)
+				stopped++;
+			channels[c].playing = false;
+			channels[c].data = nil;
+		}
+	for(int32 i = 0; i < SAMPLEBANK_MAX; i++)
+		if(sampleCache[i].data && inVolArena(sampleCache[i].data)){
+			sampleCache[i].data = nil;
+			cacheUsed -= storedSize(gSamples[i].nSize);
+			dropped++;
+		}
+	volReset(nil, 0);
+	cacheBudget = 0;
+	unlockMix();
+	unlockCache();
+	volDrops++;
+	volDropped += dropped;
+	logf("audio: the volatile memory went back to the system: %d effects dropped, %d sounds stopped\n", dropped, stopped);
+}
+
+// it's there (again): the cache starts empty in it
+void
+pspSfxVolatileRegain(void *base, unsigned int size)
+{
+	lockCache();
+	volReset((uint8*)base, size);
+	if(pspSfxInVolatile)
+		cacheBudget = volBudget();
+	unlockCache();
 }
 
 // Game thread, before a cutscene: drop every cached effect that isn't playing
@@ -1778,6 +1935,8 @@ pspSfxCacheFlush(void)
 {
 	if(sampleCache == nil || gSamples == nil)
 		return 0;
+	if(pspSfxInVolatile)
+		return 0;	// (not on the heap: nothing to gain, the sounds stay)
 	uint32 freed = 0;
 	lockCache();
 	for(int32 i = 0; i < SAMPLEBANK_MAX; i++){
@@ -1797,7 +1956,7 @@ pspSfxCacheFlush(void)
 		}
 		unlockMix();
 		if(old){
-			free(old);
+			sfxFree(old);
 			uint32 size = storedSize(gSamples[i].nSize);
 			cacheUsed -= size;
 			freed += size;
@@ -1815,6 +1974,7 @@ cSampleManager::InitialiseChannel(uint32 nChannel, uint32 nSfx, uint8 nBank)
 		return FALSE;
 	const int16 *data;
 	int32 waitSfx = -1;
+	uint32 gen = volGen;
 	if(nSfx < SAMPLEBANK_MAX){
 		data = getSample(this, m_aSamples, nSfx);
 		// not in the cache but on its way: the channel waits for it
@@ -1834,6 +1994,12 @@ cSampleManager::InitialiseChannel(uint32 nChannel, uint32 nSfx, uint8 nBank)
 		return FALSE;
 	MixChannel *c = &channels[nChannel];
 	lockMix();
+	if(gen != volGen && nSfx < SAMPLEBANK_MAX){
+		// the volatile memory went back to the system just now: the sample
+		// is gone (it's read again when next asked for)
+		unlockMix();
+		return FALSE;
+	}
 	c->playing = false;
 	c->data = data;
 	c->waitSfx = waitSfx;

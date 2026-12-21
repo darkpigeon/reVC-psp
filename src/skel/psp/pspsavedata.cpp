@@ -30,6 +30,21 @@ extern void pspLog(const char *str);
 
 extern void pspLog(const char *str);
 extern const char *pspUserPath(const char *name);	// (psp.cpp: next to EBOOT.PBP, or ms0:/reVC/ from an ISO)
+void pspVolatileLend(const char *why);	// (psp.cpp)
+void pspVolatileTakeBack(const char *why);
+
+// The saved data utility waits for the PSP's volatile memory, which holds
+// the sound effects (psp.cpp): it's lent to the system while the utility
+// runs, and taken back when it's done.
+static int
+utilityStart(SceUtilitySavedataParam *p)
+{
+	pspVolatileLend("the saved data utility");
+	int r = sceUtilitySavedataInitStart(p);
+	if(r < 0)
+		pspVolatileTakeBack("the saved data utility");
+	return r;
+}
 
 #define SAVE_GAMENAME	"REVC00001"
 #define SAVE_FILENAME	"DATA.BIN"
@@ -78,12 +93,13 @@ initParams(SceUtilitySavedataParam *p, int mode, int slot)
 static int
 runUtility(SceUtilitySavedataParam *p)
 {
-	int r = sceUtilitySavedataInitStart(p);
+	int r = utilityStart(p);
 	if(r < 0)
 		return r;
 	bool shutdown = false;
+	int st = 0;
 	for(int i = 0; i < 60*30; i++){	// 30 s timeout
-		int st = sceUtilitySavedataGetStatus();
+		st = sceUtilitySavedataGetStatus();
 		if(st == PSP_UTILITY_DIALOG_VISIBLE)
 			sceUtilitySavedataUpdate(1);
 		else if(st == PSP_UTILITY_DIALOG_QUIT){
@@ -94,10 +110,11 @@ runUtility(SceUtilitySavedataParam *p)
 		}else if(st == PSP_UTILITY_DIALOG_NONE && shutdown)
 			break;
 		else if(st < 0)
-			return st;
+			break;
 		sceDisplayWaitVblankStart();
 	}
-	return p->base.result;
+	pspVolatileTakeBack("the saved data utility");
+	return st < 0 ? st : p->base.result;
 }
 
 static bool
@@ -268,7 +285,7 @@ pspSavedataStoreAsync(int slot)
 	if(saveMem == NULL || asyncState != 0)
 		return false;
 	prepareStore(asyncParam, slot, saveMem, saveMemLen);
-	int r = sceUtilitySavedataInitStart(&asyncParam);
+	int r = utilityStart(&asyncParam);
 	if(r < 0){
 		logf("savedata: autosave start failed %08x%.0d\n", r, 0);
 		pspSaveMemDiscard();
@@ -297,6 +314,7 @@ pspSavedataPump(void)
 		int r = st < 0 ? st : asyncParam.base.result;
 		logf("savedata: autosave into slot %d result %08x\n", asyncSlot+1, r);
 		asyncState = 0;
+		pspVolatileTakeBack("the saved data utility");
 		free(saveMem);
 		saveMem = NULL;
 		return r == 0 ? 1 : -1;
@@ -366,10 +384,11 @@ static bool
 runDialog(void)
 {
 	dlgShutdown = false;
-	if(sceUtilitySavedataInitStart(&dlgParam) < 0)
+	if(utilityStart(&dlgParam) < 0)
 		return false;
 	unsigned int damage = rw::psp::vramTexDialogDamage;
 	rw::psp::utilityDialog(dialogStep);
+	pspVolatileTakeBack("the saved data utility");
 	if(rw::psp::vramTexDialogDamage != damage)
 		pspLog("VRAM: the save / load screen drew over the textures kept in VRAM (fonts, HUD, particles, generic): they may look wrong now\n");
 	return true;

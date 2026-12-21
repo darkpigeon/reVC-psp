@@ -1556,6 +1556,41 @@ CWorld::RemoveEntityInsteadOfProcessingIt(CEntity *ent)
 	}
 }
 
+#ifdef PSP
+// As reVC-psp-DX does: besides people and vehicles that fell under the map,
+// the ones whose position or orientation is no number (or 20 km out) are
+// taken back too: below -100 m they're found by the original test, but a
+// NaN position is below nothing and stayed. Their speeds are checked as
+// well. They're put at the path node nearest to the camera (theirs points
+// nowhere), the way a fallen one is put at the node nearest to it.
+bool PspFiniteBelow(const CVector &v, float limit);	// Physical.cpp
+extern void pspLog(const char *str);
+static bool
+PspNowhere(CPhysical *e)
+{
+	if(!PspFiniteBelow(e->m_vecMoveSpeed, 20000.0f))
+		e->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+	if(!PspFiniteBelow(e->m_vecTurnSpeed, 20000.0f))
+		e->m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
+	return !PspFiniteBelow(e->GetPosition(), 20000.0f) || !PspFiniteBelow(e->GetRight(), 20000.0f) ||
+		!PspFiniteBelow(e->GetForward(), 20000.0f) || !PspFiniteBelow(e->GetUp(), 20000.0f);
+}
+
+static void
+PspLogNowhere(const char *what, CPhysical *e, int created)
+{
+	static int logged;
+	if(logged >= 20)
+		return;
+	logged++;
+	char b[200];
+	snprintf(b, sizeof(b), "nowhere: %s, model %d, created by %d, status %d, at %g %g %g, frame %u: put back near the camera\n",
+		what, e->GetModelIndex(), created, e->GetStatus(), e->GetPosition().x, e->GetPosition().y, e->GetPosition().z,
+		(unsigned)CTimer::GetFrameCounter());
+	pspLog(b);
+}
+#endif
+
 void
 CWorld::RemoveFallenPeds(void)
 {
@@ -1563,10 +1598,30 @@ CWorld::RemoveFallenPeds(void)
 	for(int poolIndex = poolSize - 1; poolIndex >= 0; poolIndex--) {
 		CPed *ped = CPools::GetPedPool()->GetSlot(poolIndex);
 		if(ped) {
+#ifdef PSP
+			// (someone in a vehicle is where the vehicle is: that one's checked)
+			bool nowhere = !ped->bInVehicle && PspNowhere(ped);
+			if(nowhere){
+				PspLogNowhere("ped", ped, ped->CharCreatedBy);
+				ped->m_fRotationCur = ped->m_fRotationDest = 0.0f;
+				ped->SetHeading(0.0f);
+				ped->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+				ped->m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
+			}
+			if(nowhere || ped->GetPosition().z < MAP_Z_LOW_LIMIT) {
+#else
 			if(ped->GetPosition().z < MAP_Z_LOW_LIMIT) {
+#endif
 				if(ped->CharCreatedBy != RANDOM_CHAR || ped->IsPlayer()) {
+#ifdef PSP
+					int closestNode = ThePaths.FindNodeClosestToCoors(nowhere ? TheCamera.GetPosition() : ped->GetPosition(), PATH_PED,
+					                                                  999999.9f, false, false);
+					if(closestNode < 0)
+						closestNode = 0;
+#else
 					int closestNode = ThePaths.FindNodeClosestToCoors(ped->GetPosition(), PATH_PED,
 					                                                  999999.9f, false, false);
+#endif
 					CVector newPos = ThePaths.m_pathNodes[closestNode].GetPosition();
 					newPos.z += 2.0f;
 					ped->Teleport(newPos);
@@ -1586,11 +1641,31 @@ CWorld::RemoveFallenCars(void)
 	for(int poolIndex = poolSize - 1; poolIndex >= 0; poolIndex--) {
 		CVehicle *veh = CPools::GetVehiclePool()->GetSlot(poolIndex);
 		if(veh) {
+#ifdef PSP
+			bool nowhere = PspNowhere(veh);
+			if(nowhere){
+				PspLogNowhere("vehicle", veh, veh->VehicleCreatedBy);
+				veh->SetHeading(0.0f);
+				veh->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+				veh->m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
+			}
+			if(nowhere || veh->GetPosition().z < MAP_Z_LOW_LIMIT) {
+				// (one that's nowhere is never left there: what the original
+				// leaves under the map, a scorched mission vehicle, comes back)
+				if(veh->VehicleCreatedBy == MISSION_VEHICLE && !veh->bRenderScorched || veh == FindPlayerVehicle() ||
+				   (veh->pDriver && veh->pDriver->IsPlayer()) ||
+				   nowhere && veh->VehicleCreatedBy != RANDOM_VEHICLE && veh->VehicleCreatedBy != PARKED_VEHICLE) {
+					int closestNode = ThePaths.FindNodeClosestToCoors(nowhere ? TheCamera.GetPosition() : veh->GetPosition(), PATH_CAR,
+					                                                  999999.9f, false, false);
+					if(closestNode < 0)
+						closestNode = 0;
+#else
 			if(veh->GetPosition().z < MAP_Z_LOW_LIMIT) {
 				if(veh->VehicleCreatedBy == MISSION_VEHICLE && !veh->bRenderScorched || veh == FindPlayerVehicle() ||
 				   (veh->pDriver && veh->pDriver->IsPlayer())) {
 					int closestNode = ThePaths.FindNodeClosestToCoors(veh->GetPosition(), PATH_CAR,
 					                                                  999999.9f, false, false);
+#endif
 					CVector newPos = ThePaths.m_pathNodes[closestNode].GetPosition();
 					newPos.z += 3.0f;
 					veh->Teleport(newPos);
