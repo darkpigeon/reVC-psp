@@ -1097,9 +1097,9 @@ CWaterLevel::RenderWater()
 	// what the camera sees: IsSphereVisible for all of them was most of the
 	// flat water's time. (1.8: the far corners of the widest view)
 	const float pspSeaDist = CDraw::GetFarClipZ()*1.8f + 2.0f*SectorRadius(EXTRAHUGE_SECTOR_SIZE);
-#define PSP_SEA_NEAR(x, y) (Abs((x) - camPos.x) < pspSeaDist && Abs((y) - camPos.y) < pspSeaDist)
+#define PSP_SEA_NEAR(cx, cy) (Abs((cx) - camPos.x) < pspSeaDist && Abs((cy) - camPos.y) < pspSeaDist)
 #else
-#define PSP_SEA_NEAR(x, y) true
+#define PSP_SEA_NEAR(cx, cy) true
 #endif
 	for ( int32 x = 0; x < 26; x++ )
 	{
