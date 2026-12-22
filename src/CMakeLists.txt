@@ -167,7 +167,7 @@ if(PSP)
             -I${ME_SDK}/include -L${ME_SDK}/lib
             "${ME_PRX_SRC}" "${ME_SDK}/lib/prxexports.o"
             -nostartfiles -nostdlib -Wl,-q,-T${ME_SDK}/lib/linkfile.prx -Wl,-zmax-page-size=128
-            -lpspkernel -o revcme.elf
+            -lpspmodinfo -lpspkernel -o revcme.elf
         COMMAND psp-fixup-imports revcme.elf
         COMMAND psp-prxgen revcme.elf "${ME_PRX}"
         DEPENDS "${ME_PRX_SRC}" "${CMAKE_CURRENT_SOURCE_DIR}/skel/psp/pspmeshared.h"
