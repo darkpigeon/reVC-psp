@@ -52,6 +52,7 @@ struct CAnimBlendPlayer {
 
 	// Fast 512-entry linearly-interpolated sin/cos LUT for uint16 [0, 2*PI) angles
 	static CQuaternion FromSphericalFixed(uint16 y, uint16 p, uint16 r);
+	static const float *SinTable(void);	// its table (pspposejob.h)
 
 	template <typename T>
 	inline T read(void) {

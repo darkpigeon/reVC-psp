@@ -11,6 +11,8 @@
 #include "sfxadpcm.h"
 #define SKINJOB_RUN
 #include "../../vendor/librw/src/psp/pspskinjob.h"
+#define POSEJOB_RUN
+#include "../animation/pspposejob.h"
 
 static int32_t
 peekAdpcm(const uint8_t *data, uint32_t pos)
@@ -154,13 +156,26 @@ writebackRange(void *p, uint32_t size)
 }
 
 // (only ever on the Media Engine: these instructions are the kernel's)
-static void
-skinJobRun(SkinJob *job)
+// the FPU, in case Sony's program has it off here
+static inline uint32_t
+fpuOn(void)
 {
-	// the FPU, in case Sony's program has it off here
 	uint32_t status;
 	__asm__ volatile("mfc0 %0, $12\n sync" : "=r"(status));
 	__asm__ volatile("mtc0 %0, $12\n sync\n nop\n nop\n nop" : : "r"(status | 0x20000000));
+	return status;
+}
+
+static inline void
+fpuBack(uint32_t status)
+{
+	__asm__ volatile("mtc0 %0, $12\n sync" : : "r"(status));
+}
+
+static void
+skinJobRun(SkinJob *job)
+{
+	uint32_t status = fpuOn();
 	SkinJob *live = skinJobLive(job);
 	uint32_t at = 0;
 	for(uint32_t i = 0; i < job->numChars && !live->cancel; i++){
@@ -174,7 +189,30 @@ skinJobRun(SkinJob *job)
 		at += n;
 	}
 	flushDcache();
-	__asm__ volatile("mtc0 %0, $12\n sync" : : "r"(status));
+	fpuBack(status);
+}
+
+// (on whichever CPU calls it: the check in skel/psp/pspposes.cpp)
+extern "C" void
+mePoseChar(const float *lut, const PoseChar *c, PoseBone *out)
+{
+	poseChar(lut, c, out);
+}
+
+static void
+poseJobRun(PoseJob *job)
+{
+	uint32_t status = fpuOn();
+	PoseJob *live = poseJobLive(job);
+	uint32_t n = job->numChars;
+	for(uint32_t i = 0; i < n && i < POSEJOB_MAX && !live->cancel; i++){
+		PoseBone *out = job->out + i*POSEJOB_MAXBONES;
+		mePoseChar(job->sinTable, &job->chars[i], out);
+		writebackRange(out, POSEJOB_MAXBONES*sizeof(PoseBone));
+		live->finished = i + 1;
+	}
+	flushDcache();
+	fpuBack(status);
 }
 
 extern "C" __attribute__((used, noinline)) void
@@ -185,6 +223,10 @@ meMixBody(int index, MeMixJob *job)
 	flushDcache();
 	if(job->kind == SKINJOB_KIND){	// (me_bones; the first word of both)
 		skinJobRun((SkinJob*)job);
+		return;
+	}
+	if(job->kind == POSEJOB_KIND){	// (me_poses)
+		poseJobRun((PoseJob*)job);
 		return;
 	}
 	meMixRun(job);

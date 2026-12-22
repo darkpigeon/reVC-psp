@@ -12,7 +12,8 @@ struct AnimBlendFrameData
 		VELOCITY_EXTRACTION = 8,
 		VELOCITY_EXTRACTION_3D = 0x10,
 		UPDATE_KEYFRAMES = 0x20,
-		COMPRESSED = 0x40
+		COMPRESSED = 0x40,
+		POSED_ELSEWHERE = 0x80	// (first frame) the last pose was the PSP's second CPU's, made for currentTime + timeStep
 	};
 
 	uint8 flag;

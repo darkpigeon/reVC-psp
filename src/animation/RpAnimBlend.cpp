@@ -437,7 +437,10 @@ RpAnimBlendNodeUpdateKeyframes(AnimBlendFrameData *frames, AnimBlendFrameUpdateD
 			if((frames[i].flag & AnimBlendFrameData::VELOCITY_EXTRACTION) == 0 ||
 			   gpAnimBlendClump->velocity2d == nil){
 				if((*node)[i].sequence)
-					(*node)[i].FindKeyFrame(a->currentTime - a->timeStep);
+					// (after the second CPU's poses, which were made for
+					// the time this frame's Update() is about to reach)
+					(*node)[i].FindKeyFrame(frames[0].flag & AnimBlendFrameData::POSED_ELSEWHERE ?
+						a->currentTime : a->currentTime - a->timeStep);
 			}
 	}
 }
@@ -460,8 +463,10 @@ PspFromAnimBlock(CAnimBlendHierarchy *hier, const char *block)
 // TODO:
 // CAnimBlendClumpData::LoadFramesIntoSPR
 // CAnimBlendClumpData::ForAllFramesInSPR
+// elsewhere (PSP, me_poses): 1 the pose may be made on the second CPU, 2 it's
+// skipped this frame but was made there; set to 0 when it's done here
 void
-RpAnimBlendClumpUpdateAnimations(RpClump *clump, float timeDelta, bool doRender, bool advanceOnly)
+RpAnimBlendClumpUpdateAnimations(RpClump *clump, float timeDelta, bool doRender, bool advanceOnly, int *elsewhere)
 {
 	int i;
 	CAnimBlendAssociation *assoc;
@@ -471,9 +476,14 @@ RpAnimBlendClumpUpdateAnimations(RpClump *clump, float timeDelta, bool doRender,
 	CAnimBlendLink *link, *next;
 	CAnimBlendClumpData *clumpData = *RPANIMBLENDCLUMPDATA(clump);
 	gpAnimBlendClump = clumpData;
+#ifdef PSP
+	CAnimBlendAssociation *posed[11];
+#endif
 
-	if(clumpData->link.next == nil)
+	if(clumpData->link.next == nil){
+		if(elsewhere) *elsewhere = 0;
 		return;
+	}
 
 	// Update blend and get node array
 	i = 0;
@@ -486,8 +496,12 @@ RpAnimBlendClumpUpdateAnimations(RpClump *clump, float timeDelta, bool doRender,
 #ifndef ANIM_DELTA_COMPRESSION
 				CAnimManager::UncompressAnimation(assoc->hierarchy);
 #endif
-				if(i < 11)
+				if(i < 11){
+#ifdef PSP
+					posed[i] = assoc;
+#endif
 					updateData.nodes[i++] = assoc->GetNode(0);
+				}
 				if(assoc->flags & ASSOC_MOVEMENT){
 					totalLength += assoc->hierarchy->totalLength/assoc->speed * assoc->blendAmount;
 					totalBlend += assoc->blendAmount;
@@ -537,6 +551,20 @@ RpAnimBlendClumpUpdateAnimations(RpClump *clump, float timeDelta, bool doRender,
 			clumpData->ForAllFrames(FrameUpdateCallBackNonSkinnedCompressed, &updateData);
 	}else
 #endif
+#if defined(PSP) && !defined(N3DS)
+	// On the second CPU (skel/psp/pspposes.cpp): as off screen, only the
+	// root is moved on here, for the character's walking. The first pose
+	// after being off screen is made here, a late one would show an old one.
+	extern bool pspPoseAdd(CAnimBlendClumpData *clump, CAnimBlendAssociation **anims, int numAnims, int anyPartial);
+	if(elsewhere && *elsewhere && !(doRender && IsClumpSkinned(clump) &&
+	   (clumpData->frames[0].flag & (AnimBlendFrameData::UPDATE_KEYFRAMES | AnimBlendFrameData::POSED_ELSEWHERE)) != AnimBlendFrameData::UPDATE_KEYFRAMES &&
+	   (*elsewhere == 2 || pspPoseAdd(clumpData, posed, i, updateData.foobar))))
+		*elsewhere = 0;
+	if(elsewhere && *elsewhere){
+		FrameUpdateCallBackOffscreen(&clumpData->frames[0], &updateData);
+		clumpData->frames[0].flag |= AnimBlendFrameData::UPDATE_KEYFRAMES | AnimBlendFrameData::POSED_ELSEWHERE;
+	}else
+#endif
 	// a skipped pose right after off-screen frames is posed anyway: the key
 	// frames need the seek either way and the old pose is out of date
 	if(doRender && advanceOnly && IsClumpSkinned(clump) &&
@@ -549,10 +577,11 @@ RpAnimBlendClumpUpdateAnimations(RpClump *clump, float timeDelta, bool doRender,
 			clumpData->ForAllFrames(FrameUpdateCallBackSkinned, &updateData);
 		else
 			clumpData->ForAllFrames(FrameUpdateCallBackNonSkinned, &updateData);
-		clumpData->frames[0].flag &= ~AnimBlendFrameData::UPDATE_KEYFRAMES;
+		clumpData->frames[0].flag &= ~(AnimBlendFrameData::UPDATE_KEYFRAMES | AnimBlendFrameData::POSED_ELSEWHERE);
 	}else{
 		clumpData->ForAllFrames(FrameUpdateCallBackOffscreen, &updateData);
 		clumpData->frames[0].flag |= AnimBlendFrameData::UPDATE_KEYFRAMES;
+		clumpData->frames[0].flag &= ~AnimBlendFrameData::POSED_ELSEWHERE;
 	}
 
 	for(link = clumpData->link.next; link; link = link->next){

@@ -4858,6 +4858,13 @@ CPed::PreRender(void)
 		PspPedDraws &pd = pspPedDraws;
 		int slot = CPools::GetPedPool()->GetJustIndex(this);
 		uint32 f = CTimer::GetFrameCounter();
+#ifndef N3DS
+		extern bool pspPoseApply(CPed *ped);
+		if(pspPoseApply(this)){	// (me_poses: this frame's pose, made on the second CPU)
+			pd.posedFrame[slot] = f;
+			pd.skippedFrame[slot] = f - 1;
+		}
+#endif
 		float mat[12] = { GetRight().x, GetRight().y, GetRight().z,
 			GetForward().x, GetForward().y, GetForward().z,
 			GetUp().x, GetUp().y, GetUp().z,

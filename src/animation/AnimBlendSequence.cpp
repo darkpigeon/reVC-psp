@@ -22,6 +22,14 @@ InitAnimSinLut(void)
 	gAnimSinLutReady = true;
 }
 
+const float*
+CAnimBlendPlayer::SinTable(void)
+{
+	if(!gAnimSinLutReady)
+		InitAnimSinLut();
+	return gAnimSinLut;
+}
+
 CQuaternion
 CAnimBlendPlayer::FromSphericalFixed(uint16 y, uint16 p, uint16 r)
 {

@@ -7,7 +7,7 @@
 int pspMeStart(void *entry);
 // Runs the function there with param and waits (the calling thread sleeps).
 // The memory it reads must be written back from the cache before.
-// slot: the kind of job, 0 sound, 1 bones.
+// slot: the kind of job, 0 sound, 1 bones, 2 poses.
 int pspMeRun(void *param, int slot);
 unsigned int pspMeCoreWord(void);	// for the log
 unsigned int pspMeLastUs(void);	// the last job, from asking for it to seeing it done
@@ -24,3 +24,4 @@ void pspBonesStart(void);
 void pspBonesSubmit(void);
 void pspBonesEnd(void);
 void pspBonesLog(char *line, int size);	// for the "PROF" lines, "" when it's off
+void pspPosesStart(void);	// characters' poses (me_poses, pspposes.cpp)

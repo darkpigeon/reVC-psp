@@ -1968,6 +1968,13 @@ CWorld::Process(void)
 		pspPedDraws.animFrames++;
 		if(pspCrowd)
 			pspPedDraws.crowdFrames++;
+#ifndef N3DS
+		extern bool pspPosesBegin(void);
+		extern void pspPosesSubmit(void);
+		bool pspPoses = pspPosesBegin();	// poses on the second CPU (me_poses)
+#else
+		const bool pspPoses = false;
+#endif
 #endif
 		for(CPtrNode *node = ms_listMovingEntityPtrs.first; node; node = node->next) {
 			CEntity *movingEnt = (CEntity *)node->item;
@@ -1980,6 +1987,8 @@ CWorld::Process(void)
 						movingEnt->bOffscreen = !movingEnt->GetIsOnScreen();
 #ifdef PSP
 					bool pose = !movingEnt->bOffscreen, skip = false;
+					int elsewhere = 0;
+					uint32 pspPrevPosed = 0;
 					if(pose && movingEnt->IsPed() && movingEnt != pspPlayer){
 						CPed *ped = (CPed*)movingEnt;
 						pspPedDraws.animated++;
@@ -1987,6 +1996,8 @@ CWorld::Process(void)
 						// pose every frame, it needs a fresh pose under it
 						if(!ped->bIsLooking && !ped->bIsRestoringLook && !ped->bIsAimingGun &&
 						   !ped->bIsRestoringGun && !ped->bIsPointingGunAt){
+							if(pspPoses && !ped->bInVehicle)
+								elsewhere = 1;
 							float d2 = (movingEnt->GetPosition() - pspCam).MagnitudeSqr();
 							if(d2 >= pspNear2){
 								// spread over the frames, not everyone posed on the same one
@@ -1999,12 +2010,15 @@ CWorld::Process(void)
 									skip = (k & 1) != 0;
 							}
 						}
+						if(elsewhere && skip)
+							elsewhere = 2;
 						int slot = CPools::GetPedPool()->GetJustIndex(ped);
 						if(skip){
 							pspPedDraws.skipped++;
 							pspPedDraws.skippedFrame[slot] = pspFrame;
 						}else{
 							pspPedDraws.posed++;
+							pspPrevPosed = pspPedDraws.posedFrame[slot];
 							pspPedDraws.posedFrame[slot] = pspFrame;
 						}
 					}
@@ -2012,7 +2026,14 @@ CWorld::Process(void)
 						// off screen: the next pose is a full one (key frames
 						// looked up again), its skeleton is rebuilt then
 						pspPedDraws.posedFrame[CPools::GetPedPool()->GetJustIndex((CPed*)movingEnt)] = pspFrame;
-					RpAnimBlendClumpUpdateAnimations(movingEnt->GetClump(), CTimer::GetTimeStepInSeconds(), pose, skip);
+					RpAnimBlendClumpUpdateAnimations(movingEnt->GetClump(), CTimer::GetTimeStepInSeconds(), pose, skip, &elsewhere);
+					if(elsewhere == 1){
+						// no new pose here: a skipped one, until
+						// CPed::PreRender gets the second CPU's
+						int slot = CPools::GetPedPool()->GetJustIndex((CPed*)movingEnt);
+						pspPedDraws.posedFrame[slot] = pspPrevPosed;
+						pspPedDraws.skippedFrame[slot] = pspFrame;
+					}
 #else
 					RpAnimBlendClumpUpdateAnimations(movingEnt->GetClump(), CTimer::GetTimeStepInSeconds(), !movingEnt->bOffscreen);
 #endif
@@ -2020,6 +2041,10 @@ CWorld::Process(void)
 			}
 		}
 #ifdef PSP
+#ifndef N3DS
+		if(pspPoses)
+			pspPosesSubmit();
+#endif
 		unsigned int pspTa = pspTimeUs();
 		pspProf[31] += pspTa - pspT0;	// animations
 #endif

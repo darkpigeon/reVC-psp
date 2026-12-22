@@ -39,7 +39,7 @@ CAnimBlendAssociation *RpAnimBlendClumpGetFirstAssociation(RpClump *clump);
 void RpAnimBlendNodeUpdateKeyframes(AnimBlendFrameData *frames, AnimBlendFrameUpdateData *updateData, int32 numNodes);
 // advanceOnly (skinned clumps): the animation moves on but the skeleton keeps
 // last frame's pose (a skipped pose that costs no key frame seek later)
-void RpAnimBlendClumpUpdateAnimations(RpClump* clump, float timeDelta, bool doRender = true, bool advanceOnly = false);
+void RpAnimBlendClumpUpdateAnimations(RpClump* clump, float timeDelta, bool doRender = true, bool advanceOnly = false, int *elsewhere = nil);
 
 
 extern CAnimBlendClumpData *gpAnimBlendClump;
