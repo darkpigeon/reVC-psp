@@ -114,14 +114,15 @@ PspShoulderAimPed(CPlayerPed *ped)
 // CTaskSimplePlayerOnFoot::ProcessPlayerWeapon in Almamu's sa_modern): with
 // fists or a melee weapon, holding R picks the character nearest to where
 // Tommy faces (or where the stick points) and marks them. While R is held:
-// Tommy turns to them when the stick is let go, punches and swings go to
-// them first (PedFight.cpp, ChooseAttackPlayer), and d-pad left / right
-// move the lock to the next character to that side, as with guns (the
-// game's L2 / R2: weapons don't change meanwhile). Let go of R, or the target gets too far
-// away, out of sight, into a car or dies, and the lock is dropped. It
+// the camera keeps them in view as with a gun (MODE_SYPHON; Camera.cpp asks
+// PspCameraLockTarget), Tommy turns to them as an attack starts (and only
+// then: he walks where the stick points), punches and swings go to them
+// first (PedFight.cpp, ChooseAttackPlayer), and d-pad left / right move the
+// lock to the next character to that side, as with guns (the game's L2 /
+// R2: weapons don't change meanwhile). Let go of R, or the target gets too
+// far away, out of sight, into a car or dies, and the lock is dropped. It
 // doesn't use m_pPointGunAt (the gun lock-on): people don't react as to a
-// gun, and the camera stays as it is. melee_lock=0 in psp_settings.txt
-// turns it off.
+// gun. melee_lock=0 in psp_settings.txt turns it off.
 int pspMeleeLock = 1;
 static CEntity *pspMeleeTarget;
 #define PSP_MELEE_LOCK_RANGE 10.0f	// picked within this (m)
@@ -134,18 +135,24 @@ PspSetMeleeTarget(CPlayerPed *player, CEntity *target)
 	if (pspMeleeTarget == target)
 		return;
 	if (pspMeleeTarget) {
-		if (player->m_pLookTarget == pspMeleeTarget)
-			player->ClearLookFlag();
 		pspMeleeTarget->CleanUpOldReference(&pspMeleeTarget);
 		CWeaponEffects::ClearCrossHair();
+		if (target == nil && player->m_pPointGunAt == nil && TheCamera.PlayerWeaponMode.Mode == CCam::MODE_SYPHON)
+			TheCamera.ClearPlayerWeaponMode();	// the camera back behind Tommy
 	}
 	pspMeleeTarget = target;
-	if (target) {
+	if (target)
 		target->RegisterReference(&pspMeleeTarget);
-		player->m_lookTimer = 0;
-		player->SetLookFlag(target, true);
-		player->SetLookTimer(INT32_MAX);
-	}
+}
+
+// the lock-on target the camera keeps in view: the gun's, else the melee one
+CEntity *
+PspCameraLockTarget(void)
+{
+	CPlayerPed *player = FindPlayerPed();
+	if (player == nil)
+		return nil;
+	return player->m_pPointGunAt ? player->m_pPointGunAt : pspMeleeTarget;
 }
 
 // the heading (as m_fRotationCur) from a point to an entity
@@ -267,15 +274,14 @@ PspUpdateMeleeLock(CPlayerPed *player, CPad *pad)
 	// gun lock-on; cleared in ProcessControl)
 	CPlayerPed::bDontAllowWeaponChange = true;
 
-	float heading = PspHeadingTo(pspMeleeTarget, player->GetPosition());
-	bool stickIdle = Abs(pad->GetPedWalkLeftRight()) < 20 && Abs(pad->GetPedWalkUpDown()) < 20;
-	if (stickIdle)
-		player->m_fRotationDest = heading;	// (turned at the usual rate)
-	if (pad->WeaponJustDown() && (pspMeleeTarget->GetPosition() - player->GetPosition()).Magnitude2D() < 3.0f &&
-	    player->GetPedState() != PED_FIGHT) {
-		// a swing (bat, chainsaw...) goes where the target is
-		player->m_fRotationCur = player->m_fRotationDest = heading;
-	}
+	// an attack starts toward the target (punches in reach turn to it again
+	// in ChooseAttackPlayer; swings of a bat, chainsaw... go this way)
+	if (pad->WeaponJustDown())
+		player->m_fRotationCur = player->m_fRotationDest = PspHeadingTo(pspMeleeTarget, player->GetPosition());
+
+	// the camera keeps both in view, as for a gun's target
+	TheCamera.SetNewPlayerWeaponMode(CCam::MODE_SYPHON, 0, 0);
+	TheCamera.UpdateAimingCoors(pspMeleeTarget->GetPosition());
 
 	CVector markPos;
 	((CPed*)pspMeleeTarget)->m_pedIK.GetComponentPosition(markPos, PED_MID);

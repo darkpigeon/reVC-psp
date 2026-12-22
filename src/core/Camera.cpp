@@ -1314,9 +1314,16 @@ CCamera::CamControl(void)
 
 					if(PedZoomIndicator == CAM_ZOOM_1)
 						deadPedDist = 2.25f;
-					if(FindPlayerPed()->m_pPointGunAt){
+#ifdef PSP
+					// also the melee lock-on's target (PlayerPed.cpp)
+					extern CEntity *PspCameraLockTarget(void);
+					CEntity *lockTarget = PspCameraLockTarget();
+#else
+					CEntity *lockTarget = FindPlayerPed()->m_pPointGunAt;
+#endif
+					if(lockTarget){
 						// BUG: this need not be a ped!
-						if(((CPed*)FindPlayerPed()->m_pPointGunAt)->DyingOrDead()){
+						if(lockTarget->IsPed() && ((CPed*)lockTarget)->DyingOrDead()){
 							targetDead = true;
 							pedDist = deadPedDist;
 						}else

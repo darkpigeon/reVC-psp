@@ -2161,8 +2161,14 @@ CCam::Process_TopDownPed(const CVector &CameraTarget, float TargetOrientation, f
 		HeightTarget = 0.0f;
 
 	// Zoom out if locked on target is far away
-	if(FindPlayerPed()->m_pPointGunAt){
-		Dist = (FindPlayerPed()->m_pPointGunAt->GetPosition() - CameraTarget).Magnitude2D();
+#ifdef PSP
+	extern CEntity *PspCameraLockTarget(void);
+	CEntity *lockTarget = PspCameraLockTarget();	// (also the melee lock-on's)
+#else
+	CEntity *lockTarget = FindPlayerPed()->m_pPointGunAt;
+#endif
+	if(lockTarget){
+		Dist = (lockTarget->GetPosition() - CameraTarget).Magnitude2D();
 		if(Dist > 6.0f)
 			HeightTarget = Max(HeightTarget, Dist/22.0f*37.0f);
 	}
