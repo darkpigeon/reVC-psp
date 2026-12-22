@@ -109,6 +109,182 @@ PspShoulderAimPed(CPlayerPed *ped)
 	if (ped->GetPedState() != PED_ATTACK && ped->GetPedState() != PED_AIM_GUN)
 		ped->SetPointGunAt(nil);
 }
+
+// Melee lock-on, as in GTA SA (CPlayerPed::FindWeaponLockOnTarget and
+// CTaskSimplePlayerOnFoot::ProcessPlayerWeapon in Almamu's sa_modern): with
+// fists or a melee weapon, holding R picks the character nearest to where
+// Tommy faces (or where the stick points) and marks them. While R is held:
+// Tommy turns to them when the stick is let go, punches and swings go to
+// them first (PedFight.cpp, ChooseAttackPlayer), and L moves the lock to
+// the next character to the right. Let go of R, or the target gets too far
+// away, out of sight, into a car or dies, and the lock is dropped. It
+// doesn't use m_pPointGunAt (the gun lock-on): people don't react as to a
+// gun, and the camera stays as it is. melee_lock=0 in psp_settings.txt
+// turns it off.
+int pspMeleeLock = 1;
+static CEntity *pspMeleeTarget;
+#define PSP_MELEE_LOCK_RANGE 10.0f	// picked within this (m)
+#define PSP_MELEE_LOCK_KEEP 14.0f	// dropped past this
+#define PSP_MELEE_LOCK_CONE DEGTORAD(75.0f)	// either side of the facing or stick direction
+
+static void
+PspSetMeleeTarget(CPlayerPed *player, CEntity *target)
+{
+	if (pspMeleeTarget == target)
+		return;
+	if (pspMeleeTarget) {
+		if (player->m_pLookTarget == pspMeleeTarget)
+			player->ClearLookFlag();
+		pspMeleeTarget->CleanUpOldReference(&pspMeleeTarget);
+		CWeaponEffects::ClearCrossHair();
+	}
+	pspMeleeTarget = target;
+	if (target) {
+		target->RegisterReference(&pspMeleeTarget);
+		player->m_lookTimer = 0;
+		player->SetLookFlag(target, true);
+		player->SetLookTimer(INT32_MAX);
+	}
+}
+
+// the heading (as m_fRotationCur) from a point to an entity
+static float
+PspHeadingTo(CEntity *e, const CVector &from)
+{
+	return CGeneral::GetRadianAngleBetweenPoints(e->GetPosition().x, e->GetPosition().y, from.x, from.y);
+}
+
+static bool
+PspMeleeCanTarget(CPlayerPed *player, CPed *ped, float range)
+{
+	if (ped == nil || ped == player || ped->DyingOrDead() || ped->bInVehicle || ped->m_attachedTo ||
+	    ped->m_leader == player || ped->bNeverEverTargetThisPed)
+		return false;
+	CVector dist = ped->GetPosition() - player->GetPosition();
+	if (dist.Magnitude2D() > range || Abs(dist.z) > 3.0f)
+		return false;
+	return CWorld::GetIsLineOfSightClear(player->GetPosition() + CVector(0.0f, 0.0f, 0.7f),
+		ped->GetPosition() + CVector(0.0f, 0.0f, 0.7f), true, false, false, false, false, true);
+}
+
+// The best character to lock onto: near, and near the direction Tommy faces
+// (or the stick points), as SA scores them (EvaluateTarget); characters who
+// matter (attacking Tommy, mission ones) first
+static CPed *
+PspFindMeleeTarget(CPlayerPed *player, CPad *pad)
+{
+	float reference = player->m_fRotationCur;
+	float lr = pad->GetPedWalkLeftRight(), ud = pad->GetPedWalkUpDown();
+	if (Abs(lr) > 60.0f || Abs(ud) > 60.0f)
+		reference = CGeneral::GetRadianAngleBetweenPoints(0.0f, 0.0f, -lr, ud) - TheCamera.Orientation;
+
+	CPed *best = nil;
+	float bestScore = -10000.0f;
+	for (int i = CPools::GetPedPool()->GetSize() - 1; i >= 0; i--) {
+		CPed *ped = CPools::GetPedPool()->GetSlot(i);
+		if (!PspMeleeCanTarget(player, ped, PSP_MELEE_LOCK_RANGE))
+			continue;
+		float turn = Abs(CGeneral::LimitRadianAngle(PspHeadingTo(ped, player->GetPosition()) - reference));
+		if (turn > PSP_MELEE_LOCK_CONE)
+			continue;
+		float score = -(ped->GetPosition() - player->GetPosition()).Magnitude2D() - 5.0f * turn;
+		if (player->IsThisPedAnAimingPriority(ped))
+			score += 30.0f;
+		if (score > bestScore) {
+			bestScore = score;
+			best = ped;
+		}
+	}
+	return best;
+}
+
+// The next character to the right of the current target, as seen from the
+// camera (round to the leftmost when there's none further right)
+static CPed *
+PspNextMeleeTarget(CPlayerPed *player, CEntity *current)
+{
+	CVector cam = TheCamera.GetPosition();
+	float reference = PspHeadingTo(current, cam);
+	CPed *best = nil;
+	float bestTurn = 100.0f;
+	for (int i = CPools::GetPedPool()->GetSize() - 1; i >= 0; i--) {
+		CPed *ped = CPools::GetPedPool()->GetSlot(i);
+		if (ped == current || !PspMeleeCanTarget(player, ped, PSP_MELEE_LOCK_RANGE))
+			continue;
+		// headings grow to the left: to the right is a smaller one
+		float turn = CGeneral::LimitRadianAngle(reference - PspHeadingTo(ped, cam));
+		if (turn <= 0.0f)
+			turn += TWOPI;
+		if (turn < bestTurn) {
+			bestTurn = turn;
+			best = ped;
+		}
+	}
+	return best;
+}
+
+static bool
+PspMeleeLockState(PedState state)
+{
+	return state == PED_NONE || state == PED_IDLE || state == PED_ATTACK || state == PED_FIGHT ||
+		state == PED_FLEE_POS || state == PED_FLEE_ENTITY;
+}
+
+// every frame, before the player's controls
+static void
+PspUpdateMeleeLock(CPlayerPed *player, CPad *pad)
+{
+	CWeaponInfo *info = CWeaponInfo::GetWeaponInfo(player->GetWeapon()->m_eWeaponType);
+	bool active = pspMeleeLock && pad && player == FindPlayerPed() && pad->GetTarget() &&
+		info->m_eWeaponFire == WEAPON_FIRE_MELEE && player->m_nSelectedWepSlot == player->m_currentWeapon &&
+		!player->bInVehicle && !player->m_attachedTo && PspMeleeLockState(player->GetPedState()) &&
+		!TheCamera.Using1stPersonWeaponMode() && !TheCamera.m_WideScreenOn && !pspShoulderAim;
+	if (!active) {
+		PspSetMeleeTarget(player, nil);
+		return;
+	}
+
+	if (pspMeleeTarget) {
+		CPed *target = (CPed*)pspMeleeTarget;
+		if (target->DyingOrDead()) {
+			// gone down: on to the next one about, if any
+			PspSetMeleeTarget(player, PspNextMeleeTarget(player, target));
+		} else if (!PspMeleeCanTarget(player, target, PSP_MELEE_LOCK_KEEP))
+			PspSetMeleeTarget(player, nil);
+		else if (pad->ShiftTargetRightJustDown() || pad->ShiftTargetLeftJustDown()) {
+			CPed *next = PspNextMeleeTarget(player, target);
+			if (next)
+				PspSetMeleeTarget(player, next);
+		}
+	} else if (pad->TargetJustDown())
+		PspSetMeleeTarget(player, PspFindMeleeTarget(player, pad));
+
+	if (pspMeleeTarget == nil)
+		return;
+
+	float heading = PspHeadingTo(pspMeleeTarget, player->GetPosition());
+	bool stickIdle = Abs(pad->GetPedWalkLeftRight()) < 20 && Abs(pad->GetPedWalkUpDown()) < 20;
+	if (stickIdle)
+		player->m_fRotationDest = heading;	// (turned at the usual rate)
+	if (pad->WeaponJustDown() && (pspMeleeTarget->GetPosition() - player->GetPosition()).Magnitude2D() < 3.0f &&
+	    player->GetPedState() != PED_FIGHT) {
+		// a swing (bat, chainsaw...) goes where the target is
+		player->m_fRotationCur = player->m_fRotationDest = heading;
+	}
+
+	CVector markPos;
+	((CPed*)pspMeleeTarget)->m_pedIK.GetComponentPosition(markPos, PED_MID);
+	CWeaponEffects::MarkTarget(markPos, 64, 0, 0, 255, 0.8f);
+}
+
+// the target of the melee lock-on, for ChooseAttackPlayer (nil without one)
+CPed *
+PspMeleeLockTarget(CPed *attacker)
+{
+	if (attacker != FindPlayerPed() || pspMeleeTarget == nil || !pspMeleeTarget->IsPed())
+		return nil;
+	return (CPed*)pspMeleeTarget;
+}
 #endif
 
 const uint32 CPlayerPed::nSaveStructSize =
@@ -1828,6 +2004,9 @@ CPlayerPed::ProcessControl(void)
 	else if (m_nMoveState == PEDMOVE_RUN)
 		RestoreSprintEnergy(0.3f);
 
+#ifdef PSP
+	PspUpdateMeleeLock(this, padUsed);
+#endif
 	if (m_nPedState == PED_DEAD) {
 		ClearWeaponTarget();
 		return;

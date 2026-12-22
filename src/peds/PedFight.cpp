@@ -1726,8 +1726,23 @@ CPed::ChooseAttackPlayer(uint8 buttonPressure, bool fightWithWeapon)
 
 	float groundAttackDeadAngle, groundAttackAliveAngle, walkAngle, victimAngle, distToVictim;
 
+#ifdef PSP
+	// With the melee lock-on (PlayerPed.cpp) and the target in reach, the
+	// target is the one hit, whichever way Tommy faces; the others are left
+	// alone (those on the ground too, unless it's the target)
+	extern CPed *PspMeleeLockTarget(CPed *attacker);
+	CPed *lockPed = PspMeleeLockTarget(this);
+	if (lockPed && (lockPed->GetPosition() - GetPosition()).Magnitude() >= maxAttackDist)
+		lockPed = nil;
+#else
+	const CPed *lockPed = nil;
+#endif
+
 	for (int i = 0; i < m_numNearPeds; ++i) {
 		CPed *nearPed = m_nearPeds[i];
+		if (lockPed && nearPed != lockPed)
+			continue;
+		bool locked = nearPed == lockPed;
 		CVector distVec(nearPed->GetPosition() - GetPosition());
 		float dist = distVec.Magnitude();
 		if (dist < maxAttackDist) {
@@ -1738,9 +1753,9 @@ CPed::ChooseAttackPlayer(uint8 buttonPressure, bool fightWithWeapon)
 				neededTurn = TWOPI - neededTurn;
 
 			if (!nearPed->OnGroundOrGettingUp() && nearPed->m_nWaitState != WAITSTATE_SUN_BATHE_IDLE) {
-				if (!willWalkUp || neededTurn <= DEGTORAD(45.0f)) {
+				if (!willWalkUp || neededTurn <= DEGTORAD(45.0f) || locked) {
 
-					if (neededTurn <= DEGTORAD(30.0f) || nearPed->m_pedInObjective == this
+					if (neededTurn <= DEGTORAD(30.0f) || locked || nearPed->m_pedInObjective == this
 						&& (nearPed->m_objective == OBJECTIVE_KILL_CHAR_ON_FOOT || nearPed->m_objective == OBJECTIVE_KILL_CHAR_ANY_MEANS)) {
 
 						if (dist < weaponAttackDist) {
@@ -1753,14 +1768,14 @@ CPed::ChooseAttackPlayer(uint8 buttonPressure, bool fightWithWeapon)
 							++numPedsWeCanReach;
 							
 						} else {
-							if (neededTurn < DEGTORAD(30.0f)) {
+							if (neededTurn < DEGTORAD(30.0f) || locked) {
 								walkUpTo = nearPed;
 								walkAngle = nearPedAngle;
 							}
 						}
 					}
 				}
-			} else if (CGame::nastyGame && dist < 1.2f && neededTurn < DEGTORAD(55.0f)) {
+			} else if (CGame::nastyGame && dist < 1.2f && (neededTurn < DEGTORAD(55.0f) || locked)) {
 				if (!nearPed->DyingOrDead() || groundAttackDeadPed) {
 					if (!nearPed->IsPedHeadAbovePos(-0.3f)) {
 						groundAttackAlivePed = nearPed;
@@ -1772,7 +1787,7 @@ CPed::ChooseAttackPlayer(uint8 buttonPressure, bool fightWithWeapon)
 				}
 				++numPedsWeCanReach;
 
-			} else if (dist > 1.4f && dist < maxAttackDist && neededTurn < DEGTORAD(30.0f)) {
+			} else if (dist > 1.4f && dist < maxAttackDist && (neededTurn < DEGTORAD(30.0f) || locked)) {
 				if (!walkUpTo) {
 					walkUpTo = nearPed;
 					walkAngle = nearPedAngle;
