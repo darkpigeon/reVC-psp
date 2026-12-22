@@ -90,9 +90,10 @@ pspMeStart(void *entry)
 }
 
 static int
-request(int op, void *param)
+request(int op, void *param, int slot)
 {
 	SH->op = op;
+	SH->slot = slot;
 	SH->param = (unsigned int)(uintptr)param;
 	SH->result = 0;
 	__asm__ volatile("sync");
@@ -104,7 +105,7 @@ request(int op, void *param)
 }
 
 int
-pspMeRun(void *param)
+pspMeRun(void *param, int slot)
 {
 	int r = PSPME_OK;
 	// no sleep mode in the middle of a job
@@ -113,14 +114,14 @@ pspMeRun(void *param)
 	if(n != resumeCount){
 		// woken from sleep mode
 		resumeCount = n;
-		r = request(PSPME_OP_SETUP, nil);
+		r = request(PSPME_OP_SETUP, nil, 0);
 		pspMeRestarts++;
 		char b[80];
 		snprintf(b, sizeof(b), "second CPU: started again after sleep mode (%d)\n", r);
 		pspLog(b);
 	}
 	if(r == PSPME_OK)
-		r = request(PSPME_OP_RUN, param);
+		r = request(PSPME_OP_RUN, param, slot);
 	scePowerUnlock(0);
 	return r;
 }

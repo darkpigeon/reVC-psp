@@ -36,6 +36,7 @@ struct BlockedRange
 class CRenderer
 {
 	friend void pspTourShot(void);	// PSP testing aid
+	friend void pspBonesSubmit(void);	// (pspbones.cpp)
 	static int32 ms_nNoOfVisibleEntities;
 	static CEntity *ms_aVisibleEntityPtrs[NUMVISIBLEENTITIES];
 	static int32 ms_nNoOfInVisibleEntities;

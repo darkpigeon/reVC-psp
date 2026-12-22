@@ -677,6 +677,18 @@ setBoneMatrix(int32 slot, const Matrix *mat)
 	gu_list->current = p;
 }
 
+void
+callList(const void *list)
+{
+	unsigned int *p = gu_list->current;
+	if(p >= listLimit)
+		return;
+	uint32 a = cachedAddr(list);
+	*p++ = (16 << 24) | ((a >> 8) & 0xf0000);	// BASE
+	*p++ = (10 << 24) | (a & 0xffffff);	// CALL
+	gu_list->current = p;
+}
+
 static uint32 blendSrcMap[] = {
 	GU_FIX,	// invalid
 	GU_FIX,	// zero

@@ -23,6 +23,7 @@
 #include <pspgu.h>
 #endif
 #include "pspmodel.h"	// (after pspgu.h)
+#include "pspskinjob.h"
 
 namespace rw {
 namespace psp {
@@ -2362,6 +2363,111 @@ foldCompact(Matrix *out, const Matrix *m, InstanceDataHeader *header)
 
 SkinStats skinStats;
 
+//
+// Bones on the Media Engine (me_bones): see pspskinjob.h
+//
+SkinJob *skinJob;
+int32 skinJobChecks = 40;
+int32 skinJobBad;
+uint32 skinJobStats[2];
+static Atomic *skinJobAtomics[SKINJOB_MAX];
+static InstanceDataHeader *skinJobHeaders[SKINJOB_MAX];
+static uint32 skinJobUpdates;	// hanimUpdates when the job was listed
+static V3d skinJobCam;
+
+#ifndef N3DS
+static_assert(sizeof(SkinBatch) == sizeof(SkinJobBatch) && sizeof(Matrix) == 64, "pspskinjob.h");
+#endif
+
+void
+skinJobBegin(SkinJob *job)
+{
+	job->kind = SKINJOB_KIND;
+	job->numChars = 0;
+	job->camera[0] = camWorldPos.x;
+	job->camera[1] = camWorldPos.y;
+	job->camera[2] = camWorldPos.z;
+	skinJobCam = camWorldPos;
+	skinJobUpdates = hanimUpdates;
+}
+
+bool32
+skinJobAdd(SkinJob *job, Atomic *a)
+{
+	Geometry *geo = a->geometry;
+	if(job->numChars >= SKINJOB_MAX || geo == nil)
+		return 0;
+	Skin *skin = Skin::get(geo);
+	InstanceDataHeader *header = (InstanceDataHeader*)geo->instData;
+	HAnimHierarchy *hier = skin ? Skin::getHierarchy(a) : nil;
+	if(hier == nil || header == nil || header->platform != PLATFORM_PSP || header->batches == nil ||
+	   hier->flags & HAnimHierarchy::LOCALSPACEMATRICES ||
+	   skin->numBones > SKINJOB_MAXBONES || hier->numNodes < skin->numBones)
+		return 0;
+	// (the pieces in the order they're drawn: skinRenderCB goes by material)
+	uint32 n = 0;
+	for(uint32 i = 0; i < header->numMeshes; i++){
+		if(header->inst[i].numBatches && header->inst[i].firstBatch != n)
+			return 0;
+		n += header->inst[i].numBatches;
+	}
+	SkinJobChar *c = &job->chars[job->numChars];
+	c->bones = (const float*)hier->matrices;
+	c->inverse = skin->inverseMatrices;
+	c->batches = (const SkinJobBatch*)header->batches;
+	c->numBatches = n;
+	c->numBones = skin->numBones;
+	c->compact = header->compactPos;
+	c->scale = header->posStep*32768.0f;
+	c->centre[0] = header->posCenter.x;
+	c->centre[1] = header->posCenter.y;
+	c->centre[2] = header->posCenter.z;
+	skinJobAtomics[job->numChars] = a;
+	skinJobHeaders[job->numChars] = header;
+	job->numChars++;
+	return 1;
+}
+
+// this character's bone commands, nil when it's not in the job or not done yet
+static const uint32*
+skinJobFind(Atomic *a, InstanceDataHeader *header)
+{
+	if(skinJob == nil)
+		return nil;
+	if(skinJobUpdates != hanimUpdates || skinJobCam.x != camWorldPos.x ||
+	   skinJobCam.y != camWorldPos.y || skinJobCam.z != camWorldPos.z)
+		return nil;
+	for(uint32 i = 0; i < skinJob->numChars; i++)
+		if(skinJobAtomics[i] == a && skinJobHeaders[i] == header){
+			SkinJob *live = skinJobLive(skinJob);
+			if(live->finished <= i){
+				skinJobStats[1]++;
+				return nil;
+			}
+			skinJobStats[0]++;
+			return skinJob->out + live->start[i];
+		}
+	return nil;
+}
+
+// the first characters: its commands against our own matrix, float by float
+// (the GE's have 16 bits of mantissa, and the FPU rounds a little differently)
+static void
+skinJobCompare(const uint32 *cmd, uint32 slot, const Matrix *m)
+{
+	const uint32 *p = (const uint32*)((uintptr)cmd | 0x40000000);
+	const float32 *f = (const float32*)m;
+	if(p[0] != (0x2au << 24 | slot*12))
+		skinJobBad++;
+	for(int32 i = 0; i < 12; i++){
+		union { uint32 i; float32 f; } u;
+		u.i = p[1+i] << 8;
+		float32 want = f[i/3*4 + i%3], d = u.f - want;
+		if(p[1+i] >> 24 != 0x2b || !(d < 0.003f + 0.0002f*fabsf(want) && d > -0.003f - 0.0002f*fabsf(want)))
+			skinJobBad++;
+	}
+}
+
 bool32
 skinGeometryInfo(Geometry *geo, int32 *numBones, int32 *numMeshes, int32 *numBatches, int32 *numTris)
 {
@@ -2388,7 +2494,11 @@ skinRenderCB(Atomic *atomic, InstanceDataHeader *header)
 	skinStats.lightsUs += tLights - tStart;
 	skinStats.atomics++;
 	beginCompactUV(header);
-	bool32 camSpace = computeSkinMatrices(atomic, skin);
+	const uint32 *ready = skinJobFind(atomic, header);	// the Media Engine did the bones
+	bool32 check = ready && skinJobChecks > 0;
+	if(check)
+		skinJobChecks--;
+	bool32 camSpace = ready && !check ? 1 : computeSkinMatrices(atomic, skin);
 	uint32 tBones = sceKernelGetSystemTimeLow();
 	skinStats.bonesUs += tBones - tLights;
 	if(camSpace){
@@ -2418,11 +2528,20 @@ skinRenderCB(Atomic *atomic, InstanceDataHeader *header)
 
 		for(uint32 bi = 0; bi < inst->numBatches; bi++){
 			SkinBatch *b = &header->batches[inst->firstBatch + bi];
+			const uint32 *cmd = ready;
 			for(uint32 s = 0; s < b->numBones && s < 8; s++){
 				int32 bone = b->bones[s];
 				if(bone >= skin->numBones || slotBone[s] == bone)
 					continue;
-				if(header->compactPos){
+				if(ready){
+					if(check){
+						Matrix f = skinMatrices[bone];
+						if(header->compactPos)
+							foldCompact(&f, &skinMatrices[bone], header);
+						skinJobCompare(cmd, s, &f);
+					}
+					cmd += 13;
+				}else if(header->compactPos){
 					Matrix f;
 					foldCompact(&f, &skinMatrices[bone], header);
 					setBoneMatrix(s, &f);
@@ -2430,6 +2549,10 @@ skinRenderCB(Atomic *atomic, InstanceDataHeader *header)
 					setBoneMatrix(s, &skinMatrices[bone]);
 				slotBone[s] = bone;
 				skinStats.boneSends++;
+			}
+			if(cmd != ready){
+				callList(ready);
+				ready = cmd + 1;	// (past the return)
 			}
 			drawArray(b->primType, b->vertexType, b->numVertices,
 				(uint8*)header->indexBuffer + b->indexOffset, header->vertexBuffer + b->vertexOffset);

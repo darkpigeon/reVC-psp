@@ -131,7 +131,8 @@ injectTask(void)
 static int
 runTask(void)
 {
-	static unsigned int lastUs = 500;
+	static unsigned int took[4];
+	unsigned int lastUs = took[sh->slot & 3];
 	volatile u32_ *p = (volatile u32_*)0xbfc00600;
 	unsigned int t0 = sceKernelGetSystemTimeLow(), t;
 	int i, wait;
@@ -164,7 +165,7 @@ runTask(void)
 			return PSPME_ERR_TIMEOUT;
 	}
 	sh->us = t;
-	lastUs = t > 300 ? t - 200 : 300;	// (a little early, it creeps up otherwise)
+	took[sh->slot & 3] = t > 300 ? t - 200 : 300;	// (a little early, it creeps up otherwise)
 	return PSPME_OK;
 }
 

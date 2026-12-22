@@ -27,6 +27,7 @@ typedef struct PspMeShared
 	int reqSema, doneSema;
 	unsigned int coreWord;	// which of Sony's programs it runs (for the log)
 	unsigned int us;	// how long the last job took, there and back (it's looked at every 0.3 ms)
-	unsigned int pad[6];
+	int slot;		// which kind of job (0-3), each waited for as long as its last one took
+	unsigned int pad[5];
 	unsigned int dma[16];	// (a cache line of its own)
 } PspMeShared;

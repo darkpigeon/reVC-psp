@@ -31,6 +31,7 @@ struct MeMixStream
 
 struct MeMixJob
 {
+	uint32_t kind;		// 0 (the bones' jobs, pspskinjob.h, have another)
 	uint32_t serial;	// in: a number, out in done
 	uint32_t numChannels, numStreams, numSamples;
 	int32_t adpcm;

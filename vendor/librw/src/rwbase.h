@@ -234,6 +234,7 @@ struct V2d
 		this->x = x; this->y = y; }
 };
 
+extern uint32 hanimUpdates;	// (hanim.cpp) times any skeleton was rebuilt
 #ifdef RW_PSP
 extern bool32 matrixMultVfpuOk;
 int32 matrixVfpuSelfTest(void);	// returns mismatches, enables the VFPU multiply if 0

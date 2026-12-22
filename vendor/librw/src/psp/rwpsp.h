@@ -2,6 +2,7 @@
 // Native rasters and geometry are stored in a GE-ready layout so nothing has
 // to be converted while the game is running.
 
+struct SkinJob;	// pspskinjob.h
 namespace rw {
 
 #ifdef RW_PSP
@@ -318,6 +319,7 @@ extern int32 decalDepthBias;	// extra for alpha blended geometry
 void setLighting(int32 on);
 void setBoneMatrix(int32 slot, const Matrix *mat);
 void setWorldMatrixCameraSpace(const Matrix *mat);
+void callList(const void *list);	// GE commands ending in a return, already in memory
 extern V3d camWorldPos;	// camera relative rendering, see pspdevice.cpp
 void getClipCamera(float32 *view16, float32 *projX, float32 *projY, float32 *nearZ);
 extern uint32 camSerial;	// changes with every camera update
@@ -328,6 +330,13 @@ struct SkinStats {
 	uint32 lightsUs, bonesUs, drawUs;	// time: light setup, skeleton matrices, the rest (materials, bones sent, draws)
 };
 extern SkinStats skinStats;
+// bones on the Media Engine (me_bones: pspskinjob.h, src/skel/psp/pspbones.cpp)
+extern ::SkinJob *skinJob;	// this frame's, while it may be used
+extern int32 skinJobChecks;	// characters still to be compared with the main CPU's bones
+extern int32 skinJobBad;	// one was wrong (the job isn't used any more)
+extern uint32 skinJobStats[2];	// characters drawn with its bones, too early for them
+void skinJobBegin(::SkinJob *job);	// empties it, for the current camera
+bool32 skinJobAdd(::SkinJob *job, Atomic *a);
 // what a skinned geometry was split into for the GE; false if not instanced yet
 bool32 skinGeometryInfo(Geometry *geo, int32 *numBones, int32 *numMeshes, int32 *numBatches, int32 *numTris);
 extern uint32 clipStats[10];	// atomics checked, atomics clipped, triangles clipped, triangles dropped, vertices transformed, areas checked, areas partly in

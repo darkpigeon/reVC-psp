@@ -9,6 +9,8 @@
 #if defined(PSP) && !defined(N3DS)
 #include "memix.h"
 #include "sfxadpcm.h"
+#define SKINJOB_RUN
+#include "../../vendor/librw/src/psp/pspskinjob.h"
 
 static int32_t
 peekAdpcm(const uint8_t *data, uint32_t pos)
@@ -152,12 +154,39 @@ writebackRange(void *p, uint32_t size)
 }
 
 // (only ever on the Media Engine: these instructions are the kernel's)
+static void
+skinJobRun(SkinJob *job)
+{
+	// the FPU, in case Sony's program has it off here
+	uint32_t status;
+	__asm__ volatile("mfc0 %0, $12\n sync" : "=r"(status));
+	__asm__ volatile("mtc0 %0, $12\n sync\n nop\n nop\n nop" : : "r"(status | 0x20000000));
+	SkinJob *live = skinJobLive(job);
+	uint32_t at = 0;
+	for(uint32_t i = 0; i < job->numChars && !live->cancel; i++){
+		uint32_t n = skinJobChar(job, &job->chars[i], job->out + at, SKINJOB_WORDS - at);
+		if(n == 0)
+			break;
+		writebackRange(job->out + at, n*4);
+		live->start[i] = at;
+		__asm__ volatile("sync");
+		live->finished = i + 1;
+		at += n;
+	}
+	flushDcache();
+	__asm__ volatile("mtc0 %0, $12\n sync" : : "r"(status));
+}
+
 extern "C" __attribute__((used, noinline)) void
 meMixBody(int index, MeMixJob *job)
 {
 	if(job == 0)
 		return;
 	flushDcache();
+	if(job->kind == SKINJOB_KIND){	// (me_bones; the first word of both)
+		skinJobRun((SkinJob*)job);
+		return;
+	}
 	meMixRun(job);
 	job->done = job->serial;
 	int16_t *out = job->out;

@@ -1280,6 +1280,7 @@ skipSilent(MixChannel *c)
 // block and all after it are mixed here, as without the setting.
 //
 static MeMixJob *meJob;	// nil: not used
+static uint32 meJobUs;	// the last block
 static uint32 profMeUs, profMeWaitUs;	// for the "PROF second CPU" line
 
 static_assert(NUM_CHANNELS <= MEMIX_MAX_CHANNELS && MAX_STREAMS <= MEMIX_MAX_STREAMS && MAX_MIX_SAMPLES <= MEMIX_MAX_SAMPLES, "memix.h");
@@ -1313,7 +1314,8 @@ meRunJob(MeMixJob *job)
 	// brings a line of it back into the cache, to be read as it was then
 	sceKernelDcacheWritebackInvalidateRange(job, sizeof(*job));
 	pspMeLock();
-	int r = pspMeRun(job);
+	int r = pspMeRun(job, 0);
+	meJobUs = pspMeLastUs();
 	pspMeUnlock();
 	sceKernelDcacheInvalidateRange(job, sizeof(*job));
 	sceKernelDcacheInvalidateRange(out, outSize);
@@ -1380,7 +1382,7 @@ meMixBlock(int16 *out)
 	profMeWaitUs += sceKernelGetSystemTimeLow() - t0;
 
 	if(r == PSPME_OK){
-		profMeUs += pspMeLastUs();
+		profMeUs += meJobUs;
 		lockMix();
 		for(uint32 i = 0; i < job->numChannels; i++){
 			MeMixChannel *m = &job->channels[i];
@@ -1468,7 +1470,7 @@ meMixCheck(MeMixJob *job)
 				r = meRunJob(job);
 				done = job->done;
 				serial = job->serial;
-				us += pspMeLastUs();
+				us += meJobUs;
 			}
 			for(int i = 0; i < 6; i++){
 				pos[cpu][i] = job->channels[i].pos << 16 | job->channels[i].frac;
@@ -1510,8 +1512,8 @@ meMixCheck(MeMixJob *job)
 static void
 meMixStart(void)
 {
-	extern int pspMeMixer;
-	if(!pspMeMixer)
+	extern int pspMeMixer, pspMeBones;
+	if(!pspMeMixer && !pspMeBones)
 		return;
 	char b[200];
 	MeMixJob *job = (MeMixJob*)memalign(64, sizeof(MeMixJob));
@@ -1527,14 +1529,19 @@ meMixStart(void)
 	if(started)
 		r = meMixCheck(job);
 	if(r == PSPME_OK){
-		meJob = job;
-		snprintf(b, sizeof(b), "second CPU: mixes the sound (checked against the main CPU, core %08x)\n", pspMeCoreWord());
+		if(pspMeMixer)
+			meJob = job;
+		else
+			free(job);
+		snprintf(b, sizeof(b), "second CPU: runs (core %08x), sound mixed there: %s\n", pspMeCoreWord(), pspMeMixer ? "yes" : "no");
 	}else{
 		if(!started)
 			free(job);
 		snprintf(b, sizeof(b), "second CPU: not used, %s (core %08x)\n", meError(r), pspMeCoreWord());
 	}
 	pspLog(b);
+	if(r == PSPME_OK && pspMeBones)
+		pspBonesStart();
 }
 #endif
 

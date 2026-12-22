@@ -1421,6 +1421,10 @@ RenderScene(void)
 #else
 #define LAP(n)
 #endif
+#if defined(PSP) && !defined(N3DS)
+	extern void pspBonesSubmit(void), pspBonesEnd(void);
+	pspBonesSubmit();	// everyone's pose is final, the camera is set
+#endif
 #ifdef PSP
 	if(CGame::currArea != AREA_MALIBU_CLUB){
 		unsigned int pspT = pspTimeUs();
@@ -1449,6 +1453,9 @@ RenderScene(void)
 	CRenderer::RenderFadingInEntities();
 	LAP(11);
 #undef LAP
+#if defined(PSP) && !defined(N3DS)
+	pspBonesEnd();
+#endif
 	RwRenderStateSet(rwRENDERSTATECULLMODE, (void*)rwCULLMODECULLNONE);
 	CWeather::RenderRainStreaks();
 	CCoronas::RenderSunReflection();

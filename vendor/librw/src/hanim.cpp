@@ -149,9 +149,12 @@ HAnimHierarchy::find(Frame *f)
 	return HAnimHierarchy::find(f->child);
 }
 
+uint32 hanimUpdates;	// (a frame's bones made on the PSP's second CPU are only good until the next one)
+
 void
 HAnimHierarchy::updateMatrices(void)
 {
+	hanimUpdates++;
 	// TODO: handle more (all!) cases
 
 	Matrix rootMat, animMat;
