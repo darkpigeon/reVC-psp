@@ -66,7 +66,7 @@ pspBonesStart(void)
 		return;
 	}
 	memset(job, 0, sizeof(*job));
-	job->out = out;
+	job->out = (uint32_t*)out;
 	sceKernelDcacheWritebackInvalidateRange(job, sizeof(*job));
 	sceKernelDcacheWritebackInvalidateRange(out, SKINJOB_WORDS*4);
 	sceKernelStartThread(th, 0, NULL);

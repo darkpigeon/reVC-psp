@@ -23,7 +23,9 @@
 #include <pspgu.h>
 #endif
 #include "pspmodel.h"	// (after pspgu.h)
+#ifdef RW_PSP
 #include "pspskinjob.h"
+#endif
 
 namespace rw {
 namespace psp {
@@ -2445,7 +2447,7 @@ skinJobFind(Atomic *a, InstanceDataHeader *header)
 				return nil;
 			}
 			skinJobStats[0]++;
-			return skinJob->out + live->start[i];
+			return (const uint32*)skinJob->out + live->start[i];
 		}
 	return nil;
 }
