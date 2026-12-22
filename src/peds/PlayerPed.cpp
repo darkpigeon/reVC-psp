@@ -120,7 +120,8 @@ PspShoulderAimPed(CPlayerPed *ped)
 // first (PedFight.cpp, ChooseAttackPlayer), and d-pad left / right move the
 // lock to the next character to that side, as with guns (the game's L2 /
 // R2: weapons don't change meanwhile). Let go of R, or the target gets too
-// far away, out of sight, into a car or dies, and the lock is dropped. It
+// far away, out of sight or into a car, and the lock is dropped (it stays
+// on one who's killed, as with a gun). It
 // doesn't use m_pPointGunAt (the gun lock-on): people don't react as to a
 // gun. melee_lock=0 in psp_settings.txt turns it off.
 int pspMeleeLock = 1;
@@ -162,10 +163,11 @@ PspHeadingTo(CEntity *e, const CVector &from)
 	return CGeneral::GetRadianAngleBetweenPoints(e->GetPosition().x, e->GetPosition().y, from.x, from.y);
 }
 
+// (allowDead: for keeping a lock, which stays on a target that's killed)
 static bool
-PspMeleeCanTarget(CPlayerPed *player, CPed *ped, float range)
+PspMeleeCanTarget(CPlayerPed *player, CPed *ped, float range, bool allowDead = false)
 {
-	if (ped == nil || ped == player || ped->DyingOrDead() || ped->bInVehicle || ped->m_attachedTo ||
+	if (ped == nil || ped == player || (ped->DyingOrDead() && !allowDead) || ped->bInVehicle || ped->m_attachedTo ||
 	    ped->m_leader == player || ped->bNeverEverTargetThisPed)
 		return false;
 	CVector dist = ped->GetPosition() - player->GetPosition();
@@ -254,10 +256,8 @@ PspUpdateMeleeLock(CPlayerPed *player, CPad *pad)
 
 	if (pspMeleeTarget) {
 		CPed *target = (CPed*)pspMeleeTarget;
-		if (target->DyingOrDead()) {
-			// gone down: on to the next one about, if any
-			PspSetMeleeTarget(player, PspNextMeleeTarget(player, target));
-		} else if (!PspMeleeCanTarget(player, target, PSP_MELEE_LOCK_KEEP))
+		// kept when they're killed too, as with a gun: the d-pad moves it on
+		if (!PspMeleeCanTarget(player, target, PSP_MELEE_LOCK_KEEP, true))
 			PspSetMeleeTarget(player, nil);
 		else if (pad->CycleWeaponLeftJustDown() || pad->CycleWeaponRightJustDown()) {
 			// d-pad left / right (L2 / R2 on the PSP; not L, as ShiftTarget would)
@@ -293,6 +293,10 @@ CPed *
 PspMeleeLockTarget(CPed *attacker)
 {
 	if (attacker != FindPlayerPed() || pspMeleeTarget == nil || !pspMeleeTarget->IsPed())
+		return nil;
+	// a dead target can only be kicked on the ground in a nasty game;
+	// otherwise the hits go to whoever's about, as without the lock
+	if (((CPed*)pspMeleeTarget)->DyingOrDead() && !CGame::nastyGame)
 		return nil;
 	return (CPed*)pspMeleeTarget;
 }
