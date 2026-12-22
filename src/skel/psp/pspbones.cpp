@@ -12,7 +12,6 @@
 #include <string.h>
 #include "Entity.h"
 #include "Renderer.h"
-#include "../../../vendor/librw/src/psp/rwpsp.h"
 #include "../../../vendor/librw/src/psp/pspskinjob.h"
 #include "pspme.h"
 
