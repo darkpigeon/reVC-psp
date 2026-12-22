@@ -11,7 +11,7 @@
 #define SKINJOB_MAX 32	// characters
 #define SKINJOB_MAXBONES 64
 #ifdef PSP_LITE
-#define SKINJOB_WORDS (12*1024)	// 48 KB: about 24 characters
+#define SKINJOB_WORDS (15*1024)	// 60 KB: about 31 characters (some 490 words each)
 #else
 #define SKINJOB_WORDS (16*1024)
 #endif

@@ -133,8 +133,8 @@ pspBonesEnd(void)
 	// still at it, or not begun: the skeletons mustn't go while it reads them
 	live->cancel = 1;
 	__asm__ volatile("sync");
-	if(!taken)
-		return;	// (it won't start now)
+	if(!taken || !busy)
+		return;	// (it won't start now; or it's over, without room for all)
 	profLate++;
 	for(int i = 0; i < 2000 && busy; i++)
 		sceKernelDelayThread(100);
