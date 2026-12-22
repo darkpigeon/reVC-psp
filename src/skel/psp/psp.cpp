@@ -394,6 +394,8 @@ int pspCarOccupants = 20;	// car_occupants: people in closed cars past this many
 static bool gotCarOccupants;
 extern int pspMeleeLock;	// melee_lock: R locks onto people with fists and melee weapons (PlayerPed.cpp)
 static bool gotMeleeLock;
+int pspMeMixer = 0;	// me_mixer: sound mixed on the PSP's second CPU (sampman_psp.cpp, pspme.cpp)
+static bool gotMeMixer;
 int pspCrowdMode = 1;	// crowd_mode: 1 = with more than 16 characters about, they're posed less often (World.cpp); 0 = never
 static bool gotCrowdMode;
 static int pspVectorUnit = 1;
@@ -636,6 +638,9 @@ static const char *tuneHelp =
 	"# melee_lock: 1 = with fists or a melee weapon, holding R locks onto the person\n"
 	"#   nearest to where Tommy faces, as in San Andreas: the camera keeps them in view,\n"
 	"#   his hits go to them, d-pad left / right move the lock (default); 0 = off\n"
+	"# me_mixer: 1 = the sound is mixed on the PSP's second CPU (the Media Engine), which\n"
+	"#   leaves the game more of the main one. A test: it can freeze a PSP it doesn't get on\n"
+	"#   with (set it back to 0 then). Not on a PS Vita, it has no second CPU. Default 0\n"
 	"# crash_log: 1 = write reVC_log.txt, and reVC_crash.txt when the game crashes on a PSP,\n"
 	"#   to send in with a crash report (a little slower); 2 = also every line at once; 0 = off\n";
 
@@ -714,6 +719,7 @@ pspLoadTune(void)
 			else if(strcmp(key, "dead_body_limit") == 0){ pspDeadBodyLimit = (int)val < 0 ? 0 : (int)val; gotDeadBodyLimit = true; found--; }
 			else if(strcmp(key, "car_occupants") == 0){ pspCarOccupants = (int)val < 0 ? 0 : (int)val; gotCarOccupants = true; found--; }
 			else if(strcmp(key, "melee_lock") == 0){ pspMeleeLock = (int)val != 0; gotMeleeLock = true; found--; }
+			else if(strcmp(key, "me_mixer") == 0){ pspMeMixer = (int)val != 0; gotMeMixer = true; found--; }
 			else if(strcmp(key, "crowd_mode") == 0){ pspCrowdMode = (int)val != 0; gotCrowdMode = true; found--; }
 			else if(strcmp(key, "chase_sound_limit") == 0){ pspChaseSoundLimit = (int)val <= 0 ? 0 : Clamp((int)val, 4, 27); gotChaseSoundLimit = true; found--; }
 			else if(strcmp(key, "crash_log") == 0) ;	// (read at the start: crashLogSetting)
@@ -834,7 +840,7 @@ pspLoadTune(void)
 #endif
 	// new file, or settings added by a newer version missing: (re)write it
 	// with the current values so every setting is listed
-	if(found < 29 || version < SETTINGS_VERSION || limited || oldName || !gotReflectionDistance || !gotChaseSounds || !gotChaseSoundLimit || !gotDeadBodyLimit || !gotCrowdMode || !gotCarOccupants || !gotMeleeLock){	// (a file from before car_reflections_distance: written again with it)	// (limited: the file shows what's used)
+	if(found < 29 || version < SETTINGS_VERSION || limited || oldName || !gotReflectionDistance || !gotChaseSounds || !gotChaseSoundLimit || !gotDeadBodyLimit || !gotCrowdMode || !gotCarOccupants || !gotMeleeLock || !gotMeMixer){	// (a file from before car_reflections_distance: written again with it)	// (limited: the file shows what's used)
 		f = fopen(pspUserPath(SETTINGS_FILE), "w");
 		if(f){
 			fputs(tuneHelp, f);
@@ -862,6 +868,7 @@ pspLoadTune(void)
 			fprintf(f, "crowd_mode=%d\n", pspCrowdMode);
 			fprintf(f, "car_occupants=%d\n", pspCarOccupants);
 			fprintf(f, "melee_lock=%d\n", pspMeleeLock);
+			fprintf(f, "me_mixer=%d\n", pspMeMixer);
 			fclose(f);
 		}
 	}

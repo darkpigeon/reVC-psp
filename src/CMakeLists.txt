@@ -156,6 +156,30 @@ if(PSP)
         -Wl,--wrap=sinf -Wl,--wrap=cosf -Wl,--wrap=sceKernelCreateThread -Wl,--wrap=sceGeListUpdateStallAddr
         # paths on the disc when started from an ISO (skel/psp/psp.cpp, discPath)
         -Wl,--wrap=sceIoOpen -Wl,--wrap=sceIoGetstat -Wl,--wrap=sceIoDopen -Wl,--wrap=sceIoChdir)
+    # the kernel module for the Media Engine (me_mixer): skel/psp/pspme.cpp
+    # carries it inside the game and writes it out at start
+    set(ME_PRX_SRC "${CMAKE_CURRENT_SOURCE_DIR}/skel/psp/meprx/main.c")
+    set(ME_PRX "${CMAKE_CURRENT_BINARY_DIR}/revcme.prx")
+    set(ME_SDK "$ENV{PSPDEV}/psp/sdk")
+    add_custom_command(
+        OUTPUT "${ME_PRX}"
+        COMMAND ${CMAKE_C_COMPILER} -O2 -G0 -Wall -ffreestanding -fno-pic -D_PSP_FW_VERSION=600
+            -I${ME_SDK}/include -L${ME_SDK}/lib
+            "${ME_PRX_SRC}" "${ME_SDK}/lib/prxexports.o"
+            -nostartfiles -nostdlib -Wl,-q,-T${ME_SDK}/lib/linkfile.prx -Wl,-zmax-page-size=128
+            -lpspkernel -o revcme.elf
+        COMMAND psp-fixup-imports revcme.elf
+        COMMAND psp-prxgen revcme.elf "${ME_PRX}"
+        DEPENDS "${ME_PRX_SRC}" "${CMAKE_CURRENT_SOURCE_DIR}/skel/psp/pspmeshared.h"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+        VERBATIM
+    )
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/skel/psp/pspme.cpp" PROPERTIES
+        OBJECT_DEPENDS "${ME_PRX}"
+        COMPILE_DEFINITIONS "PSP_ME_PRX_PATH=\"${ME_PRX}\"")
+    # runs on the Media Engine, away from the game and the C library
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/audio/memix.cpp" PROPERTIES
+        COMPILE_OPTIONS "-O2;-fno-builtin;-fno-tree-loop-distribute-patterns;-fno-jump-tables;-fno-stack-protector")
     if(REVC_PSP_LITE)
         set(PSP_TITLE "GTA Vice City - reVC PSP-1000")
         set(PSP_MEMSIZE 0)

@@ -41,6 +41,20 @@ jobs:
         run: |
           psp-readelf -SW build-psp/src/reVC | grep -E 'debug_(info|line)'
           psp-addr2line -f -C -e build-psp/src/reVC $(psp-nm build-psp/src/reVC | awk '$3 == "main" { print "0x" $1 }')
+      # the mixer that runs on the Media Engine (me_mixer) can't call the
+      # game or the C library, nor use the vector unit or $gp
+      - name: Check the Media Engine code stands alone
+        run: |
+          o=$(find build-psp -name 'memix.cpp.o*' | head -1)
+          test -n "$o"
+          psp-objdump -dr "$o" > /tmp/memix.txt
+          grep -A16 '<meMixEntry>:' /tmp/memix.txt
+          echo "outside symbols:"; psp-nm -u "$o"
+          test -z "$(psp-nm -u "$o")"
+          if grep -E '[[:space:]](lv|sv|vm|va|vs|vd)[a-z0-9.]*[[:space:]]|\bgp\b|GPREL' /tmp/memix.txt; then exit 1; fi
+          grep -E 'addiu[[:space:]]+sp,sp,-' /tmp/memix.txt
+          ls -l build-psp/src/revcme.prx
+          psp-objdump -d build-psp/src/revcme.elf | head -150
       - name: Look up addresses
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.addresses != '' }}
         env:

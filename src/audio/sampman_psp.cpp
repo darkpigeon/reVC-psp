@@ -31,6 +31,14 @@
 #include "Timer.h"
 #include "FileMgr.h"
 #include "../skel/psp/psptune.h"
+#ifndef N3DS
+#define ME_MIXER	// mixing on the Media Engine, the PSP's second CPU (me_mixer)
+#include "memix.h"
+#include "../skel/psp/pspme.h"
+#else
+static inline void pspMeLock(void) { }
+static inline void pspMeUnlock(void) { }
+#endif
 
 extern void pspLog(const char *str);
 
@@ -78,6 +86,20 @@ fixPath(char *dst, const char *src, int size)
 static SceUID mixLock = -1;
 static inline void lockMix(void) { if(mixLock >= 0) sceKernelWaitSema(mixLock, 1, NULL); }
 static inline void unlockMix(void) { if(mixLock >= 0) sceKernelSignalSema(mixLock, 1); }
+// With me_mixer the Media Engine mixes a block without mixLock held (the
+// game doesn't wait for it). jobLock is held for as long: what the block may
+// still read (samples, the streams' rings) is only freed or written over
+// after waitMixJob, called once nothing new can start reading it and with
+// mixLock let go.
+static SceUID jobLock[1] = { -1 };	// (an array: the small-data area is full)
+static inline void
+waitMixJob(void)
+{
+	if(jobLock[0] >= 0){
+		sceKernelWaitSema(jobLock[0], 1, NULL);
+		sceKernelSignalSema(jobLock[0], 1);
+	}
+}
 // the effects cache: the decoder thread loads and evicts, the game thread
 // may empty it (pspSfxCacheFlush) before a cutscene
 static SceUID cacheLock[2] = { -1, -1 };	// ([0]; an array: the 64 KB small-data area is full)
@@ -188,6 +210,7 @@ struct MixChannel
 	// (mixer thread only; blkNo -1 = none), plus the next block's first sample
 	int32 blkNo;
 	int16 dec[128+1];
+	volatile uint32 gen;	// bumped when it's set up or started again (me_mixer)
 };
 static MixChannel channels[NUM_CHANNELS];
 
@@ -249,6 +272,7 @@ struct MixStream
 	// decoded ring (stereo frames at OUT_RATE)
 	int16 *ring;
 	volatile uint32 ringWrite, ringRead;	// in frames, wrap at STREAM_RING
+	volatile uint32 ringGen;	// bumped when the ring is emptied (me_mixer)
 	uint32 frac;
 	// rate conversion on the way into the ring (decoder thread)
 	uint32 rsStep;		// source frames per output frame, 16.16
@@ -516,6 +540,7 @@ closeStreamLocked(MixStream *s)
 	s->playing = false;
 	s->opened = false;
 	unlockMix();
+	waitMixJob();
 	if(s->fd >= 0){
 		sceIoClose(s->fd);
 		s->fd = -1;
@@ -588,7 +613,9 @@ openStream(MixStream *s, uint32 track)
 			s->bitrate = h.bitrate;
 			s->lengthMS = (uint32)((uint64)(s->fileSize - s->dataStart) * 8000 / h.bitrate);
 			// the codec keeps state between frames (bit reservoir), start clean
+			pspMeLock();
 			sceAudiocodecInit(s->codec, PSP_CODEC_MP3);
+			pspMeUnlock();
 		}
 	}
 	if(!ok){
@@ -603,6 +630,7 @@ openStream(MixStream *s, uint32 track)
 	s->startMS = 0;
 	s->framesPlayed = 0;
 	s->ringRead = s->ringWrite = 0;
+	s->ringGen++;
 	s->frac = 0;
 	resetResampler(s);
 	s->eof = false;
@@ -635,13 +663,18 @@ seekStreamMS(MixStream *s, uint32 ms)
 	lockMix();
 	seekBytes(s, pos);
 	s->ringRead = s->ringWrite = 0;
+	s->ringGen++;
 	s->frac = 0;
 	resetResampler(s);
 	s->startMS = ms;
 	s->framesPlayed = 0;
 	unlockMix();
-	if(s->type == STREAM_MP3)
+	waitMixJob();
+	if(s->type == STREAM_MP3){
+		pspMeLock();
 		sceAudiocodecInit(s->codec, PSP_CODEC_MP3);
+		pspMeUnlock();
+	}
 	unlockStreams();
 }
 #undef lockStreams
@@ -993,7 +1026,9 @@ decodeStream(MixStream *s)
 		s->codec[8] = (unsigned long)s->pcmFrame;
 		s->codec[7] = s->codec[10] = h.size;
 		s->codec[9] = 1152*4;
+		pspMeLock();
 		int r = sceAudiocodecDecode(s->codec, PSP_CODEC_MP3);
+		pspMeUnlock();
 		s->inOff += h.size;
 		if(r < 0)
 			continue;	// skip a bad frame
@@ -1187,38 +1222,302 @@ static int lateSfx[4];
 static SceUID dumpFd = -1;
 static int dumpBlocks;
 
+// a channel that waits for its sample: start it once it's in the cache
+// (eviction clears channels' data under the mixer lock too)
+static void
+startWaiting(MixChannel *c)
+{
+	CachedSample *cs = &sampleCache[c->waitSfx];
+	const int16 *d = cs->data;
+	if(d == nil && !cs->loading)
+		d = cs->data;	// (loaded between the two reads)
+	if(d){
+		c->data = d;
+		c->pos = 0;
+		c->frac = 0;
+		c->blkNo = -1;
+		c->waitSfx = -1;
+		lateSfx[0]++;
+	}else if(!cs->loading || --c->waitBlocks <= 0){
+		// not coming (no room, read failed) or too late now
+		c->playing = false;
+		c->waitSfx = -1;
+		lateSfx[1]++;
+	}
+}
+
+// a silent channel: just advance
+static void
+skipSilent(MixChannel *c)
+{
+	uint64 p = ((uint64)c->pos << 16 | c->frac) + (uint64)c->step * MIX_SAMPLES;
+	uint32 end = c->loopEnd >= 0 && (uint32)c->loopEnd <= c->length ? c->loopEnd : c->length;
+	if((p >> 16) >= end){
+		if(c->loopCount != 1){
+			uint32 ls = c->loopStart < (int32)end ? c->loopStart : 0;
+			uint32 len = end - ls;
+			p = (uint64)(ls + (((p >> 16) - ls) % (len ? len : 1))) << 16;
+		}else
+			c->playing = false;
+	}
+	c->pos = p >> 16;
+	c->frac = p & 0xFFFF;
+}
+
+#ifdef ME_MIXER
+//
+// Mixing on the Media Engine (me_mixer, memix.cpp). The mixer thread notes
+// what a block needs, sleeps while the other CPU mixes it, and moves the
+// channels and streams on. Anything unexpected and it's off for good: the
+// block and all after it are mixed here, as without the setting.
+//
+static MeMixJob *meJob;	// nil: not used
+static uint32 profMeTicks, profMeWaitUs;	// for the "PROF audio" line
+
+static_assert(NUM_CHANNELS <= MEMIX_MAX_CHANNELS && MAX_STREAMS <= MEMIX_MAX_STREAMS && MAX_MIX_SAMPLES <= MEMIX_MAX_SAMPLES, "memix.h");
+
+static const char*
+meError(int r)
+{
+	switch(r){
+	case PSPME_ERR_MODEL: return "this PSP model isn't supported, or it has no Media Engine (PS Vita)";
+	case PSPME_ERR_DMA: return "its function table couldn't be written";
+	case PSPME_ERR_TIMEOUT: return "it didn't answer";
+	case PSPME_ERR_MODULE: return "the kernel module doesn't run here";
+	case PSPME_ERR_WRONG: return "it mixed something else than the main CPU";
+	}
+	return "unknown error";
+}
+
+// one job there. Nothing of the job or its output is in this CPU's cache
+// afterwards, so what's read then is what the Media Engine wrote.
+static int
+meRunJob(MeMixJob *job)
+{
+	static uint32 serial;
+	job->serial = ++serial;
+	job->done = 0;
+	job->ticks = 0;
+	sceKernelDcacheWritebackInvalidateRange(job, sizeof(*job));
+	sceKernelDcacheWritebackInvalidateRange(job->out, job->numSamples*4);
+	sceKernelDcacheWritebackAll();	// (the samples and rings)
+	pspMeLock();
+	int r = pspMeRun(job);
+	pspMeUnlock();
+	if(r == PSPME_OK && job->done != serial)
+		r = PSPME_ERR_WRONG;
+	return r;
+}
+
+static bool
+meMixBlock(int16 *out)
+{
+	MeMixJob *job = meJob;
+	sceKernelWaitSema(jobLock[0], 1, NULL);
+	job->numChannels = job->numStreams = 0;
+	job->numSamples = MIX_SAMPLES;
+	job->adpcm = sfxAdpcm;
+	job->out = out;
+	lockMix();
+	for(int i = 0; i < NUM_CHANNELS; i++){
+		MixChannel *c = &channels[i];
+		if(c->playing && c->data == nil && c->waitSfx >= 0)
+			startWaiting(c);
+		if(!c->playing || c->data == nil)
+			continue;
+		if(c->volL == 0 && c->volR == 0){
+			skipSilent(c);
+			continue;
+		}
+		profMixChannels++;
+		MeMixChannel *m = &job->channels[job->numChannels++];
+		m->data = c->data;
+		m->length = c->length;
+		m->pos = c->pos;
+		m->frac = c->frac;
+		m->step = c->step;
+		m->end = c->loopEnd >= 0 && (uint32)c->loopEnd <= c->length ? c->loopEnd : c->length;
+		m->loopTo = c->loopStart < (int32)m->end ? c->loopStart : 0;
+		m->looping = c->loopCount != 1 && m->end > 0;
+		m->volL = c->volL;
+		m->volR = c->volR;
+		m->ended = 0;
+		m->id = i;
+		m->gen = c->gen;
+	}
+	for(int i = 0; i < MAX_STREAMS; i++){
+		MixStream *s = &streams[i];
+		if(!s->opened || !s->playing || s->paused)
+			continue;
+		MeMixStream *m = &job->streams[job->numStreams++];
+		m->ring = s->ring;
+		m->read = s->ringRead;
+		m->frames = Min(ringFill(s), (uint32)MIX_SAMPLES);
+		m->mask = STREAM_RING - 1;
+		m->volL = s->volL;
+		m->volR = s->volR;
+		m->id = i;
+		m->gen = s->ringGen;
+	}
+	profMixBlocks++;
+	unlockMix();
+
+	uint32 t0 = sceKernelGetSystemTimeLow();
+	int r = meRunJob(job);
+	profMeWaitUs += sceKernelGetSystemTimeLow() - t0;
+
+	if(r == PSPME_OK){
+		profMeTicks += job->ticks;
+		lockMix();
+		for(uint32 i = 0; i < job->numChannels; i++){
+			MeMixChannel *m = &job->channels[i];
+			MixChannel *c = &channels[m->id];
+			if(c->gen != m->gen || c->data != m->data)
+				continue;	// another sound by now
+			c->pos = m->pos;
+			c->frac = m->frac;
+			if(m->ended)
+				c->playing = false;
+		}
+		for(uint32 i = 0; i < job->numStreams; i++){
+			MeMixStream *m = &job->streams[i];
+			MixStream *s = &streams[m->id];
+			if(s->ringGen != m->gen)
+				continue;
+			s->ringRead = (m->read + m->frames) & (STREAM_RING - 1);
+			s->framesPlayed += m->frames;
+		}
+		unlockMix();
+	}
+	sceKernelSignalSema(jobLock[0], 1);
+	if(r == PSPME_OK)
+		return true;
+	char b[160];
+	snprintf(b, sizeof(b), "second CPU: stopped (%s), sound is mixed on the main CPU from now on\n", meError(r));
+	pspLog(b);
+	meJob = nil;	// (kept: a late answer may still write to it)
+	return false;
+}
+
+// The same made-up block on both CPUs: it's only used when they agree to
+// the last bit. ADPCM and 16-bit sounds, at several speeds, looping and
+// not, and a stream.
+static int
+meMixCheck(MeMixJob *job)
+{
+	const int N = 384, SRC = 1280;	// (SRC: whole ADPCM blocks)
+	int16 *src = (int16*)memalign(64, SRC*2 + 64);
+	uint8 *enc = (uint8*)memalign(64, sfxaBytes(SRC) + 64);
+	int16 *out = (int16*)memalign(64, N*4*2);
+	int r = src && enc && out ? PSPME_OK : PSPME_ERR_MODULE;
+	if(r == PSPME_OK){
+		uint32 seed = 1234;
+		int32 v = 0;
+		for(int i = 0; i < SRC; i++){
+			seed = seed*1103515245 + 12345;
+			v += (int32)(seed >> 16 & 0x1FFF) - 4096 - v/8;
+			src[i] = v;
+		}
+		sfxaEncodeSample(src, SRC, enc);
+	}
+	static const uint32 steps[6] = { 0x10000, 0x5A00, 0x1C123, 0x0801, 0x2F000, 0xFFFF };
+	for(int pass = 0; pass < 4 && r == PSPME_OK; pass++){
+		uint32 pos[2][6], ended[2][6];
+		for(int cpu = 0; cpu < 2 && r == PSPME_OK; cpu++){
+			job->numChannels = 6;
+			job->numStreams = 1;
+			job->numSamples = N;
+			job->adpcm = pass & 1;
+			job->out = out + cpu*N*2;
+			for(int i = 0; i < 6; i++){
+				MeMixChannel *m = &job->channels[i];
+				memset(m, 0, sizeof(*m));
+				m->data = job->adpcm ? (void*)enc : (void*)src;
+				m->length = SRC;
+				m->pos = i*200 + pass*31;
+				m->step = steps[i];
+				m->end = i & 1 ? SRC - 77 : SRC;
+				m->loopTo = i*90;
+				m->looping = i < 4;
+				m->volL = 256 - i*40;
+				m->volR = i*45;
+			}
+			MeMixStream *s = &job->streams[0];
+			s->ring = src;
+			s->read = 400 + pass;
+			s->frames = N - pass*50;
+			s->mask = 511;
+			s->volL = 200;
+			s->volR = 90;
+			if(cpu == 0)
+				meMixRun(job);
+			else
+				r = meRunJob(job);
+			for(int i = 0; i < 6; i++){
+				pos[cpu][i] = job->channels[i].pos << 16 | job->channels[i].frac;
+				ended[cpu][i] = job->channels[i].ended;
+			}
+		}
+		if(r == PSPME_OK && (memcmp(out, out + N*2, N*4) != 0 || memcmp(pos[0], pos[1], sizeof(pos[0])) != 0 ||
+		   memcmp(ended[0], ended[1], sizeof(ended[0])) != 0))
+			r = PSPME_ERR_WRONG;
+	}
+	if(r != PSPME_ERR_TIMEOUT){	// (it might still write there)
+		free(src);
+		free(enc);
+		free(out);
+	}
+	return r;
+}
+
+// at start, before Sony's codec is loaded (this restarts the Media Engine)
+static void
+meMixStart(void)
+{
+	extern int pspMeMixer;
+	if(!pspMeMixer)
+		return;
+	char b[200];
+	MeMixJob *job = (MeMixJob*)memalign(64, sizeof(MeMixJob));
+	jobLock[0] = sceKernelCreateSema("mixjob", 0, 1, 1, NULL);
+	if(job == nil || jobLock[0] < 0){
+		free(job);
+		pspLog("second CPU: no memory for it, sound is mixed on the main CPU\n");
+		return;
+	}
+	memset(job, 0, sizeof(*job));
+	int r = pspMeStart((void*)meMixEntry);
+	bool started = r == PSPME_OK;
+	if(started)
+		r = meMixCheck(job);
+	if(r == PSPME_OK){
+		meJob = job;
+		snprintf(b, sizeof(b), "second CPU: mixes the sound (checked against the main CPU, core %08x)\n", pspMeCoreWord());
+	}else{
+		if(!started)
+			free(job);
+		snprintf(b, sizeof(b), "second CPU: not used, %s (core %08x)\n", meError(r), pspMeCoreWord());
+	}
+	pspLog(b);
+}
+#endif
+
 static int
 mixerMain(SceSize, void*)
 {
 	int cur = 0;
 	while(audioRunning){
+		int16 *out = outBuf[cur];
+#ifdef ME_MIXER
+		if(meJob && meMixBlock(out))
+			goto mixed;
+#endif
 		memset(mixBuf, 0, MIX_SAMPLES*2*sizeof(int32));
 		sceKernelWaitSema(mixLock, 1, NULL);
 		for(int i = 0; i < NUM_CHANNELS; i++){
 			MixChannel *c = &channels[i];
-			if(c->playing && c->data == nil && c->waitSfx >= 0){
-				// waiting for its sample: start it once it's in the cache
-				// (eviction clears channels' data under this lock too)
-				CachedSample *cs = &sampleCache[c->waitSfx];
-				const int16 *d = cs->data;
-				if(d == nil && !cs->loading)
-					d = cs->data;	// (loaded between the two reads)
-				if(d){
-					c->data = d;
-					c->pos = 0;
-					c->frac = 0;
-					c->blkNo = -1;
-					c->waitSfx = -1;
-					lateSfx[0]++;
-				}else if(!cs->loading || --c->waitBlocks <= 0){
-					// not coming (no room, read failed) or too late now
-					c->playing = false;
-					c->waitSfx = -1;
-					lateSfx[1]++;
-					continue;
-				}else
-					continue;
-			}
+			if(c->playing && c->data == nil && c->waitSfx >= 0)
+				startWaiting(c);
 			if(c->playing && c->data && (c->volL || c->volR)){
 				profMixChannels++;
 				if(sfxAdpcm)
@@ -1226,21 +1525,8 @@ mixerMain(SceSize, void*)
 				else
 					mixChannel(c);
 			}
-			else if(c->playing && c->data){
-				// silent: just advance
-				uint64 p = ((uint64)c->pos << 16 | c->frac) + (uint64)c->step * MIX_SAMPLES;
-				uint32 end = c->loopEnd >= 0 && (uint32)c->loopEnd <= c->length ? c->loopEnd : c->length;
-				if((p >> 16) >= end){
-					if(c->loopCount != 1){
-						uint32 ls = c->loopStart < (int32)end ? c->loopStart : 0;
-						uint32 len = end - ls;
-						p = (uint64)(ls + (((p >> 16) - ls) % (len ? len : 1))) << 16;
-					}else
-						c->playing = false;
-				}
-				c->pos = p >> 16;
-				c->frac = p & 0xFFFF;
-			}
+			else if(c->playing && c->data)
+				skipSilent(c);
 		}
 		for(int i = 0; i < MAX_STREAMS; i++){
 			MixStream *s = &streams[i];
@@ -1249,11 +1535,13 @@ mixerMain(SceSize, void*)
 		}
 		profMixBlocks++;
 		sceKernelSignalSema(mixLock, 1);
-		int16 *out = outBuf[cur];
 		for(int i = 0; i < MIX_SAMPLES*2; i++){
 			int32 v = mixBuf[i] >> 8;
 			out[i] = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
 		}
+#ifdef ME_MIXER
+	mixed:
+#endif
 		if(dumpFd >= 0){
 			// testing aid (autostart.txt "audiodump"): record 2 minutes, from 2 minutes in
 			if(++dumpBlocks > 120*OUT_RATE/MIX_SAMPLES)
@@ -1301,6 +1589,16 @@ pspAudioProfLine(uint32 gameUs, int frames)
 			d/f/1000, d/f/100%10, profLoadCpuUs/f/1000, profLoadCpuUs/f/100%10, profMusicCpuUs/f/1000, profMusicCpuUs/f/100%10,
 			profLoaded, profLoadedBytes/1024, profStickUs/1000, profEvicted, pspChaseQuietFrames, pspSoundLimitFrames, f);
 		pspLog(b);
+#ifdef ME_MIXER
+		if(meJob){
+			// (166.5 ticks a microsecond: the count register at 333 MHz)
+			uint32 us = (uint32)((uint64)profMeTicks*2/333);
+			snprintf(b, sizeof(b), "PROF second CPU ms/frame: mixing %u.%u, the mixer thread asleep meanwhile %u.%u\n",
+				us/f/1000, us/f/100%10, profMeWaitUs/f/1000, profMeWaitUs/f/100%10);
+			pspLog(b);
+		}
+		profMeTicks = profMeWaitUs = 0;
+#endif
 	}
 	lastWall = wall; lastMix = mix; lastDec = dec;
 	profLoaded = profLoadedBytes = profStickUs = profEvicted = 0;
@@ -1397,6 +1695,9 @@ cSampleManager::Initialise(void)
 		while(ringFrames < want)
 			ringFrames <<= 1;
 	}
+#ifdef ME_MIXER
+	meMixStart();
+#endif
 	// MP3 decoding on the Media Engine
 	if(pspTune.music){
 		int r = sceUtilityLoadModule(PSP_MODULE_AV_AVCODEC);
@@ -1602,6 +1903,7 @@ serviceIoQueue(void)
 				if(channels[i].data == (int16*)dst)
 					channels[i].playing = false;
 			unlockMix();
+			waitMixJob();
 			if(loadSfxData(samples, r.sfx, dst)){
 				__sync_synchronize();
 				nPedSlotSfx[r.slot] = r.sfx;
@@ -1616,6 +1918,7 @@ serviceIoQueue(void)
 					channels[i].playing = false;
 			gPlayerTalkSfx = UINT32_MAX;
 			unlockMix();
+			waitMixJob();
 			if(loadSfxData(samples, r.sfx, gPlayerTalkData)){
 				__sync_synchronize();
 				gPlayerTalkSfx = r.sfx;
@@ -1743,6 +2046,7 @@ loadSampleIoLocked(tSample *samples, uint32 nSfx)
 		int16 *old = sampleCache[oldest].data;
 		sampleCache[oldest].data = nil;
 		unlockMix();
+		waitMixJob();
 		profEvicted++;
 		free(old);
 		cacheUsed -= storedSize(samples[oldest].nSize);
@@ -1797,6 +2101,7 @@ pspSfxCacheFlush(void)
 		}
 		unlockMix();
 		if(old){
+			waitMixJob();
 			free(old);
 			uint32 size = storedSize(gSamples[i].nSize);
 			cacheUsed -= size;
@@ -1848,6 +2153,7 @@ cSampleManager::InitialiseChannel(uint32 nChannel, uint32 nSfx, uint8 nBank)
 	c->loopCount = 1;
 	c->sfx = nSfx;
 	c->blkNo = -1;
+	c->gen++;
 	unlockMix();
 	statInitOk++;
 	return TRUE;
@@ -1911,6 +2217,7 @@ cSampleManager::StartChannel(uint32 nChannel)
 	statStart++;
 	channels[nChannel].pos = 0;
 	channels[nChannel].frac = 0;
+	channels[nChannel].gen++;
 	channels[nChannel].playing = true;
 }
 

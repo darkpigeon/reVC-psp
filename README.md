@@ -259,6 +259,7 @@ delete it to get the defaults back) and restart the game.
 | `crowd_mode` | 1 | 1 = with more than 16 characters about (the Malibu, riots), the other characters get a new pose every 2nd frame within 10 m of the camera, every 4th up to 20 m and every 6th past it: faster, their movement a little less smooth. Their animation still moves on every frame. 0 = off: every 2nd frame only past 30 m and every 4th past 60 m, as with fewer characters. |
 | `car_occupants` | 20 | The people inside a closed car farther than this many metres aren't drawn, fading out over the last 6 m (the distance grows with a scope's zoom). Open-top cars, bikes, boats, your own vehicle and cutscenes keep them. 0 = always drawn. |
 | `melee_lock` | 1 | 1 = lock-on with fists and melee weapons, as in San Andreas: hold R and Tommy locks onto the person nearest to where he faces (or where the stick points), up to 10 m away, and marks them. While R is held the camera keeps them in view, as when locked on with a gun; Tommy walks where the stick points and turns to them as an attack starts, and his punches and swings go to them first even with others about; and d-pad left / right move the lock to the next person on that side, as with guns (weapons don't change meanwhile). The lock is dropped when R is let go or the person is more than 14 m away, out of sight or in a car; it stays on them when they're killed, as with a gun (the d-pad moves it on). People don't react as to a gun. 0 = off (R does nothing with fists, as before). |
+| `me_mixer` | 0 | 1 = the sound is mixed on the PSP's second CPU, the Media Engine, instead of the main one, which leaves the game more time a frame. MP3s are still decoded there too, the two take turns. A test: it restarts that CPU at start and runs the game's own code on it, checks that against the main CPU, and goes back to mixing on the main CPU when anything is wrong (the log's `second CPU:` lines say so). If the PSP freezes with it, set it back to 0. PSP-1000 and PSP-2000 (other models as far as their Media Engine is the same); a PS Vita has no second CPU and PPSSPP can't run the kernel module (`revcme.prx`, written next to `EBOOT.PBP`), there it changes nothing. |
 | `crash_log` | 0 | 1 = write `reVC_log.txt` (and `reVC_crash.txt` on a PSP) for crash reports, see below. 2 = every log line at once. |
 
 If the game is slow, lower `min_draw_distance` first (300, then 200), then the densities.
@@ -428,5 +429,8 @@ Instagram and YouTube: **@PSPNATIVEPORTS**: videos, news and the next ports.
 - **reVC / re3 team** — the reverse-engineered GTA Vice City source this port is built on.
 - **librw** by aap — the RenderWare replacement, extended here with a PSP backend.
 - **pspdev** — the PSP toolchain and SDK.
+- **mcidclan** (m-c/d) — the way onto the PSP's Media Engine (`me_mixer`):
+  [psp-media-engine-mist](https://github.com/mcidclan/psp-media-engine-mist) and
+  [psp-media-engine-custom-core](https://github.com/mcidclan/psp-media-engine-custom-core), MIT license.
 - GTA Vice City © Rockstar Games. This project is not affiliated with Rockstar Games or
   Take-Two Interactive. It contains no game data; you need to own the game.
