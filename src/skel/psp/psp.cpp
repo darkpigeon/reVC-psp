@@ -635,7 +635,7 @@ static const char *tuneHelp =
 	"#   2nd frame only past 30 m and every 4th past 60 m, as with fewer characters\n"
 	"# melee_lock: 1 = with fists or a melee weapon, holding R locks onto the person\n"
 	"#   nearest to where Tommy faces, as in San Andreas: he turns to them, his hits go\n"
-	"#   to them, L moves the lock to the next one (default); 0 = off\n"
+	"#   to them, d-pad left / right move the lock (default); 0 = off\n"
 	"# crash_log: 1 = write reVC_log.txt, and reVC_crash.txt when the game crashes on a PSP,\n"
 	"#   to send in with a crash report (a little slower); 2 = also every line at once; 0 = off\n";
 

@@ -115,8 +115,9 @@ PspShoulderAimPed(CPlayerPed *ped)
 // fists or a melee weapon, holding R picks the character nearest to where
 // Tommy faces (or where the stick points) and marks them. While R is held:
 // Tommy turns to them when the stick is let go, punches and swings go to
-// them first (PedFight.cpp, ChooseAttackPlayer), and L moves the lock to
-// the next character to the right. Let go of R, or the target gets too far
+// them first (PedFight.cpp, ChooseAttackPlayer), and d-pad left / right
+// move the lock to the next character to that side, as with guns (the
+// game's L2 / R2: weapons don't change meanwhile). Let go of R, or the target gets too far
 // away, out of sight, into a car or dies, and the lock is dropped. It
 // doesn't use m_pPointGunAt (the gun lock-on): people don't react as to a
 // gun, and the camera stays as it is. melee_lock=0 in psp_settings.txt
@@ -198,10 +199,10 @@ PspFindMeleeTarget(CPlayerPed *player, CPad *pad)
 	return best;
 }
 
-// The next character to the right of the current target, as seen from the
-// camera (round to the leftmost when there's none further right)
+// The next character to the right (or left) of the current target, as seen
+// from the camera (round to the far side when there's none further)
 static CPed *
-PspNextMeleeTarget(CPlayerPed *player, CEntity *current)
+PspNextMeleeTarget(CPlayerPed *player, CEntity *current, bool toLeft = false)
 {
 	CVector cam = TheCamera.GetPosition();
 	float reference = PspHeadingTo(current, cam);
@@ -212,7 +213,7 @@ PspNextMeleeTarget(CPlayerPed *player, CEntity *current)
 		if (ped == current || !PspMeleeCanTarget(player, ped, PSP_MELEE_LOCK_RANGE))
 			continue;
 		// headings grow to the left: to the right is a smaller one
-		float turn = CGeneral::LimitRadianAngle(reference - PspHeadingTo(ped, cam));
+		float turn = CGeneral::LimitRadianAngle(toLeft ? PspHeadingTo(ped, cam) - reference : reference - PspHeadingTo(ped, cam));
 		if (turn <= 0.0f)
 			turn += TWOPI;
 		if (turn < bestTurn) {
@@ -251,8 +252,9 @@ PspUpdateMeleeLock(CPlayerPed *player, CPad *pad)
 			PspSetMeleeTarget(player, PspNextMeleeTarget(player, target));
 		} else if (!PspMeleeCanTarget(player, target, PSP_MELEE_LOCK_KEEP))
 			PspSetMeleeTarget(player, nil);
-		else if (pad->ShiftTargetRightJustDown() || pad->ShiftTargetLeftJustDown()) {
-			CPed *next = PspNextMeleeTarget(player, target);
+		else if (pad->CycleWeaponLeftJustDown() || pad->CycleWeaponRightJustDown()) {
+			// d-pad left / right (L2 / R2 on the PSP; not L, as ShiftTarget would)
+			CPed *next = PspNextMeleeTarget(player, target, pad->CycleWeaponLeftJustDown());
 			if (next)
 				PspSetMeleeTarget(player, next);
 		}
@@ -261,6 +263,9 @@ PspUpdateMeleeLock(CPlayerPed *player, CPad *pad)
 
 	if (pspMeleeTarget == nil)
 		return;
+	// the d-pad switches targets, not weapons, until R is let go (as the
+	// gun lock-on; cleared in ProcessControl)
+	CPlayerPed::bDontAllowWeaponChange = true;
 
 	float heading = PspHeadingTo(pspMeleeTarget, player->GetPosition());
 	bool stickIdle = Abs(pad->GetPedWalkLeftRight()) < 20 && Abs(pad->GetPedWalkUpDown()) < 20;
