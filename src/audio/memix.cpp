@@ -138,7 +138,16 @@ flushDcache(void)
 {
 	__asm__ volatile("sync");
 	for(uint32_t i = 0; i < 8192; i += 64)
-		__asm__ volatile("cache 0x14, 0(%0)\n cache 0x14, 0(%0)" : : "r"(i));
+		__asm__ volatile("cache 0x14, 0(%0)\n cache 0x14, 0(%0)" : : "r"(i) : "memory");
+	__asm__ volatile("sync");
+}
+
+static inline void
+writebackRange(void *p, uint32_t size)
+{
+	uint32_t a = (uint32_t)(uintptr_t)p & ~63u, end = (uint32_t)(uintptr_t)p + size;
+	for(; a < end; a += 64)
+		__asm__ volatile("cache 0x1b, 0(%0)" : : "r"(a) : "memory");
 	__asm__ volatile("sync");
 }
 
@@ -161,7 +170,12 @@ meMixBody(int index, MeMixJob *job)
 	meMixRun(job);
 	job->ticks = countRegister() - t;
 	job->done = job->serial;
+	int16_t *out = job->out;
+	uint32_t outSize = job->numSamples*4;
 	flushDcache();
+	// what the main CPU reads, once more by address
+	writebackRange(out, outSize);
+	writebackRange(job, sizeof(*job));
 }
 
 // Called by the Media Engine's own program as one of its functions. Instead

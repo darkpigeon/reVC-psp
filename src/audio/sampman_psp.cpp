@@ -1295,15 +1295,21 @@ static int
 meRunJob(MeMixJob *job)
 {
 	static uint32 serial;
+	int16 *out = job->out;
+	uint32 outSize = job->numSamples*4;
 	job->serial = ++serial;
 	job->done = 0;
 	job->ticks = 0;
-	sceKernelDcacheWritebackInvalidateRange(job, sizeof(*job));
-	sceKernelDcacheWritebackInvalidateRange(job->out, job->numSamples*4);
+	sceKernelDcacheWritebackInvalidateRange(out, outSize);
 	sceKernelDcacheWritebackAll();	// (the samples and rings)
+	// the job last, and not a look at it from here until it's done: any
+	// brings a line of it back into the cache, to be read as it was then
+	sceKernelDcacheWritebackInvalidateRange(job, sizeof(*job));
 	pspMeLock();
 	int r = pspMeRun(job);
 	pspMeUnlock();
+	sceKernelDcacheInvalidateRange(job, sizeof(*job));
+	sceKernelDcacheInvalidateRange(out, outSize);
 	if(r == PSPME_OK && job->done != serial)
 		r = PSPME_ERR_WRONG;
 	return r;
@@ -1410,8 +1416,12 @@ meMixCheck(MeMixJob *job)
 	uint8 *enc = (uint8*)memalign(64, sfxaBytes(SRC) + 64);
 	int16 *out = (int16*)memalign(64, N*4*2);
 	int r = src && enc && out ? PSPME_OK : PSPME_ERR_MODULE;
-	if(r == PSPME_OK){
-		uint32 seed = 1234;
+	uint32 seed = 1234, ticks = 0;
+	static const uint32 steps[6] = { 0x10000, 0x5A00, 0x1C123, 0x0801, 0x2F000, 0xFFFF };
+	for(int pass = 0; pass < 8 && r == PSPME_OK; pass++){
+		uint32 pos[2][6], ended[2][6], done = 0, serial = 0;
+		// other samples in the same place each time: a stale cache on
+		// either side shows
 		int32 v = 0;
 		for(int i = 0; i < SRC; i++){
 			seed = seed*1103515245 + 12345;
@@ -1419,10 +1429,6 @@ meMixCheck(MeMixJob *job)
 			src[i] = v;
 		}
 		sfxaEncodeSample(src, SRC, enc);
-	}
-	static const uint32 steps[6] = { 0x10000, 0x5A00, 0x1C123, 0x0801, 0x2F000, 0xFFFF };
-	for(int pass = 0; pass < 4 && r == PSPME_OK; pass++){
-		uint32 pos[2][6], ended[2][6];
 		for(int cpu = 0; cpu < 2 && r == PSPME_OK; cpu++){
 			job->numChannels = 6;
 			job->numStreams = 1;
@@ -1451,8 +1457,12 @@ meMixCheck(MeMixJob *job)
 			s->volR = 90;
 			if(cpu == 0)
 				meMixRun(job);
-			else
+			else{
 				r = meRunJob(job);
+				done = job->done;
+				serial = job->serial;
+				ticks += job->ticks;
+			}
 			for(int i = 0; i < 6; i++){
 				pos[cpu][i] = job->channels[i].pos << 16 | job->channels[i].frac;
 				ended[cpu][i] = job->channels[i].ended;
@@ -1461,6 +1471,25 @@ meMixCheck(MeMixJob *job)
 		if(r == PSPME_OK && (memcmp(out, out + N*2, N*4) != 0 || memcmp(pos[0], pos[1], sizeof(pos[0])) != 0 ||
 		   memcmp(ended[0], ended[1], sizeof(ended[0])) != 0))
 			r = PSPME_ERR_WRONG;
+		if(r == PSPME_ERR_WRONG){
+			int bad = 0, first = -1, moved = 0;
+			for(int i = 0; i < N*2; i++)
+				if(out[i] != out[N*2+i]){
+					bad++;
+					if(first < 0) first = i;
+				}
+			for(int i = 0; i < 6; i++)
+				if(pos[0][i] != pos[1][i] || ended[0][i] != ended[1][i]) moved++;
+			char b[200];
+			snprintf(b, sizeof(b), "second CPU: check %d failed: job %u, finished %u, %d of %d samples differ (first %d: %d, not %d), %d of 6 sounds moved on differently\n",
+				pass, (unsigned)serial, (unsigned)done, bad, N*2, first, first < 0 ? 0 : out[N*2+first], first < 0 ? 0 : out[first], moved);
+			pspLog(b);
+		}
+	}
+	if(r == PSPME_OK){
+		char b[100];
+		snprintf(b, sizeof(b), "second CPU: check passed, %u us a block of 6 sounds\n", (unsigned)(ticks/8*2/333));
+		pspLog(b);
 	}
 	if(r != PSPME_ERR_TIMEOUT){	// (it might still write there)
 		free(src);
