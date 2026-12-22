@@ -143,6 +143,9 @@ public:
 	static void RenderOneFlatHugeWaterPoly     (float fX, float fY, float fZ, RwRGBA const &color);
 	static void RenderOneFlatExtraHugeWaterPoly(float fX, float fY, float fZ, RwRGBA const &color);
 	// inlined
+#if defined(PSP) && !defined(N3DS)
+	static void PspWaterPlace                  (struct WaterJob *job, CVector *pos);	// (skel/psp/pspscene.cpp)
+#endif
 	static void RenderOneWavySector            (float fX, float fY, float fZ, RwRGBA const &color, bool bDontRender = false);
 	// unused
 #ifdef PC_WATER

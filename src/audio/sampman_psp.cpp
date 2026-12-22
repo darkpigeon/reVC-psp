@@ -1512,8 +1512,8 @@ meMixCheck(MeMixJob *job)
 static void
 meMixStart(void)
 {
-	extern int pspMeMixer, pspMeBones, pspMePoses;
-	if(!pspMeMixer && !pspMeBones && !pspMePoses)
+	extern int pspMeMixer, pspMeBones, pspMePoses, pspMeShadows, pspMeWater;
+	if(!pspMeMixer && !pspMeBones && !pspMePoses && !pspMeShadows && !pspMeWater)
 		return;
 	char b[200];
 	MeMixJob *job = (MeMixJob*)memalign(64, sizeof(MeMixJob));
@@ -1544,6 +1544,8 @@ meMixStart(void)
 		pspBonesStart();
 	if(r == PSPME_OK && pspMePoses)
 		pspPosesStart();
+	if(r == PSPME_OK && (pspMeShadows || pspMeWater))
+		pspSceneStart();
 }
 #endif
 

@@ -30,6 +30,16 @@
 #include "WaterLevel.h"
 #ifdef PSP
 #include "../skel/psp/psptune.h"
+#ifndef N3DS
+#include "waterjob.h"
+extern void pspWavesWanted(void);	// waves from the second CPU (me_water, skel/psp/pspscene.cpp)
+extern bool pspWavesReady(void);
+extern void pspWaveDraw(float x, float y, float z);
+extern void pspWaveMaskDraw(void);
+static bool pspWaves;	// there are, this frame
+#else
+static const bool pspWaves = false;
+#endif
 #endif
 #include "SurfaceTable.h"
 #include "WaterCreatures.h"
@@ -823,7 +833,7 @@ inline float
 _GetWavyDrawDist()
 {
 #ifdef PSP
-	if(!pspTune.detailWater) return 0.0f;
+	if(!pspTune.detailWater && !pspWaves) return 0.0f;
 #endif
 	if ( FindPlayerVehicle() && FindPlayerVehicle()->IsBoat() )
 		return 120.0f;
@@ -1082,6 +1092,15 @@ CWaterLevel::RenderWater()
 	bottom -> top && left -> right
 	*/
 
+#ifdef PSP
+	// Most of these 256 m squares of open sea around the map are far past
+	// what the camera sees: IsSphereVisible for all of them was most of the
+	// flat water's time. (1.8: the far corners of the widest view)
+	const float pspSeaDist = CDraw::GetFarClipZ()*1.8f + 2.0f*SectorRadius(EXTRAHUGE_SECTOR_SIZE);
+#define PSP_SEA_NEAR(x, y) (Abs((x) - camPos.x) < pspSeaDist && Abs((y) - camPos.y) < pspSeaDist)
+#else
+#define PSP_SEA_NEAR(x, y) true
+#endif
 	for ( int32 x = 0; x < 26; x++ )
 	{
 		for ( int32 y = 0; y < 5; y++ )
@@ -1089,7 +1108,7 @@ CWaterLevel::RenderWater()
 			float fX = WATER_SIGN_X(float(x) * EXTRAHUGE_SECTOR_SIZE) - 1280.0f - WATER_X_OFFSET;
 			float fY = WATER_SIGN_Y(float(y) * EXTRAHUGE_SECTOR_SIZE) - 1280.0f;
 			
-			if ( !bUseCamStartY )
+			if ( !bUseCamStartY && PSP_SEA_NEAR(fX + EXTRAHUGE_SECTOR_SIZE/2, fY + EXTRAHUGE_SECTOR_SIZE/2) )
 			{
 				CVector2D vecExtraHugeSectorCentre(fX + EXTRAHUGE_SECTOR_SIZE/2, fY + EXTRAHUGE_SECTOR_SIZE/2);
 				
@@ -1108,7 +1127,7 @@ CWaterLevel::RenderWater()
 				}
 			}
 			
-			if ( !bUseCamEndY )
+			if ( !bUseCamEndY && PSP_SEA_NEAR(fX + EXTRAHUGE_SECTOR_SIZE/2, -(fY + EXTRAHUGE_SECTOR_SIZE/2)) )
 			{
 				CVector2D vecExtraHugeSectorCentre(fX + EXTRAHUGE_SECTOR_SIZE/2, -(fY + EXTRAHUGE_SECTOR_SIZE/2));
 				
@@ -1137,7 +1156,7 @@ CWaterLevel::RenderWater()
 			float fX2 = WATER_SIGN_X(float(x) * EXTRAHUGE_SECTOR_SIZE) - 1280.0f + WATER_X_OFFSET;
 			float fY = WATER_SIGN_Y(float(y) * EXTRAHUGE_SECTOR_SIZE)  - 1280.0f;
 			
-			if ( !bUseCamStartX )
+			if ( !bUseCamStartX && PSP_SEA_NEAR(fX + EXTRAHUGE_SECTOR_SIZE/2, fY + EXTRAHUGE_SECTOR_SIZE/2) )
 			{
 				CVector2D vecExtraHugeSectorCentre(fX + EXTRAHUGE_SECTOR_SIZE/2, fY + EXTRAHUGE_SECTOR_SIZE/2);
 				
@@ -1156,7 +1175,7 @@ CWaterLevel::RenderWater()
 				}
 			}
 			
-			if ( !bUseCamEndX )
+			if ( !bUseCamEndX && PSP_SEA_NEAR(-(fX2 + EXTRAHUGE_SECTOR_SIZE/2), fY + EXTRAHUGE_SECTOR_SIZE/2) )
 			{
 				CVector2D vecExtraHugeSectorCentre(-(fX2 + EXTRAHUGE_SECTOR_SIZE/2), fY + EXTRAHUGE_SECTOR_SIZE/2);
 				
@@ -1213,6 +1232,9 @@ CWaterLevel::RenderTransparentWater(void)
 	
 	PUSH_RENDERGROUP("CWaterLevel::RenderTransparentWater");
 
+#if defined(PSP) && !defined(N3DS)
+	pspWaves = pspWavesReady();
+#endif
 	float fWaterDrawDist      = _GetWavyDrawDist();
 	float fWaterDrawDistLarge = fWaterDrawDist + 90.0f;
 	float fWavySectorMaxRenderDistSqr   = SQR(fWaterDrawDist);
@@ -1339,6 +1361,9 @@ CWaterLevel::RenderTransparentWater(void)
 												if ( fLargeSectorDistToCamSqr < fLargeSectorDrawDistSqr )
 												{
 													_bSeaLife = true;
+#if defined(PSP) && !defined(N3DS)
+													pspWavesWanted();
+#endif
 													
 													float fZ;
 													
@@ -1453,6 +1478,11 @@ CWaterLevel::RenderTransparentWater(void)
 #ifdef PSP
 	// the wavy see-through layer near the camera (sinf per vertex) only
 	// with detail_water=1
+#ifndef N3DS
+	if (pspWaves)
+		pspWaveMaskDraw();
+	else
+#endif
 	if (pspTune.detailWater && !CCullZones::WaterFudge())
 #else
 	if (!CCullZones::WaterFudge())
@@ -1695,6 +1725,16 @@ CWaterLevel::RenderOneWavySector(float fX, float fY, float fZ, RwRGBA const &col
 	if ( COcclusion::IsAABoxOccluded(vecSectorPos, SMALL_SECTOR_SIZE, SMALL_SECTOR_SIZE, 4.0f) )
 		return;
 
+#if defined(PSP) && !defined(N3DS)
+	if ( pspWaves )
+	{
+		if ( TheCamera.IsSphereVisible(vecSectorPos, SectorRadius(SMALL_SECTOR_SIZE/2)) )
+			pspWaveDraw(fX, fY, fZ);
+		WavesCalculatedThisFrame = true;
+		return;
+	}
+#endif
+
 #ifdef PC_WATER
 	RequireWavySector = true;
 #else
@@ -1819,6 +1859,49 @@ _RoundValue(int32 v)
 	
 	return result;
 }
+
+#if defined(PSP) && !defined(N3DS)
+// what the second CPU needs to know for this frame's waves (as
+// RenderTransparentWater and RenderWavyMask work it out)
+void
+CWaterLevel::PspWaterPlace(WaterJob *job, CVector *pos)
+{
+	job->texU = TEXTURE_ADDU;
+	job->texV = TEXTURE_ADDV;
+	job->color = (uint32)(uint8)CTimeCycle::GetWaterRed() | (uint32)(uint8)CTimeCycle::GetWaterGreen()<<8 |
+		(uint32)(uint8)CTimeCycle::GetWaterBlue()<<16 | (uint32)(uint8)CTimeCycle::GetWaterAlpha()<<24;
+	job->mask = 0;
+	if ( CCullZones::WaterFudge() )
+		return;
+
+	CVector forward = TheCamera.GetForward();
+	int32 signX = forward.x > 0.3f ? 1 : forward.x < -0.3f ? -1 : 0;
+	int32 signY = forward.y > 0.3f ? 1 : forward.y < -0.3f ? -1 : 0;
+	float fCamX = TheCamera.GetPosition().x - SMALL_SECTOR_SIZE + 0.3f * signX * (SMALL_SECTOR_SIZE * 2.0f);
+	float fCamY = TheCamera.GetPosition().y - SMALL_SECTOR_SIZE + 0.3f * signY * (SMALL_SECTOR_SIZE * 2.0f);
+	int32 BlockX = WATER_TO_SMALL_SECTOR_X(fCamX + WATER_X_OFFSET) + 1;
+	int32 BlockY = WATER_TO_SMALL_SECTOR_Y(fCamY) + 1;
+	int32 nBlock;
+	if ( BlockX < 0 || BlockY < 0 || BlockX + 2 >= MAX_SMALL_SECTORS || BlockY + 2 >= MAX_SMALL_SECTORS ||
+		!_IsColideWithBlock(BlockX, BlockY, nBlock) )
+		return;
+
+	float fX = Floor(fCamX / 2.0f) * 2.0f;
+	float fY = Floor(fCamY / 2.0f) * 2.0f;
+	*pos = CVector(fX, fY, ms_aWaterZs[nBlock]);
+	job->mask = 1;
+	job->secX = (int32)((fX - (WATER_FROM_SMALL_SECTOR_X(BlockX) - WATER_X_OFFSET)) / 2.0f) & 15;
+	job->secY = (int32)((fY - WATER_FROM_SMALL_SECTOR_Y(BlockY)) / 2.0f) & 15;
+	float fU = fX / 16.0f + _TEXTURE_MASK_ADDU, fV = fY / 16.0f + _TEXTURE_MASK_ADDV;
+	job->maskU = fU - Floor(fU);
+	job->maskV = fV - Floor(fV);
+	job->fadeX = signX > 0 ? 6.4f : signX < 0 ? 25.6f : 16.0f;
+	job->fadeY = signY > 0 ? 6.4f : signY < 0 ? 25.6f : 16.0f;
+	job->minSparkZ = (CWeather::WindClipped * fWave2Ampl + 0.05f +
+		CWeather::WindClipped * 0.4f + 0.2f) * (1.0f - 0.04f * CWeather::SunGlare);
+	job->spark = CGeneral::GetRandomNumber();
+}
+#endif
 
 void
 CWaterLevel::RenderWavyMask(float fX, float fY, float fZ,

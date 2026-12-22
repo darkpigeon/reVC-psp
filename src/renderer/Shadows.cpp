@@ -26,6 +26,12 @@
 #include "../skel/psp/psptune.h"
 uint32 pspShadowTris;
 #endif
+#ifdef PSP_READY_POOLS
+#include "shadowjob.h"
+#include <pspkernel.h>
+extern void pspShadowsDraw(void);	// (skel/psp/pspscene.cpp)
+extern void pspShadowsEnd(void);
+#endif
 #include "CutsceneObject.h"
 #include "CutsceneShadow.h"
 #include "Clock.h"
@@ -60,6 +66,9 @@ CStoredShadow    CShadows::asShadowsStored  [MAX_STOREDSHADOWS];
 CPolyBunch       CShadows::aPolyBunches     [MAX_POLYBUNCHES];
 CStaticShadow    CShadows::aStaticShadows   [MAX_STATICSHADOWS];
 CPolyBunch      *CShadows::pEmptyBunchList;
+#ifdef PSP_READY_POOLS
+CPolyBunch      *CShadows::pFreedBunchList;
+#endif
 CPermanentShadow CShadows::aPermanentShadows[MAX_PERMAMENTSHADOWS];
 
 #ifndef MASTER
@@ -149,6 +158,9 @@ CShadows::Init(void)
 	}
 
 	pEmptyBunchList = &aPolyBunches[0];
+#ifdef PSP_READY_POOLS
+	pFreedBunchList = nil;
+#endif
 
 	for ( int32 i = 0; i < MAX_POLYBUNCHES; i++ )
 	{
@@ -1114,6 +1126,9 @@ CShadows::RenderStoredShadows(void)
 	for ( int32 i = 0; i < ShadowsStoredToBeRendered; i++ )
 		asShadowsStored[i].m_nFlags.bRendered = false;
 
+#ifdef PSP_READY_POOLS
+	pspShadowsDraw();	// the ones made on the second CPU (me_shadows): they're bRendered now
+#endif
 
 	for ( int32 i = 0; i < ShadowsStoredToBeRendered; i++ )
 	{
@@ -1128,7 +1143,11 @@ CShadows::RenderStoredShadows(void)
 			for ( int32 j = i; j < ShadowsStoredToBeRendered; j++ )
 			{
 				if ( asShadowsStored[i].m_ShadowType   == asShadowsStored[j].m_ShadowType
-					&& asShadowsStored[i].m_pTexture == asShadowsStored[j].m_pTexture )
+					&& asShadowsStored[i].m_pTexture == asShadowsStored[j].m_pTexture
+#ifdef PSP_READY_POOLS
+					&& !asShadowsStored[j].m_nFlags.bRendered
+#endif
+					)
 				{
 					float fWidth  = Abs(asShadowsStored[j].m_vecFront.x) + Abs(asShadowsStored[j].m_vecSide.x);
 					float fHeight = Abs(asShadowsStored[j].m_vecFront.y) + Abs(asShadowsStored[j].m_vecSide.y);
@@ -1276,6 +1295,9 @@ CShadows::RenderStoredShadows(void)
 	RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS,    (void *)rwTEXTUREADDRESSWRAP);
 
 	ShadowsStoredToBeRendered = 0;
+#ifdef PSP_READY_POOLS
+	pspShadowsEnd();
+#endif
 
 	POP_RENDERGROUP();
 }
@@ -1287,6 +1309,18 @@ CShadows::RenderStaticShadows(void)
 	PUSH_RENDERGROUP("CShadows::RenderStaticShadows");
 
 	RenderBuffer::ClearRenderBuffer();
+#ifdef PSP_READY_POOLS
+	// the GE is through with the last frame once this one is open: what was
+	// taken off since then may be used again
+	rw::psp::ensureFrame();
+	while ( pFreedBunchList != nil )
+	{
+		CPolyBunch *pBunch = pFreedBunchList;
+		pFreedBunchList = pBunch->m_pNext;
+		pBunch->m_pNext = pEmptyBunchList;
+		pEmptyBunchList = pBunch;
+	}
+#endif
 
 	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE,      (void *)FALSE);
 	RwRenderStateSet(rwRENDERSTATEZTESTENABLE,       (void *)TRUE);
@@ -1315,6 +1349,19 @@ CShadows::RenderStaticShadows(void)
 #ifdef PSP
 					pspFx.poolsDrawn++;
 #endif
+#ifdef PSP_READY_POOLS
+					// their shape doesn't change: only the place (the camera
+					// moves) and the colour are sent
+					CStaticShadow *pShadow = &aStaticShadows[j];
+					rw::V3d pos = { pShadow->m_vecPosn.x, pShadow->m_vecPosn.y, pShadow->m_vecPosn.z };
+					rw::psp::groundPieces(&pos, POOL_RANGE, pShadow->m_nRed | pShadow->m_nGreen<<8 | pShadow->m_nBlue<<16 |
+						(uint32)(uint8)(int32)(pShadow->m_nIntensity * (1.0f - CWeather::Foggyness * 0.5f)) << 24);
+					for ( CPolyBunch *bunch = pShadow->m_pPolyBunch; bunch != nil; bunch = bunch->m_pNext )
+					{
+						pspFx.poolBunches++;
+						rw::psp::groundPiece(bunch->m_aVerts, bunch->m_nNumVerts);
+					}
+#else
 					for ( CPolyBunch *bunch = aStaticShadows[j].m_pPolyBunch; bunch != nil; bunch = bunch->m_pNext )
 					{
 						RwImVertexIndex *pIndexes;
@@ -1346,6 +1393,7 @@ CShadows::RenderStaticShadows(void)
 
 						RenderBuffer::StopStoring();
 					}
+#endif
 
 					aStaticShadows[j].m_bRendered = true;
 				}
@@ -1354,6 +1402,9 @@ CShadows::RenderStaticShadows(void)
 			RenderBuffer::RenderStuffInBuffer();
 		}
 	}
+#ifdef PSP_READY_POOLS
+	rw::psp::groundPiecesEnd();
+#endif
 	RestoreAlphaTest();
 
 	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)FALSE);
@@ -1588,6 +1639,119 @@ CShadows::CastCutsceneShadowSectorList(CPtrList &PtrList, float fStartX, float f
 	}
 }
 
+#ifdef PSP_READY_POOLS
+// a building for shadowjob.h (false: nothing can fall on it)
+bool
+pspShadowModel(CEntity *pEntity, ShadowModel *m)
+{
+	static_assert(sizeof(CColTriangle) == SHADOW_TRI_SIZE && sizeof(CompressedVector) == 6 &&
+		offsetof(CColTriangle, b) == 2 && offsetof(CColTriangle, c) == 4, "shadowjob.h");
+	CColModel *pCol = pEntity->GetColModel();
+	if ( pCol == nil || pCol->numTriangles <= 0 || pCol->triangles == nil )
+		return false;
+	CRect bound = pEntity->GetBoundRect();
+	const CVector &pos = pEntity->GetPosition();
+	m->verts = (const int16*)pCol->vertices;
+	m->tris = (const uint8*)pCol->triangles;
+	m->numTris = pCol->numTriangles;
+	m->left = bound.left;
+	m->right = bound.right;
+	m->top = bound.top;
+	m->bottom = bound.bottom;
+	m->zMin = pos.z + pCol->boundingBox.min.z;
+	m->zMax = pos.z + pCol->boundingBox.max.z;
+	m->rx = pEntity->GetRight().x;
+	m->ry = pEntity->GetRight().y;
+	m->fx = pEntity->GetForward().x;
+	m->fy = pEntity->GetForward().y;
+	m->px = pos.x;
+	m->py = pos.y;
+	m->pz = pos.z;
+	m->noShadows = pEntity->bDontCastShadowsOn;
+	return true;
+}
+
+// a piece of a shadow that stays, kept as the GE draws it
+struct PoolPieces
+{
+	CPolyBunch **ppList;
+
+	void operator()(const ShadowPoint *p, int32 n)
+	{
+		CPolyBunch *pBunch = CShadows::pEmptyBunchList;
+		if ( pBunch != nil )
+			CShadows::pEmptyBunchList = pBunch->m_pNext;
+		else if ( (pBunch = CShadows::pFreedBunchList) != nil )
+			CShadows::pFreedBunchList = pBunch->m_pNext;	// (it may flicker once)
+		else
+			return;
+		pBunch->m_pNext = *ppList;
+		*ppList = pBunch;
+		pBunch->m_nNumVerts = n;
+		for ( int32 i = 0; i < n; i++ )
+		{
+			// (backwards: a fan with the triangles of ShadowIndexList)
+			const ShadowPoint *q = &p[i == 0 ? 0 : n - i];
+			CPolyBunch::Vert *v = &pBunch->m_aVerts[i];
+			const float k = 32767.0f / POOL_RANGE;
+			v->u = (int16)(Clamp(q->u, 0.0f, 1.0f) * 32767.0f);
+			v->v = (int16)(Clamp(q->v, 0.0f, 1.0f) * 32767.0f);
+			v->x = (int16)Clamp(q->x * k, -32767.0f, 32767.0f);
+			v->y = (int16)Clamp(q->y * k, -32767.0f, 32767.0f);
+			v->z = (int16)Clamp((q->z + SHADOW_RAISE) * k, -32767.0f, 32767.0f);
+		}
+		sceKernelDcacheWritebackRange(pBunch, sizeof(*pBunch));
+	}
+};
+
+struct BufferPieces
+{
+	uint8 nRed, nGreen, nBlue;
+	int16 nIntensity;
+	float fScale;
+
+	void operator()(const ShadowPoint *p, int32 n)
+	{
+		RwImVertexIndex *pIndexes;
+		RwIm3DVertex *pVerts;
+		RenderBuffer::StartStoring(3 * (n - 2), n, &pIndexes, &pVerts);
+		for ( int32 i = 0; i < n; i++ )
+		{
+			RwIm3DVertexSetRGBA(&pVerts[i], nRed, nGreen, nBlue, nIntensity);
+			RwIm3DVertexSetU   (&pVerts[i], p[i].u*fScale);
+			RwIm3DVertexSetV   (&pVerts[i], p[i].v*fScale);
+			RwIm3DVertexSetPos (&pVerts[i], p[i].x, p[i].y, p[i].z + SHADOW_RAISE);
+		}
+		for ( int32 i = 0; i < 3*(n - 2); i++ )
+			pIndexes[i] = ShadowIndexList[i];
+		RenderBuffer::StopStoring();
+	}
+};
+
+void
+CShadows::CastShadowEntityXY(CEntity *pEntity,  float fStartX, float fStartY, float fEndX, float fEndY, CVector *pPosn,
+							float fFrontX, float fFrontY, float fSideX, float fSideY,
+							int16 nIntensity, uint8 nRed, uint8 nGreen, uint8 nBlue,
+							float fZDistance, float fScale, CPolyBunch **ppPolyBunch)
+{
+	ShadowModel model;
+	if ( !pspShadowModel(pEntity, &model) )
+		return;
+	pspShadowTris += model.numTris;	// (the PROF chase line)
+	ShadowCast cast = { pPosn->x, pPosn->y, pPosn->z, fFrontX, fFrontY, fSideX, fSideY, fZDistance, fScale, 0, 1 };
+	if ( ppPolyBunch != nil )
+	{
+		PoolPieces pieces = { ppPolyBunch };
+		shadowOnModel(&cast, &model, pPosn->x, pPosn->y, pPosn->z, pieces);
+	}
+	else
+	{
+		BufferPieces pieces = { nRed, nGreen, nBlue, nIntensity, fScale };
+		shadowOnModel(&cast, &model, 0.0f, 0.0f, 0.0f, pieces);
+	}
+}
+#else
+// (tools/tests/shadows compares this with shadowjob.h: it takes it from here)
 void
 CShadows::CastShadowEntityXY(CEntity *pEntity,  float fStartX, float fStartY, float fEndX, float fEndY, CVector *pPosn,
 							float fFrontX, float fFrontY, float fSideX, float fSideY,
@@ -2112,6 +2276,7 @@ CShadows::CastShadowEntityXY(CEntity *pEntity,  float fStartX, float fStartY, fl
 		}
 	}
 }
+#endif
 
 
 typedef struct _ProjectionParam
@@ -2403,8 +2568,13 @@ CStaticShadow::Free(void)
 {
 	if ( m_pPolyBunch != nil )
 	{
+#ifdef PSP_READY_POOLS
+		CPolyBunch *pFree = CShadows::pFreedBunchList;	// (until the GE has drawn the last frame)
+		CShadows::pFreedBunchList = m_pPolyBunch;
+#else
 		CPolyBunch *pFree = CShadows::pEmptyBunchList;
 		CShadows::pEmptyBunchList = m_pPolyBunch;
+#endif
 
 		CPolyBunch *pUsed = m_pPolyBunch;
 		while (pUsed->m_pNext != nil)

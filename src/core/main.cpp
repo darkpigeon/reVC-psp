@@ -1424,6 +1424,8 @@ RenderScene(void)
 #if defined(PSP) && !defined(N3DS)
 	extern void pspBonesSubmit(void), pspBonesEnd(void);
 	pspBonesSubmit();	// everyone's pose is final, the camera is set
+	extern void pspSceneSubmit(void);
+	pspSceneSubmit();	// shadows and waves
 #endif
 #ifdef PSP
 	if(CGame::currArea != AREA_MALIBU_CLUB){

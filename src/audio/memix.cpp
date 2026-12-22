@@ -13,6 +13,8 @@
 #include "../../vendor/librw/src/psp/pspskinjob.h"
 #define POSEJOB_RUN
 #include "../animation/pspposejob.h"
+#include "../renderer/shadowjob.h"
+#include "../renderer/waterjob.h"
 
 static int32_t
 peekAdpcm(const uint8_t *data, uint32_t pos)
@@ -215,6 +217,49 @@ poseJobRun(PoseJob *job)
 	fpuBack(status);
 }
 
+// (on whichever CPU calls it: the check in skel/psp/pspscene.cpp)
+extern "C" int32_t
+meShadowCast(const ShadowJob *job, const ShadowCast *c, ShadowVert *out, uint32_t room)
+{
+	return shadowCastAll(job, c, out, room);
+}
+
+static void
+shadowJobRun(ShadowJob *job)
+{
+	uint32_t status = fpuOn();
+	ShadowJob *live = shadowJobLive(job);
+	uint32_t at = 0;
+	for(uint32_t i = 0; i < job->numCasts && !live->cancel; i++){
+		int32_t n = meShadowCast(job, &job->casts[i], job->out + at, SHADOWJOB_VERTS - at);
+		if(n < 0)
+			break;
+		if(n > 0)
+			writebackRange(job->out + at, n*sizeof(ShadowVert));
+		at += n;
+		live->end[i] = at;
+		__asm__ volatile("sync");
+		live->finished = i + 1;
+	}
+	flushDcache();
+	fpuBack(status);
+}
+
+static void
+waterJobRun(WaterJob *job)
+{
+	uint32_t status = fpuOn();
+	waterRun(job);
+	flushDcache();	// (all of it: the vertices, where the points are)
+	writebackRange(job->waveOut, WATER_WAVE_VERTS*sizeof(WaterVert));
+	if(job->mask)
+		writebackRange(job->maskOut, WATER_MASK_VERTS*sizeof(WaterVert));
+	writebackRange(job, sizeof(*job));
+	waterJobLive(job)->finished = 1;
+	__asm__ volatile("sync");
+	fpuBack(status);
+}
+
 extern "C" __attribute__((used, noinline)) void
 meMixBody(int index, MeMixJob *job)
 {
@@ -227,6 +272,14 @@ meMixBody(int index, MeMixJob *job)
 	}
 	if(job->kind == POSEJOB_KIND){	// (me_poses)
 		poseJobRun((PoseJob*)job);
+		return;
+	}
+	if(job->kind == SHADOWJOB_KIND){	// (me_shadows)
+		shadowJobRun((ShadowJob*)job);
+		return;
+	}
+	if(job->kind == WATERJOB_KIND){	// (me_water)
+		waterJobRun((WaterJob*)job);
 		return;
 	}
 	meMixRun(job);

@@ -348,6 +348,12 @@ void forgetGeState(void);	// GE state was set behind the device's caches
 extern float32 envMapFadeStart, envMapFadeEnd;	// the cars' shine fades out between (metres)
 extern uint32 envStats[3];	// models with a shine drawn, meshes, models too far (log)
 void drawArray(int32 prim, int32 vtype, int32 count, const void *indices, const void *vertices);
+// (pspdevice.cpp) vertices that are in memory already
+void drawReady3D(const void *verts, int32 numVerts);
+void groundPieces(const V3d *pos, float32 range, uint32 color);
+void groundPiece(const void *verts, int32 numVerts);
+void groundPiecesEnd(void);
+void drawReadyGrid(const void *verts, const uint16 *idx, int32 numIdx, const V3d *pos, float32 range, float32 uvRange);
 Image *grabFrameBuffer(void);
 void motionBlur(int32 alpha);
 extern volatile uint32 geSyncStart;	// when the CPU started waiting for the GE (0: not waiting)

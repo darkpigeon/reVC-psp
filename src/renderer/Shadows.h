@@ -74,6 +74,21 @@ public:
 
 VALIDATE_SIZE(CStoredShadow, 0x30);
 
+#if defined(PSP) && !defined(N3DS)
+#define PSP_READY_POOLS	// static shadows are kept as the GE draws them
+class CPolyBunch
+{
+public:
+	struct Vert { int16 u, v, x, y, z; };	// 1/32768 of the texture, and of POOL_RANGE metres from the shadow's place
+	CPolyBunch *m_pNext;
+	int16 m_nNumVerts;
+	Vert m_aVerts[7];	// a fan
+
+    CPolyBunch()
+	{  }
+};
+#define POOL_RANGE 64.0f
+#else
 class CPolyBunch
 {
 public:
@@ -88,6 +103,7 @@ public:
 };
 
 VALIDATE_SIZE(CPolyBunch, 0x6C);
+#endif
 
 class CStaticShadow
 {
@@ -150,6 +166,9 @@ public:
 	static CPolyBunch       aPolyBunches     [MAX_POLYBUNCHES];
 	static CStaticShadow    aStaticShadows   [MAX_STATICSHADOWS];
 	static CPolyBunch      *pEmptyBunchList;
+#ifdef PSP_READY_POOLS
+	static CPolyBunch      *pFreedBunchList;	// the GE may still be drawing them
+#endif
 	static CPermanentShadow aPermanentShadows[MAX_PERMAMENTSHADOWS];
 
 	static void Init                           (void);

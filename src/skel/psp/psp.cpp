@@ -399,10 +399,11 @@ static bool gotMeMixer;
 #ifndef N3DS
 extern int pspMeBones;	// me_bones: characters' bones made there (pspbones.cpp)
 extern int pspMePoses;	// me_poses: their poses (pspposes.cpp)
+extern int pspMeShadows, pspMeWater;	// me_shadows, me_water (pspscene.cpp)
 #else
-static int pspMeBones, pspMePoses;
+static int pspMeBones, pspMePoses, pspMeShadows, pspMeWater;
 #endif
-static bool gotMeBones, gotMePoses;
+static bool gotMeBones, gotMePoses, gotMeShadows, gotMeWater;
 int pspCrowdMode = 1;	// crowd_mode: 1 = with more than 16 characters about, they're posed less often (World.cpp); 0 = never
 static bool gotCrowdMode;
 static int pspVectorUnit = 1;
@@ -652,6 +653,10 @@ static const char *tuneHelp =
 	"#   while the main one draws the buildings: for crowds. A test, as me_mixer. Default 0\n"
 	"# me_poses: 1 = the second CPU also works out the characters' poses from their\n"
 	"#   animations while the main one does the AI and collisions. A test. Default 0\n"
+	"# me_shadows: 1 = the second CPU cuts the shadows of people and vehicles along the\n"
+	"#   ground while the main one draws the scene. A test. Default 0\n"
+	"# me_water: 1 = wavy water near the camera, made on the second CPU (as detail_water\n"
+	"#   looks, also on a PSP-1000). A test. Default 0: flat water\n"
 	"# crash_log: 1 = write reVC_log.txt, and reVC_crash.txt when the game crashes on a PSP,\n"
 	"#   to send in with a crash report (a little slower); 2 = also every line at once; 0 = off\n";
 
@@ -733,6 +738,8 @@ pspLoadTune(void)
 			else if(strcmp(key, "me_mixer") == 0){ pspMeMixer = (int)val != 0; gotMeMixer = true; found--; }
 			else if(strcmp(key, "me_bones") == 0){ pspMeBones = (int)val != 0; gotMeBones = true; found--; }
 			else if(strcmp(key, "me_poses") == 0){ pspMePoses = (int)val != 0; gotMePoses = true; found--; }
+			else if(strcmp(key, "me_shadows") == 0){ pspMeShadows = (int)val != 0; gotMeShadows = true; found--; }
+			else if(strcmp(key, "me_water") == 0){ pspMeWater = (int)val != 0; gotMeWater = true; found--; }
 			else if(strcmp(key, "crowd_mode") == 0){ pspCrowdMode = (int)val != 0; gotCrowdMode = true; found--; }
 			else if(strcmp(key, "chase_sound_limit") == 0){ pspChaseSoundLimit = (int)val <= 0 ? 0 : Clamp((int)val, 4, 27); gotChaseSoundLimit = true; found--; }
 			else if(strcmp(key, "crash_log") == 0) ;	// (read at the start: crashLogSetting)
@@ -853,7 +860,7 @@ pspLoadTune(void)
 #endif
 	// new file, or settings added by a newer version missing: (re)write it
 	// with the current values so every setting is listed
-	if(found < 29 || version < SETTINGS_VERSION || limited || oldName || !gotReflectionDistance || !gotChaseSounds || !gotChaseSoundLimit || !gotDeadBodyLimit || !gotCrowdMode || !gotCarOccupants || !gotMeleeLock || !gotMeMixer || !gotMeBones || !gotMePoses){	// (a file from before car_reflections_distance: written again with it)	// (limited: the file shows what's used)
+	if(found < 29 || version < SETTINGS_VERSION || limited || oldName || !gotReflectionDistance || !gotChaseSounds || !gotChaseSoundLimit || !gotDeadBodyLimit || !gotCrowdMode || !gotCarOccupants || !gotMeleeLock || !gotMeMixer || !gotMeBones || !gotMePoses || !gotMeShadows || !gotMeWater){	// (a file from before car_reflections_distance: written again with it)	// (limited: the file shows what's used)
 		f = fopen(pspUserPath(SETTINGS_FILE), "w");
 		if(f){
 			fputs(tuneHelp, f);
@@ -884,6 +891,8 @@ pspLoadTune(void)
 			fprintf(f, "me_mixer=%d\n", pspMeMixer);
 			fprintf(f, "me_bones=%d\n", pspMeBones);
 			fprintf(f, "me_poses=%d\n", pspMePoses);
+			fprintf(f, "me_shadows=%d\n", pspMeShadows);
+			fprintf(f, "me_water=%d\n", pspMeWater);
 			fclose(f);
 		}
 	}
@@ -3406,6 +3415,10 @@ psCameraShowRaster(RwCamera *camera)
 				extern void pspPosesLog(char *line, int size);
 				pspPosesLog(bl, sizeof(bl));
 				if(bl[0]) debug("%s", bl);
+				extern void pspSceneLog(char *line, int size);
+				char sl[480];
+				pspSceneLog(sl, sizeof(sl));
+				if(sl[0]) debug("%s", sl);
 			}
 #endif
 			pd.animated = pd.posed = pd.skipped = pd.crowdFrames = pd.animFrames = 0;

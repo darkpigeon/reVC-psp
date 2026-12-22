@@ -2094,6 +2094,100 @@ im3DEnd(void)
 	im3dNumVerts = 0;
 }
 
+// Vertices of Im3D's format already in memory (written back), relative to
+// the camera: triangles, with the render state and raster as they are.
+void
+drawReady3D(const void *verts, int32 numVerts)
+{
+	if(numVerts <= 0 || !haveListSpace())
+		return;
+	static Matrix ident;
+	ident.setIdentity();
+	prepare3DIm();
+	setWorldMatrixCameraSpace(&ident);
+	drawArray(GU_TRIANGLES, VTYPE_3D, numVerts, nil, verts);
+	drawCalls++;
+}
+
+// Flat pieces on the ground around pos, kept in memory (written back) and
+// drawn from there: 16 bit texture coordinates and positions, 32768 is the
+// whole texture / range metres. One colour for all of them.
+#define VTYPE_GROUND (GU_TEXTURE_16BIT|GU_VERTEX_16BIT|GU_TRANSFORM_3D)
+static uint32 groundBase;
+
+void
+groundPieces(const V3d *pos, float32 range, uint32 color)
+{
+	groundBase = 0;
+	if(!haveListSpace())
+		return;
+	prepare3DIm();
+	Matrix m;
+	m.right.x = range; m.right.y = 0.0f; m.right.z = 0.0f;
+	m.up.x = 0.0f; m.up.y = range; m.up.z = 0.0f;
+	m.at.x = 0.0f; m.at.y = 0.0f; m.at.z = range;
+	m.pos.x = pos->x - camWorldPos.x;
+	m.pos.y = pos->y - camWorldPos.y;
+	m.pos.z = pos->z - camWorldPos.z;
+	setWorldMatrixCameraSpace(&m);
+	sceGuColor(color);
+	unsigned int *p = gu_list->current;
+	if(p >= listLimit)
+		return;
+	*p++ = (18 << 24) | VTYPE_GROUND;
+	gu_list->current = p;
+	groundBase = ~0u;	// (sent with the first piece)
+	drawCalls++;
+	if(++drawsSinceStall >= 16)
+		kickGE();
+}
+
+// (a fan)
+void
+groundPiece(const void *verts, int32 numVerts)
+{
+	unsigned int *p = gu_list->current;
+	if(groundBase == 0 || p >= listLimit)
+		return;
+	uint32 a = cachedAddr(verts);
+	uint32 base = (16 << 24) | ((a >> 8) & 0xf0000);
+	if(base != groundBase)
+		*p++ = groundBase = base;
+	*p++ = (1 << 24) | (a & 0xffffff);
+	*p++ = (4 << 24) | (GU_TRIANGLE_FAN << 16) | numVerts;
+	gu_list->current = p;
+	vertsDrawn += numVerts;
+}
+
+void
+groundPiecesEnd(void)
+{
+	invalidateLightingCache();	// (sceGuColor)
+}
+
+// A square of n x n vertices in memory (written back; waterjob.h's
+// WaterVert), drawn with idx, the strip that covers it, with its corner at pos.
+void
+drawReadyGrid(const void *verts, const uint16 *idx, int32 numIdx, const V3d *pos, float32 range, float32 uvRange)
+{
+	if(numIdx <= 0 || !haveListSpace())
+		return;
+	prepare3DIm();
+	Matrix m;
+	m.right.x = range; m.right.y = 0.0f; m.right.z = 0.0f;
+	m.up.x = 0.0f; m.up.y = range; m.up.z = 0.0f;
+	m.at.x = 0.0f; m.at.y = 0.0f; m.at.z = range;
+	m.pos.x = pos->x - camWorldPos.x;
+	m.pos.y = pos->y - camWorldPos.y;
+	m.pos.z = pos->z - camWorldPos.z;
+	setWorldMatrixCameraSpace(&m);
+	sceGuTexScale(uvRange, uvRange);
+	drawArray(GU_TRIANGLE_STRIP, GU_TEXTURE_16BIT|GU_COLOR_8888|GU_VERTEX_16BIT|GU_INDEX_16BIT|GU_TRANSFORM_3D,
+		numIdx, idx, verts);
+	sceGuTexScale(1.0f, 1.0f);
+	drawCalls++;
+}
+
 // used by the pipelines before a draw
 void
 prepareGeometryDraw(void)
