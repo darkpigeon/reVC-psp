@@ -272,6 +272,7 @@ struct MixStream
 	// decoded ring (stereo frames at OUT_RATE)
 	int16 *ring;
 	volatile uint32 ringWrite, ringRead;	// in frames, wrap at STREAM_RING
+	uint32 codecRestarts;	// pspMeRestarts when the decoder was last set up
 	volatile uint32 ringGen;	// bumped when the ring is emptied (me_mixer)
 	uint32 frac;
 	// rate conversion on the way into the ring (decoder thread)
@@ -1027,6 +1028,13 @@ decodeStream(MixStream *s)
 		s->codec[7] = s->codec[10] = h.size;
 		s->codec[9] = 1152*4;
 		pspMeLock();
+#ifdef ME_MIXER
+		if(s->codecRestarts != pspMeRestarts){
+			// the Media Engine was started again: its decoder too
+			s->codecRestarts = pspMeRestarts;
+			sceAudiocodecInit(s->codec, PSP_CODEC_MP3);
+		}
+#endif
 		int r = sceAudiocodecDecode(s->codec, PSP_CODEC_MP3);
 		pspMeUnlock();
 		s->inOff += h.size;
@@ -1272,7 +1280,7 @@ skipSilent(MixChannel *c)
 // block and all after it are mixed here, as without the setting.
 //
 static MeMixJob *meJob;	// nil: not used
-static uint32 profMeTicks, profMeWaitUs;	// for the "PROF audio" line
+static uint32 profMeUs, profMeWaitUs;	// for the "PROF second CPU" line
 
 static_assert(NUM_CHANNELS <= MEMIX_MAX_CHANNELS && MAX_STREAMS <= MEMIX_MAX_STREAMS && MAX_MIX_SAMPLES <= MEMIX_MAX_SAMPLES, "memix.h");
 
@@ -1299,7 +1307,6 @@ meRunJob(MeMixJob *job)
 	uint32 outSize = job->numSamples*4;
 	job->serial = ++serial;
 	job->done = 0;
-	job->ticks = 0;
 	sceKernelDcacheWritebackInvalidateRange(out, outSize);
 	sceKernelDcacheWritebackAll();	// (the samples and rings)
 	// the job last, and not a look at it from here until it's done: any
@@ -1373,7 +1380,7 @@ meMixBlock(int16 *out)
 	profMeWaitUs += sceKernelGetSystemTimeLow() - t0;
 
 	if(r == PSPME_OK){
-		profMeTicks += job->ticks;
+		profMeUs += pspMeLastUs();
 		lockMix();
 		for(uint32 i = 0; i < job->numChannels; i++){
 			MeMixChannel *m = &job->channels[i];
@@ -1416,7 +1423,7 @@ meMixCheck(MeMixJob *job)
 	uint8 *enc = (uint8*)memalign(64, sfxaBytes(SRC) + 64);
 	int16 *out = (int16*)memalign(64, N*4*2);
 	int r = src && enc && out ? PSPME_OK : PSPME_ERR_MODULE;
-	uint32 seed = 1234, ticks = 0;
+	uint32 seed = 1234, us = 0;
 	static const uint32 steps[6] = { 0x10000, 0x5A00, 0x1C123, 0x0801, 0x2F000, 0xFFFF };
 	for(int pass = 0; pass < 8 && r == PSPME_OK; pass++){
 		uint32 pos[2][6], ended[2][6], done = 0, serial = 0;
@@ -1461,7 +1468,7 @@ meMixCheck(MeMixJob *job)
 				r = meRunJob(job);
 				done = job->done;
 				serial = job->serial;
-				ticks += job->ticks;
+				us += pspMeLastUs();
 			}
 			for(int i = 0; i < 6; i++){
 				pos[cpu][i] = job->channels[i].pos << 16 | job->channels[i].frac;
@@ -1488,7 +1495,7 @@ meMixCheck(MeMixJob *job)
 	}
 	if(r == PSPME_OK){
 		char b[100];
-		snprintf(b, sizeof(b), "second CPU: check passed, %u us a block of 6 sounds\n", (unsigned)(ticks/8*2/333));
+		snprintf(b, sizeof(b), "second CPU: check passed, %u us a block of 6 sounds\n", (unsigned)(us/8));
 		pspLog(b);
 	}
 	if(r != PSPME_ERR_TIMEOUT){	// (it might still write there)
@@ -1620,13 +1627,12 @@ pspAudioProfLine(uint32 gameUs, int frames)
 		pspLog(b);
 #ifdef ME_MIXER
 		if(meJob){
-			// (166.5 ticks a microsecond: the count register at 333 MHz)
-			uint32 us = (uint32)((uint64)profMeTicks*2/333);
-			snprintf(b, sizeof(b), "PROF second CPU ms/frame: mixing %u.%u, the mixer thread asleep meanwhile %u.%u\n",
+			uint32 us = profMeUs;
+			snprintf(b, sizeof(b), "PROF second CPU ms/frame: mixing %u.%u (to the next 0.3 ms a block), with waiting for the MP3 decoder %u.%u\n",
 				us/f/1000, us/f/100%10, profMeWaitUs/f/1000, profMeWaitUs/f/100%10);
 			pspLog(b);
 		}
-		profMeTicks = profMeWaitUs = 0;
+		profMeUs = profMeWaitUs = 0;
 #endif
 	}
 	lastWall = wall; lastMix = mix; lastDec = dec;

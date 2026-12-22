@@ -36,7 +36,6 @@ struct MeMixJob
 	int32_t adpcm;
 	int16_t *out;		// numSamples stereo frames, a multiple of 64 bytes and aligned to them
 	uint32_t done;		// out: serial, once finished
-	uint32_t ticks;		// out: the time it took on the Media Engine (166 a microsecond at 333 MHz)
 	MeMixChannel channels[MEMIX_MAX_CHANNELS];
 	MeMixStream streams[MEMIX_MAX_STREAMS];
 	int16_t dec[128+1];	// the ADPCM block being played

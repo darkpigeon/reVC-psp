@@ -8,7 +8,7 @@
 #define PSPME_TIMEOUT_US 200000
 
 #define PSPME_OP_RUN 1
-#define PSPME_OP_INJECT 2	// after sleep mode: Sony's table is back
+#define PSPME_OP_SETUP 2	// after sleep mode: start it again, with our function
 
 #define PSPME_OK 1
 #define PSPME_ERR_MODEL (-1)	// a PSP it doesn't know, or no Media Engine (PS Vita)
@@ -26,6 +26,7 @@ typedef struct PspMeShared
 	int op, result;
 	int reqSema, doneSema;
 	unsigned int coreWord;	// which of Sony's programs it runs (for the log)
-	unsigned int pad[7];
+	unsigned int us;	// how long the last job took, there and back (it's looked at every 0.3 ms)
+	unsigned int pad[6];
 	unsigned int dma[16];	// (a cache line of its own)
 } PspMeShared;

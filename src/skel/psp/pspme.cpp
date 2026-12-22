@@ -15,6 +15,7 @@
 #include "pspme.h"
 
 extern bool pspOnDisc;
+extern void pspLog(const char *s);
 extern const char *pspUserPath(const char *name);
 extern "C" int scePowerGetResumeCount(void);	// (not in the SDK's header)
 
@@ -40,6 +41,8 @@ static int resumeCount;
 void pspMeLock(void) { if(meLock >= 0) sceKernelWaitSema(meLock, 1, NULL); }
 void pspMeUnlock(void) { if(meLock >= 0) sceKernelSignalSema(meLock, 1); }
 unsigned int pspMeCoreWord(void) { return SH->coreWord; }
+unsigned int pspMeLastUs(void) { return SH->us; }
+volatile unsigned int pspMeRestarts;
 
 static SceUID
 loadModule(void)
@@ -108,10 +111,13 @@ pspMeRun(void *param)
 	scePowerLock(0);
 	int n = scePowerGetResumeCount();
 	if(n != resumeCount){
-		// woken from sleep mode: the Media Engine started afresh, with
-		// Sony's table
+		// woken from sleep mode
 		resumeCount = n;
-		r = request(PSPME_OP_INJECT, nil);
+		r = request(PSPME_OP_SETUP, nil);
+		pspMeRestarts++;
+		char b[80];
+		snprintf(b, sizeof(b), "second CPU: started again after sleep mode (%d)\n", r);
+		pspLog(b);
 	}
 	if(r == PSPME_OK)
 		r = request(PSPME_OP_RUN, param);

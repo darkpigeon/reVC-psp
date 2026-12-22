@@ -163,7 +163,21 @@ runTask(void)
 		if(t > PSPME_TIMEOUT_US)
 			return PSPME_ERR_TIMEOUT;
 	}
+	sh->us = t;
 	lastUs = t > 300 ? t - 200 : 300;	// (a little early, it creeps up otherwise)
+	return PSPME_OK;
+}
+
+// at start, and again after sleep mode: Sony's side has started the Media
+// Engine by then, with its own table and without the DMA's clock
+static int
+setUp(void)
+{
+	restartMe();
+	sceKernelDelayThread(20000);
+	if(injectTask() < 0)
+		return PSPME_ERR_DMA;
+	sceKernelDelayThread(2000);
 	return PSPME_OK;
 }
 
@@ -175,20 +189,15 @@ service(SceSize args, void *argp)
 		sh->status = PSPME_ERR_MODEL;
 		return 0;
 	}
-	restartMe();
-	sceKernelDelayThread(20000);
-	if(injectTask() < 0){
-		sh->status = PSPME_ERR_DMA;
+	sh->status = setUp();
+	if(sh->status != PSPME_OK)
 		return 0;
-	}
-	sceKernelDelayThread(2000);
-	sh->status = PSPME_OK;
 	for(;;){
 		if(sceKernelWaitSema(sh->reqSema, 1, 0) < 0)
 			return 0;
 		int r;
-		if(sh->op == PSPME_OP_INJECT)
-			r = injectTask() < 0 ? PSPME_ERR_DMA : PSPME_OK;
+		if(sh->op == PSPME_OP_SETUP)
+			r = setUp();
 		else
 			r = runTask();
 		sh->result = r;

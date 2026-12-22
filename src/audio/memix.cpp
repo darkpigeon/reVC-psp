@@ -151,14 +151,6 @@ writebackRange(void *p, uint32_t size)
 	__asm__ volatile("sync");
 }
 
-static inline uint32_t
-countRegister(void)
-{
-	uint32_t c;
-	__asm__ volatile("mfc0 %0, $9\n sync" : "=r"(c));
-	return c;
-}
-
 // (only ever on the Media Engine: these instructions are the kernel's)
 extern "C" __attribute__((used, noinline)) void
 meMixBody(int index, MeMixJob *job)
@@ -166,9 +158,7 @@ meMixBody(int index, MeMixJob *job)
 	if(job == 0)
 		return;
 	flushDcache();
-	uint32_t t = countRegister();
 	meMixRun(job);
-	job->ticks = countRegister() - t;
 	job->done = job->serial;
 	int16_t *out = job->out;
 	uint32_t outSize = job->numSamples*4;

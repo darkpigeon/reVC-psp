@@ -9,6 +9,8 @@ int pspMeStart(void *entry);
 // The memory it reads must be written back from the cache before.
 int pspMeRun(void *param);
 unsigned int pspMeCoreWord(void);	// for the log
+unsigned int pspMeLastUs(void);	// the last job, from asking for it to seeing it done
+extern volatile unsigned int pspMeRestarts;	// times it was started again (after sleep mode)
 
 // Sony's codecs and pspMeRun take turns: held around either
 void pspMeLock(void);
